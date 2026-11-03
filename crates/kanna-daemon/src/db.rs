@@ -236,6 +236,14 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
         primary key (repo, commit_id, metric)
     );
     create index samples_by_time on samples (repo, at);
+"), Step::Sql("
+    create table cloud_vms (
+        task text primary key,
+        vm text not null,
+        state text not null,
+        doc text not null default '{}' check (json_valid(doc)),
+        at real not null
+    );
 ")];
 
 pub const RECENT: usize = 10;

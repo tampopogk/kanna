@@ -47,6 +47,13 @@ if ! incus network acl show "$acl" >/dev/null 2>&1; then
   incus network acl rule add "$acl" egress action=allow
 fi
 
+lan="$(ip -4 route show proto kernel | awk -v dev="$(ip -4 route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p')" '$0 ~ "dev " dev { print $1; exit }')"
+[[ -n "$lan" ]] || { echo "host-setup: can't tell this host's LAN" >&2; exit 1; }
+if ! incus network acl show "$acl" | grep -q 'destination_port: "7470"'; then
+  step "The door: UDP 7470 from $lan"
+  incus network acl rule add "$acl" ingress action=allow protocol=udp source="$lan" destination_port=7470
+fi
+
 if ! incus network show "$net" >/dev/null 2>&1; then
   step "Tenant bridge $net"
   if ! incus network create "$net" \

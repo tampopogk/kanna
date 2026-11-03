@@ -3,6 +3,7 @@ pub mod log;
 mod node;
 pub mod pair;
 pub mod protocol;
+pub mod voucher;
 
 pub use iroh::SecretKey;
 pub use client::Client;

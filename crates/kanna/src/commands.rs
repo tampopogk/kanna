@@ -353,7 +353,7 @@ pub static COMMANDS: &[Command] = &[
         name: "task",
         group: "Tabs and windows",
         summary: "Make, edit, list, start, stop, set up, pick, shelve, activate, park, name, message or end tasks: an agent docked with its tabs, on Kanna.app's Desk or on its repo's Shelf.",
-        usage: "kanna task new NAME [FIRST-MESSAGE] [--agent CMD] [--after TASK,...] [--on MACHINE,...]\n       kanna task edit TASK --after TASK,...|none\n       kanna task ready set|clear [TASK]\n       kanna task start TASK\n       kanna task stop [TASK]\n       kanna task setup [TASK]\n       kanna task pick TASK\n       kanna task shelve [TASK]\n       kanna task move TASK MACHINE\n       kanna task list [QUERY] [--all] [--include-done]\n       kanna task activate TASK\n       kanna task park [TASK]\n       kanna task name [TASK] NAME\n       kanna task send TASK|planner TEXT\n       kanna task messages [TASK]\n       kanna task done [TASK] [--keep]",
+        usage: "kanna task new NAME [FIRST-MESSAGE] [--agent CMD] [--after TASK,...] [--on MACHINE,...] [--cloud]\n       kanna task edit TASK --after TASK,...|none\n       kanna task ready set|clear [TASK]\n       kanna task start TASK\n       kanna task stop [TASK]\n       kanna task setup [TASK]\n       kanna task pick TASK\n       kanna task shelve [TASK]\n       kanna task move TASK MACHINE\n       kanna task list [QUERY] [--all] [--include-done]\n       kanna task activate TASK\n       kanna task park [TASK]\n       kanna task name [TASK] NAME\n       kanna task send TASK|planner TEXT\n       kanna task messages [TASK]\n       kanna task done [TASK] [--keep]",
         options: &[
             ("--agent CMD", "new: the agent to start (default: claude)."),
             ("--after TASK,...|none", "new, edit: the tasks it waits for; it can't start until each is done or ready. edit: replaces the list, and none clears it."),
@@ -412,6 +412,10 @@ pub static COMMANDS: &[Command] = &[
             if on.is_some() && action != "new" {
                 return Err(usage("task", "--on is for task new"));
             }
+            let cloud = action == "new" && args.flag("--cloud");
+            if cloud && on.is_some() {
+                return Err(usage("task", "--cloud and --on don't go together: a Cloud task runs on a VM of its own"));
+            }
             let mut out = json!({ "action": action });
             match action.as_str() {
                 "list" => {
@@ -442,6 +446,9 @@ pub static COMMANDS: &[Command] = &[
                     }
                     if let Some(on) = on {
                         out["on"] = json!(on.split(',').map(str::trim).filter(|m| !m.is_empty()).collect::<Vec<_>>());
+                    }
+                    if cloud {
+                        out["cloud"] = json!(true);
                     }
                     if let Some(by) = caller() {
                         out["by"] = json!(by);
@@ -1509,6 +1516,14 @@ fn parse_machine(args: &mut Argv) -> Result<Value, Failure> {
             Some(code) => json!({ "action": "pair", "code": code, "peer": peer }),
         },
         Some("name") => json!({ "action": "name", "name": args.positional().ok_or_else(|| usage("machine", "machine name needs a NAME"))? }),
+        Some("tenant") => {
+            let task = args.positional().ok_or_else(|| usage("machine", "machine tenant needs a TASK and the account's device keys"))?;
+            let mut devices = vec![];
+            while let Some(device) = args.positional() {
+                devices.push(device);
+            }
+            json!({ "action": "tenant", "task": task, "devices": devices })
+        }
         Some(what @ ("ping" | "revoke" | "sync")) => json!({ "action": what, "host": machine(what, args)? }),
         Some("addr") => {
             let host = machine("addr", args)?;

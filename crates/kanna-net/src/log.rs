@@ -247,14 +247,22 @@ impl PeerLog {
         if view.trusted().contains(key) {
             return Ok(());
         }
-        let certificate = certificate.ok_or_else(untrusted)?;
-        let body = &certificate["body"];
-        verify(body["device"].as_str().unwrap_or_default(), certificate["signature"].as_str().unwrap_or_default(), &canonical(body))?;
-        if body["domain"] != format!("{DOMAIN}/app").as_str() || body["key"] != key || !view.trusted().contains(body["device"].as_str().unwrap_or_default()) {
+        let device = certified(key, certificate.ok_or_else(untrusted)?)?;
+        if !view.trusted().contains(&device) {
             return Err(untrusted());
         }
         Ok(())
     }
+}
+
+pub fn certified(key: &str, certificate: &Value) -> Result<String, Refused> {
+    let body = &certificate["body"];
+    let device = body["device"].as_str().unwrap_or_default();
+    verify(device, certificate["signature"].as_str().unwrap_or_default(), &canonical(body))?;
+    if body["domain"] != format!("{DOMAIN}/app").as_str() || body["key"] != key {
+        return Err(Refused::new("untrusted_endpoint"));
+    }
+    Ok(device.to_string())
 }
 
 fn merge_descriptor(known: &Value, newer: &Value) -> Value {
