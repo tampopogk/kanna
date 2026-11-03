@@ -5612,7 +5612,9 @@ PY
   echo "cloud_task: the VM was ready in $((SECONDS - started))s"
   check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
   check wait_for 60 eval 'kanna --host "$machine" task list --all --json | grep -q "$task"' || { echo "cloud_task: the task never reached its VM"; kanna machine --json; tail -30 "$KANNA_STATE_DIR/daemon.log" 2>/dev/null; return 1; }
-  check wait_for 30 eval 'raw "{\"id\":1,\"cmd\":\"debug.machines\"}" | grep -q "\"machine\":\"$machine\",[^}]*\"attached\":true\|\"attached\":true,[^}]*\"machine\":\"$machine\""' || { echo "cloud_task: the app didn't link to the VM"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
+  linked() { raw '{"id":1,"cmd":"debug.machines"}' | python3 -c 'import json, sys
+sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in json.load(sys.stdin)["links"]) else 1)' "$machine"; }
+  check wait_for 30 linked || { echo "cloud_task: the app didn't link to the VM"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
   kanna task pick "$task" >/dev/null || { echo "cloud_task: pick"; return 1; }
   local agent
   check wait_for 30 eval 'agent="$(desk tasks.0.task)"; [[ "$agent" == term-*@$machine ]]' || { echo "cloud_task: the task isn't on the Desk"; desk tasks; return 1; }

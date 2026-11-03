@@ -406,7 +406,7 @@ mod tests {
         plant(&vm, &seed_file, "main", Some("https://example.com/team/notes"), Some("Ann"), Some("ann@example.com")).unwrap();
         assert_eq!(run(&vm, &["rev-parse", "main"]), base);
         assert_eq!(fs::read_to_string(vm.join("tracked.txt")).unwrap(), "one\n", "its main checkout has the files, so the repo's settings apply");
-        assert_eq!((run(&vm, &["remote", "get-url", "origin"]), run(&vm, &["config", "user.name"])), ("https://example.com/team/notes".to_string(), "Ann".to_string()));
+        assert_eq!((run(&vm, &["remote", "get-url", "origin"]), run(&vm, &["config", "--local", "user.name"])), ("https://example.com/team/notes".to_string(), "Ann".to_string()));
         plant(&vm, &seed_file, "main", None, None, None).unwrap();
         let packed = Packed { branch: "task-0000beef".into(), pre: base.clone(), wip: base.clone() };
         let (folder, branch) = unbundle(&vm, "s1", &seed_file, "task-0000beef", "task-0000beef", &packed, Some(&base)).unwrap();

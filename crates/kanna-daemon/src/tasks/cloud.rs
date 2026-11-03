@@ -417,6 +417,9 @@ impl Tasks {
         let (Some(branch), Some(packed)) = (string(args, "branch").filter(|b| valid_branch(Path::new(&repo), b)).map(String::from), Saved { doc: args.clone(), ..Default::default() }.packed()) else {
             return responder.reply(Err(refuse("bad_request", "going home needs a valid branch and its commits".to_string())));
         };
+        if ![&packed.pre, &packed.wip].iter().all(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return responder.reply(Err(refuse("bad_request", "going home needs its commits' IDs".to_string())));
+        }
         let task = vm.task.clone();
         let token = self.next.get() + 1;
         self.next.set(token);

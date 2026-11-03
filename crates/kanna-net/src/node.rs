@@ -695,6 +695,13 @@ impl Node {
                     }
                     continue;
                 }
+                if replica && request["args"]["action"] == "transfer" {
+                    let id = request.get("id").cloned().unwrap_or(Value::Null);
+                    if write_line(&mut send, &json!({ "id": id, "ok": false, "error": { "code": "bad_request", "message": "a transfer comes over a transfer stream" } })).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 if let Some(args) = request.get_mut("args").and_then(Value::as_object_mut) {
                     if kind == "sync" {
                         args.insert(PEER.into(), json!(remote));
