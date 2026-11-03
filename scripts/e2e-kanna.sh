@@ -28,7 +28,9 @@ and target/PROFILE/kanna-build (debug in a worktree, release in the main checkou
   KANNA_STATE_DIR  where the daemon, keeper and app keep their files
                    (the keeper writes keeper.pid there)
   KANNA_KEEPER     the keeper binary the daemon starts (once it uses one)
-real_agent_tasks, real_agent_planners, real_agent_program_status and keeper_upgrade run the real claude and codex (on PATH,
+cloud_task provisions a real VM on r720-1 ($KANNA_E2E_CLOUD_HOST) with $KANNA_E2E_CLOUD_TARBALL (scripts/build-linux.sh)
+and is skipped with a reason without them. macOS keeps unsigned binaries off the LAN, so it reaches the VM's door
+through tools/udp-relay on loopback. real_agent_tasks, real_agent_planners, real_agent_program_status and keeper_upgrade run the real claude and codex (on PATH,
 or $KANNA_E2E_CLAUDE / $KANNA_E2E_CODEX) against tools/agent-harness's mock
 model, each in a HOME of its own. A planning terminal
 offers no agent (KANNA_PLANNING_AGENTS=none) unless a scenario gives it some. Shelf tasks
@@ -5542,6 +5544,110 @@ PY
   machines() { raw '{"id":1,"cmd":"debug.machines"}' | field "$1"; }
   check wait_for 20 eval '[[ "$(machines links.0.attached)" == True ]]' || { echo "$1: the app didn't link to vm"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
   check test "$(machines links.0.machine) $(machines links.0.daemon.machine) $(machines links.0.path.path)" == "vm vm direct" || { raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
+}
+
+scenario cloud_task M4
+cloud_task() {
+  local host="${KANNA_E2E_CLOUD_HOST:-jeremyhale@172.16.0.11}" tarball="${KANNA_E2E_CLOUD_TARBALL:-}"
+  ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" true </dev/null 2>/dev/null || { echo "(cloud_task skipped: can't reach $host)"; return 0; }
+  [[ -f "$tarball" ]] || { echo "(cloud_task skipped: KANNA_E2E_CLOUD_TARBALL names no Linux tarball of this build: scripts/build-linux.sh)"; return 0; }
+  [[ -x "$rust_dir/kanna-cloud" ]] || { echo "(cloud_task skipped: no $rust_dir/kanna-cloud: scripts/build.sh)"; return 0; }
+  export KANNA_MACHINE_MDNS=0 KANNA_MACHINE_PORT=0
+  export KANNA_CLOUD_RECORDS="$KANNA_STATE_DIR/kanna-cloud/vms"
+  trap 'cloud_release; stop_instances; stop_agents; stop_jobs' EXIT
+  cloud_task_run "$host" "$tarball"
+}
+
+cloud_release() {
+  local left; left="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(" ".join(v["instance"] for v in json.load(sys.stdin)["vms"]))')"
+  for vm in $left; do "$rust_dir/kanna-cloud" release "$vm" --yes >/dev/null 2>&1 || echo "cloud_task: couldn't release $vm"; done
+  [[ -f "$KANNA_STATE_DIR/kanna-cloud/relay.pid" ]] && kill "$(cat "$KANNA_STATE_DIR/kanna-cloud/relay.pid")" 2>/dev/null
+  return 0
+}
+
+cloud_task_run() {
+  local host="$1" tarball="$2"
+  desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
+  "$rust_dir/kanna-cloud" setup-host "$host" >>"$out/cloud-setup.log" 2>&1 </dev/null || { echo "cloud_task: setup-host failed"; return 1; }
+  local cloud="$KANNA_STATE_DIR/kanna-cloud/kanna-cloud"
+  mkdir -p "${cloud%/*}"
+  cat >"$cloud" <<PY
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+real, tool, here = "$rust_dir/kanna-cloud", "$mock_agent", "${cloud%/*}"
+if sys.argv[1] != "provision":
+    os.execv(real, [real] + sys.argv[1:])
+made = subprocess.run([real] + sys.argv[1:] + ["--tool", tool], stdout=subprocess.PIPE, text=True)
+if made.returncode:
+    sys.exit(made.returncode)
+record = json.loads(made.stdout.strip().splitlines()[-1])
+address, port = record["addrs"][0].rsplit(":", 1)
+relay = subprocess.Popen([sys.executable, "$repo_root/tools/udp-relay", "0", address, port], stdout=subprocess.PIPE, text=True, start_new_session=True)
+open(here + "/relay.pid", "w").write(str(relay.pid))
+record["addrs"] = ["127.0.0.1:" + relay.stdout.readline().strip()]
+print(json.dumps(record))
+PY
+  chmod +x "$cloud"
+  python3 - "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$cloud" "$host" "$("$rust_dir/kanna-cloud" key)" "$tarball" <<'PY' || return 1
+import json, sys
+path, command, host, key, tarball = sys.argv[1:]
+config = json.load(open(path))
+config["cloud"] = {"command": command, "host": host, "key": key, "tarball": tarball, "agents": "none"}
+json.dump(config, open(path, "w"))
+PY
+  start_daemon || return 1
+  start_app || return 1
+  kanna machine name mbp >/dev/null || return 1
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/notes"
+  mkdir -p "$repo" && git -C "$repo" init -q -b main && git -C "$repo" config user.email e@e && git -C "$repo" config user.name Cloud
+  echo notes >"$repo/notes.txt"
+  git -C "$repo" add -A && git -C "$repo" commit -q -m first && git -C "$repo" remote add origin https://example.com/team/notes.git || return 1
+  repo="$(cd "$repo" && pwd -P)"
+  local opened; opened="$(cd / && kanna "$repo")" || { echo "cloud_task: no Desk: $opened"; return 1; }
+  local task; task="$(cd "$repo" && kanna task new "Cloud work" "work 1" --cloud --json | field task.id)" || { echo "cloud_task line $LINENO"; return 1; }
+  [[ "$task" == task-* ]] || { echo "cloud_task: no task: $task"; return 1; }
+  local started=$SECONDS
+  check wait_for 420 eval 'kanna machine --json | field cloud.0.name | grep -q cloud-' || { echo "cloud_task: no VM was vouched for"; tail -20 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; kanna task list --json; return 1; }
+  local machine; machine="$(kanna machine --json | field cloud.0.name)"
+  echo "cloud_task: the VM was ready in $((SECONDS - started))s"
+  check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
+  check wait_for 60 eval 'kanna --host "$machine" task list --all --json | grep -q "$task"' || { echo "cloud_task: the task never reached its VM"; kanna machine --json; tail -30 "$KANNA_STATE_DIR/daemon.log" 2>/dev/null; return 1; }
+  check wait_for 30 eval 'raw "{\"id\":1,\"cmd\":\"debug.machines\"}" | grep -q "\"machine\":\"$machine\",[^}]*\"attached\":true\|\"attached\":true,[^}]*\"machine\":\"$machine\""' || { echo "cloud_task: the app didn't link to the VM"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
+  kanna task pick "$task" >/dev/null || { echo "cloud_task: pick"; return 1; }
+  local agent
+  check wait_for 30 eval 'agent="$(desk tasks.0.task)"; [[ "$agent" == term-*@$machine ]]' || { echo "cloud_task: the task isn't on the Desk"; desk tasks; return 1; }
+  check test "$(desk places.0)" == "cloud · Direct · LAN" || { echo "cloud_task: where the task says it is"; desk places; return 1; }
+  raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent"'","window":"d1"}}' >/dev/null
+  check wait_for 10 eval '[[ "$(desk window.dock.pane)" == "$agent" ]]' || { echo "cloud_task: the task didn't dock"; return 1; }
+  check wait_for 20 eval 'kanna --host "$machine" read "${agent%@*}" | grep -q mock-agent' || { echo "cloud_task: the agent isn't the mock"; kanna --host "$machine" read "${agent%@*}"; return 1; }
+  kanna --host "$machine" send "${agent%@*}" 'typed from the mac
+' >/dev/null || { echo "cloud_task line $LINENO"; return 1; }
+  check wait_for 10 eval 'raw "{\"id\":1,\"cmd\":\"debug.text\",\"args\":{\"pane\":\"$agent\"}}" | field text | grep -q "typed from the mac"' || { echo "cloud_task: the app's view of the agent didn't read back"; raw "{\"id\":1,\"cmd\":\"debug.text\",\"args\":{\"pane\":\"$agent\"}}"; return 1; }
+  sleep 0.5; snap d1 cloud_task >/dev/null
+
+  local instance; instance="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["vms"][0]["instance"])')"
+  local worktree="/home/kanna/.kanna-v4/repos/team/notes/.kanna-worktrees/$task"
+  vm_shell() { ssh -o BatchMode=yes "$host" -- "sudo incus exec $instance --user 1000 --group 1000 --cwd $worktree --env HOME=/home/kanna --env PATH=/home/kanna/.local/bin:/usr/local/bin:/usr/bin:/bin --env KANNA_SOCKET=/home/kanna/.local/share/kanna-prod/kanna.sock -- bash -c '$1'" </dev/null; }
+  vm_shell 'test -z "$(git config --global --get-regexp credential)" && ! test -e ~/.git-credentials && ! test -e ~/.ssh/id_ed25519' || { echo "cloud_task: the VM holds a git credential"; return 1; }
+  vm_shell 'echo cloud-change >cloud.txt' || { echo "cloud_task line $LINENO"; return 1; }
+  local diff; diff="$(vm_shell "KANNA_TERMINAL=${agent%@*} kanna open diff --tab --name cloud-diff --json" | field pane.id)@$machine"
+  diffpane() { raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}" | field "$1"; }
+  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; return 1; }
+  (cd "$repo" && kanna task send "$task" "a word from the Mac") >/dev/null || { echo "cloud_task: a message to the task"; return 1; }
+  check wait_for 10 eval 'kanna --host "$machine" task messages --json | grep -q "a word from the Mac"' || { echo "cloud_task: the message didn't reach the VM"; return 1; }
+  vm_shell "KANNA_TERMINAL=${agent%@*} kanna task send planner \"a word from the cloud\"" >/dev/null || { echo "cloud_task: a message from the task"; return 1; }
+  check wait_for 10 eval 'kanna task messages --json | grep -q "a word from the cloud"' || { echo "cloud_task: the message didn't reach the Mac"; return 1; }
+
+  local done; done="$(kanna task done "$task" --json)" || { echo "cloud_task: done: $done"; return 1; }
+  local branch; branch="$(echo "$done" | field branch)"
+  check test "$(git -C "$repo" show "$branch:cloud.txt")" == cloud-change || { echo "cloud_task: the branch didn't come home: $done"; return 1; }
+  check test "$(git -C "$repo" branch --show-current)" == main || return 1
+  check wait_for 60 eval '[[ "$("$rust_dir/kanna-cloud" list --json)" == "{\"vms\":[]}" ]]' || { echo "cloud_task: the VM is still listed"; "$rust_dir/kanna-cloud" list; return 1; }
+  ssh -o BatchMode=yes "$host" -- "sudo incus list -c n -f csv" </dev/null | grep -qx "$instance" && { echo "cloud_task: $instance is still on the host"; return 1; }
+  ssh -o BatchMode=yes "$host" -- "sudo incus network forward show kcloud0 \$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')" </dev/null | grep -q "$instance" && { echo "cloud_task: a door to $instance is left"; return 1; }
+  check wait_for 15 eval '[[ "$(kanna machine --json | field cloud)" == "[]" ]]' || { echo "cloud_task: the voucher wasn't withdrawn"; kanna machine --json; return 1; }
+  check wait_for 15 eval '! raw "{\"id\":1,\"cmd\":\"debug.machines\"}" | grep -q "$machine"' || { echo "cloud_task: the app kept its link to a VM that's gone"; return 1; }
+  stop_app
 }
 
 scenario machine_remote_task M4

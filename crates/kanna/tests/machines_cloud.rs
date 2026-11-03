@@ -151,6 +151,8 @@ fn a_cloud_task_runs_on_its_own_vm_never_joins_the_machines_and_done_brings_its_
     assert_eq!(git(&folder, &["remote", "get-url", "origin"]), "https://example.com/team/notes", "the same project, no credential");
 
     within(30, "the task to leave this Shelf", || shelf_task(&mbp, &task).is_null());
+    let log = std::fs::read_to_string(mbp.dir.join("daemon.log")).unwrap_or_default();
+    assert!(log.contains(&format!("{task} carries on on cloud")), "{log}");
     within(30, "the record to come back", || record(&mbp, &task)["state"] == "started");
     let listed = ask(&mbp, "tasks", json!({ "action": "list" }));
     let elsewhere = listed["elsewhere"].as_array().unwrap().iter().find(|t| t["id"] == task).cloned().unwrap_or(Value::Null);
