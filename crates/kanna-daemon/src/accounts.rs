@@ -470,6 +470,16 @@ fn peers(status: &Value) -> Peers {
             _ => {}
         }
     }
+    for vm in status["cloud"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(name)) = (string(vm, "key"), string(vm, "name")) {
+            found.names.insert(key.to_string(), name.to_string());
+            found.trusted.insert(key.to_string());
+        }
+    }
+    if let Some(home) = status["tenant"]["devices"][0].as_str() {
+        found.names.insert(home.to_string(), "owner".to_string());
+        found.trusted.insert(home.to_string());
+    }
     found
 }
 

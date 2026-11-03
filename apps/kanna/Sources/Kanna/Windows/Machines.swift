@@ -24,7 +24,8 @@ extension AppController {
     }
 
     func machineName(_ machine: String?) -> String {
-        machine ?? links?.name ?? "this Mac"
+        if links?.vms.contains(where: { $0["name"]?.string == machine }) == true { return "cloud" }
+        return machine ?? links?.name ?? "this Mac"
     }
 
     func placeText(_ id: String) -> String {

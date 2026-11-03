@@ -47,6 +47,7 @@ final class Links: TerminalLink {
     private var dials: [String: Dial] = [:]
     private(set) var ports: [String: [Int: Int]] = [:]
     private(set) var peers: [JSON] = []
+    private(set) var vms: [JSON] = []
     private(set) var name: String?
     var configure: ((DaemonLink) -> Void)?
     var onPeers: (() -> Void)?
@@ -98,7 +99,7 @@ final class Links: TerminalLink {
     }
 
     func path(of machine: String) -> JSON {
-        guard let key = peers.first(where: { $0["name"]?.string == machine })?["key"]?.string, appKey != nil else { return .null }
+        guard let key = (peers + vms).first(where: { $0["name"]?.string == machine })?["key"]?.string, appKey != nil else { return .null }
         return Self.call { kanna_machines_path(key) }
     }
 
@@ -120,6 +121,7 @@ final class Links: TerminalLink {
         guard status["ok"]?.bool == true else { return }
         name = status["name"]?.string
         peers = (status["peers"]?.array ?? []).filter { $0["me"]?.bool != true }
+        vms = status["cloud"]?.array ?? []
         if status["relay_token"]?.bool == true {
             local.request("machine.relay_token", [:]) { [weak self] reply in
                 guard let self, reply["ok"]?.bool == true, let token = reply["token"], token != relayToken else { return }
@@ -131,7 +133,7 @@ final class Links: TerminalLink {
         }
         let wanted = status["paired"]?.bool == true && status["broken"] == .null ? peers.filter { peer in
             peer["trusted"]?.bool == true && peer["revoked"]?.bool != true && peer["conflict"]?.bool != true && peer["name"]?.string != nil
-        } : []
+        } + vms : vms
         if !wanted.isEmpty, appKey == nil, let keyPath {
             appKey = Self.call { kanna_machines_client(keyPath) }["key"]?.string
         }

@@ -542,9 +542,11 @@ impl Node {
         if !is_key(app_key) {
             return Err(Failure::new("bad_request", format!("{app_key} isn't an endpoint key")));
         }
-        if self.state().log.is_none() {
+        let state = self.state();
+        if state.log.is_none() && state.vouched.is_empty() {
             return Err(Failure::new("unpaired", "this machine isn't paired"));
         }
+        drop(state);
         Ok(crate::log::certificate(&self.0.secret, app_key))
     }
 
