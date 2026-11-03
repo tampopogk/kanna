@@ -37,7 +37,7 @@ kanna task pick task-3f9a                # onto the Desk, once it's on its VM
 kanna task done task-3f9a                # its branch home, its VM destroyed
 ```
 
-It takes about 3 minutes to start. The task waits on your Shelf saying `starting on the cloud`, then shows as `cloud`. Your Kanna must be allowed on the Local Network (Privacy & Security), as for your other machines.
+It takes 3 to 4 minutes to start. The task waits on your Shelf saying `starting on the cloud`, then shows as `cloud`. Your Kanna must be allowed on the Local Network (Privacy & Security), as for your other machines.
 
 ## 2. The flow
 
@@ -131,3 +131,5 @@ The voucher is `{body: {domain, vm, account, task, expires}, signature}`, signed
 - The VM's tabs vanish with it; only the branch comes home.
 - Ignored files, LFS objects and submodules don't go, as in [transfer §7](task-transfer.md#7-limits).
 - macOS keeps unsigned binaries off the LAN ([links §8](machine-links.md#8-limits)), so the e2e reaches the door through `tools/udp-relay` on loopback.
+
+**Tested on r720-1** (2026-11-04, e2e `cloud_task`, a private instance with the app and a real VM, the mock agent): the task on the Desk as `cloud · Direct · LAN`, its terminal read back through the app, a diff of the VM's worktree shown, messages both ways, no git credential on the VM, Done bringing the branch home; no instance, door or voucher left. VM ready in 159–239 s. Not yet tried: a real agent on a VM, and a signed Kanna.app dialling the door directly.
