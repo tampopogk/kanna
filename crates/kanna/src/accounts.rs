@@ -73,7 +73,8 @@ pub fn token_in(text: &str) -> Option<String> {
                 breaks += usize::from(rest.next() == Some('\n'));
             }
             let next: String = rest.clone().take_while(|c| !c.is_whitespace()).collect();
-            if breaks <= 1 && !next.is_empty() && next.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            let alone = rest.clone().skip(next.chars().count()).take_while(|c| *c != '\r' && *c != '\n').all(|c| c == ' ');
+            if breaks <= 1 && alone && !next.is_empty() && next.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
                 continue;
             }
         }
@@ -322,6 +323,7 @@ mod tests {
         assert_eq!(token_in(&plain(format!("export CLAUDE_CODE_OAUTH_TOKEN={token}\n").as_bytes())).as_deref(), Some(token.as_str()));
         assert_eq!(token_in("export CLAUDE_CODE_OAUTH_TOKEN=<token>"), None);
         assert_eq!(token_in(&format!("{CLAUDE_TOKEN}short\nStore")), None);
+        assert_eq!(token_in(&plain(format!("{token}\r\nStore this token securely\r\n").as_bytes())).as_deref(), Some(token.as_str()));
     }
 
     #[test]
