@@ -86,25 +86,28 @@ pub(super) struct Landing {
 }
 
 impl Tasks {
-    pub(super) fn add_cloud(self: &Rc<Self>, args: &Value) -> Result<Map, KmuxError> {
-        let repo = string(args, "repo").ok_or_else(|| bad("a task needs its repo"))?;
-        let found = settings(&config_files(Path::new(repo))).ok_or_else(|| KmuxError::new("no_cloud", "Kanna Cloud isn't set up here: cloud.host and cloud.key in your config name the host and Cloud's key"))?;
+    pub(super) fn add_cloud(self: &Rc<Self>, mut args: Value, responder: Responder) {
+        let Some(repo) = string(&args, "repo").map(String::from) else { return responder.reply(Err(bad("a task needs its repo"))) };
+        let Some(found) = settings(&config_files(Path::new(&repo))) else {
+            return responder.reply(Err(KmuxError::new("no_cloud", "Kanna Cloud isn't set up here: cloud.host and cloud.key in your config name the host and Cloud's key")));
+        };
         if args.get("after").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
-            return Err(bad("a Cloud task starts at once, so it can't wait for others (--after)"));
+            return responder.reply(Err(bad("a Cloud task starts at once, so it can't wait for others (--after)")));
         }
         let me = self.machines().me.key;
         if me.is_empty() {
-            return Err(KmuxError::new("unavailable", "this daemon has no endpoint"));
+            return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint")));
         }
-        let mut args = args.clone();
         args["on"] = json!([CLOUD]);
-        let made = self.add(&args)?;
-        let id = made.get("task").and_then(|t| string(t, "id")).unwrap_or_default().to_string();
-        let entry = self.entries.borrow().iter().find(|e| e.id == id).cloned();
-        if let Some(entry) = entry {
-            self.start_cloud(entry, found, me);
-        }
-        Ok(made)
+        self.adding_then(args, move |this, made| {
+            if let Some(id) = made.as_ref().ok().and_then(|made| made.get("task")).and_then(|task| string(task, "id")) {
+                let entry = this.entries.borrow().iter().find(|e| e.id == id).cloned();
+                if let Some(entry) = entry {
+                    this.start_cloud(entry, found, me);
+                }
+            }
+            responder.reply(made);
+        });
     }
 
     fn start_cloud(self: &Rc<Self>, entry: Entry, found: Settings, device: String) {
@@ -327,10 +330,10 @@ impl Tasks {
         let text = string(args, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("say what"))?;
         let id = if let Some(vm) = machines.vm(peer) {
             let row = transfer::vm_of(&self.db, &vm.task).ok_or_else(|| KmuxError::new("not_vouched", "no such Cloud task here"))?;
-            self.queue(PLANNER, string(&row.doc, "repo").unwrap_or_default(), &vm.task, text, None)?.id
+            self.queue(PLANNER, string(&row.doc, "repo").unwrap_or_default(), &vm.task, text, None, None)?.id
         } else if let Some(tenancy) = machines.tenant.as_ref().filter(|t| t.home == peer) {
             let entry = self.known(&tenancy.task).ok_or_else(|| not_found(&tenancy.task))?;
-            self.queue(&tenancy.task, &entry.repo, string(args, "from").unwrap_or(USER), text, None)?.id
+            self.queue(&tenancy.task, &entry.repo, string(args, "from").unwrap_or(USER), text, None, None)?.id
         } else {
             return Err(KmuxError::new("not_vouched", "messages between machines are only a Cloud task's, for now"));
         };
