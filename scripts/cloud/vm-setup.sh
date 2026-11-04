@@ -28,6 +28,17 @@ rm -f "$tarball"
 kanna() { KANNA_SOCKET="$HOME/.local/share/kanna-prod/kanna.sock" /opt/kanna/current/kanna "$@"; }
 step "This machine: $name"
 kanna machine name "$name" >/dev/null
+if [[ ",$agents," == *,claude,* ]]; then
+  step "Claude's first-run screens: your account signs it in"
+  python3 -c '
+import json, os, sys
+path = os.path.expanduser("~/.claude.json")
+kept = json.load(open(path)) if os.path.exists(path) else {}
+kept.update(hasCompletedOnboarding=True, theme="dark")
+with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+    json.dump(kept, file)
+'
+fi
 if [[ "$relay" != none ]]; then
   step "Its relay: $relay"
   if [[ -s "$dir/relay-token" ]]; then

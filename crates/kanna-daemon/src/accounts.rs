@@ -520,6 +520,19 @@ impl Service {
         core.add_command(COMMAND, std::rc::Rc::new(move |args, responder| service.local(args, responder)));
     }
 
+    pub fn supply_now(&self, peer: &str) -> Result<(), String> {
+        let caller = self.caller.as_ref().ok_or("this daemon has no endpoint")?;
+        if self.accounts.version() == 0 {
+            return Ok(());
+        }
+        let mut payload = self.accounts.payload();
+        let version = payload["version"].as_u64().unwrap_or(0);
+        payload["action"] = json!("supply");
+        caller.call(peer, COMMAND, payload).map_err(|error| error.message)?;
+        self.accounts.delivered(peer, version);
+        Ok(())
+    }
+
     pub fn withdraw(&self, host: &str) -> Option<bool> {
         let caller = self.caller.as_ref()?;
         let held = self.accounts.own().iter().any(|a| a["kind"] != Kind::CodexChatgpt.name());

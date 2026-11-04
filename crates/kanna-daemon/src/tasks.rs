@@ -911,6 +911,7 @@ pub struct Tasks {
     pub payload: RefCell<Option<Box<dyn Fn(String, String, Value, PathBuf, u64)>>>,
     pub vouch: RefCell<Option<Vouch>>,
     pub unvouch: RefCell<Option<Box<dyn Fn(&str)>>>,
+    pub supply: RefCell<Option<Supply>>,
     returning: RefCell<HashMap<String, Responder>>,
     releasing: RefCell<HashMap<String, Instant>>,
     asked: RefCell<HashMap<u64, Asked>>,
@@ -961,6 +962,7 @@ impl Join {
 }
 
 pub type Vouch = Box<dyn Fn(&str, &Value, &str, &[String]) -> Result<String, String>>;
+pub type Supply = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 enum Asked {
     Sync(String),
@@ -973,6 +975,7 @@ enum Asked {
     Transfer(moving::Sending),
     Unbundled(moving::Taking),
     Provisioned(String),
+    Supplied(String),
     Forward(Responder),
     Homing(String),
     Homeward(Box<cloud::Homeward>),
@@ -1092,6 +1095,7 @@ impl Tasks {
             payload: RefCell::default(),
             vouch: RefCell::default(),
             unvouch: RefCell::default(),
+            supply: RefCell::default(),
             returning: RefCell::default(),
             releasing: RefCell::default(),
             asked: RefCell::default(),
@@ -1650,6 +1654,7 @@ impl Tasks {
             Asked::Packed(moving, id) => return self.packed(*moving, id, reply),
             Asked::Unbundled(taking) => return self.unbundled(taking, reply),
             Asked::Provisioned(id) => return self.provisioned(id, reply),
+            Asked::Supplied(id) => return self.supplied(id),
             Asked::Homeward(homeward) => return self.homeward(*homeward, reply),
             Asked::Landed(landing) => return self.landed(*landing, reply),
             Asked::Released(task) => return self.released(task, reply),
@@ -1680,7 +1685,7 @@ impl Tasks {
                     }
                 }
             }
-            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::Provisioned(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
+            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::Provisioned(_) | Asked::Supplied(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
             Asked::Forward(responder) => responder.reply(forwarded(reply)),
             Asked::Homing(task) => {
                 if let Err(error) = forwarded(reply) {

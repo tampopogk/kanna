@@ -434,6 +434,8 @@ fn run() -> Result<(), String> {
             let machines = vouching.upgrade().ok_or("the daemon is stopping")?;
             machines.vouch(pinned, voucher, name, addrs).map(|vouched| vouched["key"].as_str().unwrap_or_default().to_string())
         }));
+        let supplying = accounts.clone();
+        *tasks.supply.borrow_mut() = Some(Arc::new(move |key| supplying.supply_now(key)));
         let withdrawing = Rc::downgrade(machines);
         *tasks.unvouch.borrow_mut() = Some(Box::new(move |key| {
             if let Some(machines) = withdrawing.upgrade() {

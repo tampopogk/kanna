@@ -203,6 +203,32 @@ fn a_cloud_task_runs_on_its_own_vm_never_joins_the_machines_and_done_brings_its_
 }
 
 #[test]
+fn an_account_on_the_mac_is_on_the_vm_before_its_first_agent_starts() {
+    let (mbp, vm) = (Daemon::start(), Daemon::start());
+    mbp.kanna(&["machine", "name", "mbp"]).ok();
+    let cloud = Cloud::new(&mbp.dir);
+    let repo = repo_of(&mbp, &cloud);
+    let device = mbp.kanna(&["machine", "--json"]).json()["key"].as_str().unwrap().to_string();
+    assert_eq!(ask(&mbp, "accounts", json!({ "action": "add", "kind": "claude-api-key", "secret": "sk-ant-api03-for-the-vm" }))["ok"], true);
+
+    let dir = mbp.dir.join("agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let seen = mbp.dir.join("agent-saw");
+    let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/mock-agent/mock-agent").canonicalize().unwrap();
+    let agent = dir.join("claude");
+    std::fs::write(&agent, format!("#!/bin/sh\n'{}' accounts --json > '{}.part'\nmv '{}.part' '{}'\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_kanna"), seen.display(), seen.display(), seen.display(), mock.display())).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let task = new_cloud_task(&mbp, &repo, "work 1", &agent.to_string_lossy());
+    cloud.request();
+    cloud.make(&vm, &task, &device, in_a_week());
+
+    within(30, "the agent to start on its VM", || seen.exists());
+    let accounts: Value = serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!(accounts["received"][0]["kind"], "claude-api-key", "the VM has the account when its first agent starts: {accounts}");
+}
+
+#[test]
 fn a_vm_that_cant_be_made_leaves_the_task_stopped_saying_why_and_an_expired_or_forged_voucher_is_refused() {
     let (mbp, vm) = (Daemon::start(), Daemon::start());
     let cloud = Cloud::new(&mbp.dir);

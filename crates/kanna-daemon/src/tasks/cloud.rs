@@ -9,6 +9,8 @@ pub(super) const CLOUD: &str = "cloud";
 const FORWARDED: &[&str] = &["start", "stop", "pick", "shelve", "activate", "park", "name", "messages", "show", "edit"];
 
 const SEND_GIVES_UP: Duration = Duration::from_secs(120);
+const SUPPLY_TRIES: usize = 3;
+const SUPPLY_PAUSE: Duration = Duration::from_secs(2);
 
 const RELEASE_AGAIN: Duration = Duration::from_secs(30);
 
@@ -19,6 +21,18 @@ pub(super) struct Settings {
     pub(super) key: String,
     pub(super) tarball: Option<String>,
     pub(super) agents: Option<String>,
+}
+
+fn supply_accounts(supply: &Supply, key: &str) -> Result<(), String> {
+    let mut supplied = supply(key);
+    for _ in 1..SUPPLY_TRIES {
+        if supplied.is_ok() {
+            break;
+        }
+        std::thread::sleep(SUPPLY_PAUSE);
+        supplied = supply(key);
+    }
+    supplied
 }
 
 pub(super) fn settings(files: &[PathBuf]) -> Option<Settings> {
@@ -194,7 +208,24 @@ impl Tasks {
         }
         log!("kanna-daemon: {task} goes to its VM");
         self.sync_at.set(Instant::now());
-        self.send_transfer(saved, None);
+        let token = self.next.get() + 1;
+        self.next.set(token);
+        self.asked.borrow_mut().insert(token, Asked::Supplied(saved.id.clone()));
+        let (events, supply) = (self.events.clone(), self.supply.borrow().clone());
+        std::thread::spawn(move || {
+            match supply.map(|supply| supply_accounts(&supply, &key)) {
+                Some(Ok(())) => eprintln!("kanna-daemon: {task}'s VM has your agent accounts"),
+                Some(Err(why)) => eprintln!("kanna-daemon: {task} goes to its VM without your agent accounts: {why}"),
+                None => {}
+            }
+            let _ = events.send(Event::Replica { token, reply: Ok(Value::Null) });
+        });
+    }
+
+    pub(super) fn supplied(self: &Rc<Self>, id: String) {
+        if let Some(saved) = transfer::saved(&self.db, &id) {
+            self.send_transfer(saved, None);
+        }
     }
 
     fn cloud_failed(&self, mut saved: Saved, why: &str) {

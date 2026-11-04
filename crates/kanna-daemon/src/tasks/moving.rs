@@ -355,7 +355,7 @@ impl Tasks {
     }
 
     pub(super) fn resend_transfers(&self) {
-        let sending: HashSet<String> = self.asked.borrow().values().filter_map(|a| if let Asked::Transfer(s) = a { Some(s.id.clone()) } else { None }).collect();
+        let sending: HashSet<String> = self.asked.borrow().values().filter_map(|a| match a { Asked::Transfer(s) => Some(s.id.clone()), Asked::Supplied(id) => Some(id.clone()), _ => None }).collect();
         let machines = self.machines();
         let now = Instant::now();
         for saved in transfer::under_way(&self.db, OUT) {

@@ -127,9 +127,11 @@ The voucher is `{body: {domain, vm, account, task, expires}, signature}`, signed
 - A VM that stops answering holds its task: `kanna task done` fails with `unreachable`, and `kanna-cloud release` is the way out; the branch is lost with it.
 - Kanna stopping during provisioning leaves the task stopped and the VM up, listed by `kanna-cloud list`.
 - Messages reach the planner and the user, not other tasks. A message to the VM fails while it can't be reached; it doesn't wait.
-- Agents: a Claude setup token or an API key reaches the VM with [your accounts](agent-sign-in.md). A Codex ChatGPT login doesn't work there, since the VM can't ask your Mac for tokens. Claude's first-run folder question still waits for you on the Desk.
+- Agents: a Claude setup token or an API key reaches the VM with [your accounts](agent-sign-in.md). A Codex ChatGPT login doesn't work there, since the VM can't ask your Mac for tokens. Your accounts are on the VM before its task arrives, and its setup marks Claude's onboarding done, so the first agent starts signed in. Claude's folder-trust question still waits for you on the Desk, and it starts on "No, exit".
 - The VM's tabs vanish with it; only the branch comes home.
 - Ignored files, LFS objects and submodules don't go, as in [transfer §7](task-transfer.md#7-limits).
 - macOS keeps unsigned binaries off the LAN ([links §8](machine-links.md#8-limits)), so the e2e reaches the door through `tools/udp-relay` on loopback.
 
-**Tested on r720-1** (2026-11-04, e2e `cloud_task`, a private instance with the app and a real VM, the mock agent): the task on the Desk as `cloud · Direct · LAN`, its terminal read back through the app, a diff of the VM's worktree shown, messages both ways, no git credential on the VM, Done bringing the branch home; no instance, door or voucher left. VM ready in 159–239 s. Not yet tried: a real agent on a VM, and a signed Kanna.app dialling the door directly.
+**Tested on r720-1** (2026-11-04, e2e `cloud_task`, a private instance with the app and a real VM, the mock agent): the task on the Desk as `cloud · Direct · LAN`, its terminal read back through the app, a diff of the VM's worktree shown, messages both ways, no git credential on the VM, Done bringing the branch home; no instance, door or voucher left. VM ready in 159–239 s. 
+
+**Tried with a real agent on r720-1** (2026-11-04, the dev app on the Mac, Claude Code 2.1.318): the app's daemon reached the door directly with no relay, so macOS Local Network doesn't stop a signed app. Claude read the README, fixed it and committed; Done brought the branch home under the user's git name and destroyed the VM; nothing was left on r720-1. That run waited on one key press, the folder-trust question.
