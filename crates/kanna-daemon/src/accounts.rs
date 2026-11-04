@@ -93,7 +93,9 @@ impl Secrets for Files {
         let failed = |e: std::io::Error| format!("can't keep a secret in {}: {e}", self.0.display());
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.0).map_err(failed)?;
         std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
-        let temporary = self.0.join(format!(".{name}.{}", std::process::id()));
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = self.0.join(format!(".{name}.{}.{write}", std::process::id()));
         let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary).map_err(failed)?;
         file.write_all(value.as_bytes()).and_then(|()| file.sync_all()).map_err(failed)?;
         std::fs::rename(&temporary, self.0.join(name)).map_err(failed)
@@ -140,6 +142,7 @@ pub struct Accounts {
     book: Mutex<Value>,
     refresher: Box<dyn Refresher>,
     refreshing: Mutex<()>,
+    receiving: Mutex<()>,
     broken: Mutex<BTreeMap<String, (String, Instant)>>,
     on_broken: Mutex<Option<Box<dyn Fn(Value) + Send>>>,
 }
@@ -201,7 +204,7 @@ impl Accounts {
     pub fn open(state: &Path, secrets: Arc<dyn Secrets>, refresher: Box<dyn Refresher>) -> Accounts {
         let path = state.join(BOOK);
         let book = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).filter(Value::is_object).unwrap_or_else(|| json!({ "version": 0, "own": [], "delivered": {} }));
-        Accounts { secrets, path, book: Mutex::new(book), refresher, refreshing: Mutex::new(()), broken: Mutex::default(), on_broken: Mutex::default() }
+        Accounts { secrets, path, book: Mutex::new(book), refresher, refreshing: Mutex::new(()), receiving: Mutex::new(()), broken: Mutex::default(), on_broken: Mutex::default() }
     }
 
     pub fn on_broken(&self, report: Box<dyn Fn(Value) + Send>) {
@@ -349,6 +352,7 @@ impl Accounts {
                 _ => return Err(bad(format!("a {} account without its {}", kind.name(), if kind.held() { "holder" } else { "secret" }))),
             }
         }
+        let _one_at_a_time = self.receiving.lock().unwrap_or_else(|p| p.into_inner());
         let mut received = self.received();
         if received.get(source).and_then(|s| s["version"].as_u64()).is_some_and(|v| v > version) {
             return Ok(json!({ "version": received[source]["version"] }));
@@ -362,6 +366,7 @@ impl Accounts {
     }
 
     pub fn prune(&self, trusted: &BTreeSet<String>, me_revoked: bool) -> bool {
+        let one_at_a_time = self.receiving.lock().unwrap_or_else(|p| p.into_inner());
         let mut received = self.received();
         let before = received.len();
         received.retain(|source, _| !me_revoked && trusted.contains(source));
@@ -369,6 +374,7 @@ impl Accounts {
         if changed {
             let _ = self.keep_received(&received);
         }
+        drop(one_at_a_time);
         let mut book = self.book();
         let delivered = book["delivered"].as_object().cloned().unwrap_or_default();
         let kept: Map = delivered.iter().filter(|(peer, _)| trusted.contains(peer.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -1058,6 +1064,24 @@ mod tests {
         assert!(accounts.add(Kind::CodexChatgpt, &json!({ "tokens": { "access_token": jwt("a", 1) } }).to_string(), None, None, "k").is_err(), "a login without its refresh credential");
         assert!(accounts.add(Kind::CodexApiKey, "nope", None, None, "k").is_err());
         let _ = std::fs::remove_dir_all(&mac);
+    }
+
+    #[test]
+    fn secrets_written_at_once_all_land_whole() {
+        let files = Arc::new(Files::new(folder("together").join(SECRETS)));
+        let writers: Vec<_> = (0..8)
+            .map(|n| {
+                let files = files.clone();
+                std::thread::spawn(move || (0..50).map(|_| files.write("one", &n.to_string().repeat(4096))).collect::<Vec<_>>())
+            })
+            .collect();
+        for writer in writers {
+            for written in writer.join().unwrap() {
+                written.unwrap();
+            }
+        }
+        let kept = files.read("one").unwrap();
+        assert!(kept.len() == 4096 && kept.chars().all(|c| Some(c) == kept.chars().next()), "{} bytes", kept.len());
     }
 
     #[test]
