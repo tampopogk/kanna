@@ -81,8 +81,9 @@ fn repo_of(daemon: &Daemon, cloud: &Cloud) -> PathBuf {
     git(&repo, &["add", "README.md"]);
     git(&repo, &["commit", "-q", "-m", "first"]);
     daemon.kanna_in(&repo, &["task", "list"]).ok();
-    let config = json!({ "version": 1, "shelf": { "runners": 0 }, "cloud": { "command": cloud.dir.join("kanna-cloud"), "host": "me@host", "key": cloud.secret.public().to_string() } });
-    std::fs::write(repo.join(".kanna/config.json"), config.to_string()).unwrap();
+    std::fs::write(repo.join(".kanna/config.json"), json!({ "version": 1, "shelf": { "runners": 0 } }).to_string()).unwrap();
+    let config = json!({ "version": 1, "cloud": { "command": cloud.dir.join("kanna-cloud"), "host": "me@host", "key": cloud.secret.public().to_string() } });
+    std::fs::write(daemon.dir.join("home/.kanna-v4/config.json"), config.to_string()).unwrap();
     repo.canonicalize().unwrap()
 }
 

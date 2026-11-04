@@ -117,7 +117,7 @@ Replies pass the VM's egress ACL as established flows; a VM still can't open any
 
 | Config | |
 |---|---|
-| `cloud.host`, `cloud.key` | the host's ssh destination; Cloud's public key (both required) |
+| `cloud.host`, `cloud.key` | the host's ssh destination; Cloud's public key (both required). Read from `~/.kanna-v4/config.json` only: a repo's file can't name a command or a host |
 | `cloud.command`, `cloud.tarball`, `cloud.agents` | `kanna-cloud`'s path; a Linux tarball, else the latest release; `provision --agents` |
 
 The voucher is `{body: {domain, vm, account, task, expires}, signature}`, signed by Cloud's key (`kanna_net::voucher`). `machine status` adds `cloud` (your vouched VMs) and `tenant`. `kanna.db` adds `cloud_vms (task, vm, state, doc, at)`; state goes `sending`, `running`, `releasing`, `done`.

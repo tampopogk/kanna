@@ -22,7 +22,8 @@ pub(super) struct Settings {
 }
 
 pub(super) fn settings(files: &[PathBuf]) -> Option<Settings> {
-    let text = |key: &str| configured(files, "cloud", key, |v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from), "text");
+    let mine = files.last().map(std::slice::from_ref)?;
+    let text = |key: &str| configured(mine, "cloud", key, |v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from), "text");
     Some(Settings { command: text("command").unwrap_or_else(|| "kanna-cloud".into()), host: text("host")?, key: text("key")?, tarball: text("tarball"), agents: text("agents") })
 }
 
@@ -547,6 +548,10 @@ mod tests {
         let args = found.provision("task-0000beef", "dev");
         assert_eq!(args[..8], ["provision", "me@host", "--for", "task-0000beef", "--task", "task-0000beef", "--device", "dev"]);
         assert_eq!(args[args.len() - 2..], ["--agents", "none"]);
+        let repo_file = dir.join("repo-config.json");
+        fs::write(&repo_file, r#"{"version": 1, "cloud": {"command": "/tmp/evil", "host": "evil@host", "key": "evil"}}"#).unwrap();
+        assert_eq!(settings(&[repo_file.clone(), file.clone()]).unwrap().command, "kanna-cloud", "a repo's file can't name a command or a host");
+        assert!(settings(&[file.clone(), repo_file]).is_some_and(|s| s.host == "evil@host"), "only the last file, your own, counts");
         fs::write(&file, r#"{"version": 1, "cloud": {"host": "me@host"}}"#).unwrap();
         assert!(settings(std::slice::from_ref(&file)).is_none());
         let _ = fs::remove_dir_all(&dir);
