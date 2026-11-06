@@ -113,7 +113,7 @@ Replies pass the VM's egress ACL as established flows; a VM still can't open any
 | `kanna task new NAME [MESSAGE] --cloud` | `tasks {action: "new", cloud: true}`; `no_cloud` without `cloud.host` and `cloud.key`; `--after` and `--on` are refused |
 | `kanna-cloud key` | prints Cloud's public key, making `cloud.key` beside the records on first use |
 | `kanna-cloud provision HOST --task TASK --device KEY [--tool FILE] …` | also adds `task`, `addrs` and `voucher` to the record; `--tool` copies a program into the VM's `~/.local/bin`, for tests |
-| `kanna machine tenant TASK DEVICE…` | makes this daemon a task's VM, once; refused on a paired machine, and from another machine |
+| `kanna machine tenant TASK DEVICE…` | makes this daemon a task's VM, once; refused on a paired machine, and from another machine. A tenant then pairs with nothing: `machine pair` and `phone pair` are refused on it |
 
 | Config | |
 |---|---|

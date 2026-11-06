@@ -48,6 +48,7 @@ final class Links: TerminalLink {
     private(set) var ports: [String: [Int: Int]] = [:]
     private(set) var peers: [JSON] = []
     private(set) var vms: [JSON] = []
+    private(set) var phones: [JSON] = []
     private(set) var name: String?
     var configure: ((DaemonLink) -> Void)?
     var onPeers: (() -> Void)?
@@ -122,6 +123,7 @@ final class Links: TerminalLink {
         name = status["name"]?.string
         peers = (status["peers"]?.array ?? []).filter { $0["me"]?.bool != true }
         vms = status["cloud"]?.array ?? []
+        phones = status["phones"]?.array ?? []
         if status["relay_token"]?.bool == true {
             local.request("machine.relay_token", [:]) { [weak self] reply in
                 guard let self, reply["ok"]?.bool == true, let token = reply["token"], token != relayToken else { return }
@@ -191,6 +193,8 @@ final class Links: TerminalLink {
     func closed(_ terminal: ExternalTerminal) { link(for: terminal.id)?.closed(terminal) }
 
     func scrolledToTop(_ terminal: ExternalTerminal) -> Bool { link(for: terminal.id)?.scrolledToTop(terminal) ?? false }
+
+    func used(_ terminal: ExternalTerminal) { link(for: terminal.id)?.used(terminal) }
 
     func settingsChanged(_ settings: TerminalSettings) {
         for link in all { link.settingsChanged(settings) }
