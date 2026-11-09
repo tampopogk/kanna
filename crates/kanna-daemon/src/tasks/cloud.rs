@@ -467,7 +467,7 @@ impl Tasks {
         });
     }
 
-    pub(super) fn landed(self: &Rc<Self>, landing: Landing, reply: Result<Value, String>) {
+    pub(super) fn cloud_landed(self: &Rc<Self>, landing: Landing, reply: Result<Value, String>) {
         let Landing { task, responder } = landing;
         let waiter = self.returning.borrow_mut().remove(&task);
         let made = match reply {
