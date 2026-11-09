@@ -25,6 +25,8 @@ const RETRY_BROKEN: Duration = Duration::from_secs(60);
 
 const SECRETS_WAIT: Duration = Duration::from_secs(5);
 
+pub const OWN_LOGIN_WAIT: Duration = Duration::from_secs(5);
+
 #[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "Kanna agent accounts";
 
@@ -136,9 +138,11 @@ impl Keychain {
 fn keychain_error(doing: &str, error: security_framework::base::Error) -> String {
     const INTERACTION_NOT_ALLOWED: i32 = -25308;
     const AUTH_FAILED: i32 = -25293;
+    const INVALID_OWNER_EDIT: i32 = -25244;
     match error.code() {
         INTERACTION_NOT_ALLOWED => format!("can't {doing}: the Keychain wants a dialog answered (it's locked, or asks to allow this build), and Kanna never shows one"),
         AUTH_FAILED => format!("can't {doing}: the Keychain refused this build"),
+        INVALID_OWNER_EDIT => format!("can't {doing}: the Keychain lets only a program named as the one that made it delete it; delete it in Keychain Access (service \"{KEYCHAIN_SERVICE}\"), then try again"),
         _ => format!("can't {doing}: {error}"),
     }
 }
@@ -368,10 +372,12 @@ impl Accounts {
         std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &self.path)).map_err(|e| KmuxError::new("failed", format!("can't save {}: {e}", self.path.display())))
     }
 
-    fn forget(&self, name: &str) {
-        if let Err(why) = self.secrets.delete(name) {
-            log!("kanna-daemon: {why}");
+    fn delete_secrets(&self, accounts: &[Value]) -> Result<(), KmuxError> {
+        for id in accounts.iter().filter_map(|a| string(a, "id")) {
+            self.secrets.delete(id).map_err(|e| KmuxError::new("failed", e))?;
+            self.broken.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         }
+        Ok(())
     }
 
     pub fn version(&self) -> u64 {
@@ -422,6 +428,10 @@ impl Accounts {
         let mut book = self.book();
         let mut own: Vec<Value> = book["own"].as_array().cloned().unwrap_or_default();
         let (replaced, kept): (Vec<Value>, Vec<Value>) = own.drain(..).partition(|a| a["agent"] == kind.agent());
+        if let Err(e) = self.delete_secrets(&replaced) {
+            let _ = self.secrets.delete(&id);
+            return Err(e);
+        }
         let account = json!({ "id": id, "agent": kind.agent(), "kind": kind.name(), "label": label.unwrap_or(kind.name()), "added_at": now(), "holder": kind.held().then_some(me), "program": program });
         let mut own = kept;
         own.push(account.clone());
@@ -429,12 +439,6 @@ impl Accounts {
         book["version"] = json!(book["version"].as_u64().unwrap_or(0) + 1);
         self.save(&book)?;
         drop(book);
-        for old in &replaced {
-            if let Some(old) = string(old, "id") {
-                self.forget(old);
-                self.broken.lock().unwrap_or_else(|p| p.into_inner()).remove(old);
-            }
-        }
         Ok(json!({ "account": account, "replaced": replaced }))
     }
 
@@ -445,16 +449,11 @@ impl Accounts {
         if gone.is_empty() {
             return Err(KmuxError::new("not_found", format!("no account \"{which}\" was added on this machine (kanna accounts lists them)")));
         }
+        self.delete_secrets(&gone)?;
         book["own"] = json!(kept);
         book["version"] = json!(book["version"].as_u64().unwrap_or(0) + 1);
         self.save(&book)?;
         drop(book);
-        for account in &gone {
-            if let Some(id) = string(account, "id") {
-                self.forget(id);
-                self.broken.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-            }
-        }
         Ok(json!({ "removed": gone }))
     }
 
@@ -1010,7 +1009,7 @@ fn wait_for(replies: &std::sync::mpsc::Receiver<String>, id: u64) -> Result<Valu
 }
 
 pub fn daemon_socket(state: &Path) -> PathBuf {
-    std::env::var_os("KANNA_SOCKET").filter(|s| !s.is_empty()).map_or_else(|| state.join(kanna_build::SOCKET), PathBuf::from)
+    std::env::var_os("KANNA_SOCKET").filter(|s| !s.is_empty()).map_or_else(|| kanna_build::instance_socket(state), PathBuf::from)
 }
 
 pub fn ask_daemon(socket: &Path, args: Value) -> Result<Value, String> {
@@ -1046,12 +1045,46 @@ pub fn started_without(state: &Path, agent: &str, why: &str) {
     let _ = ask_daemon_within(&daemon_socket(state), json!({ "action": "unreadable", "agent": agent, "why": why }), Duration::from_secs(2));
 }
 
-pub fn run_with_account(state: &Path, program: &str, args: &[String]) -> i32 {
-    use std::os::unix::process::CommandExt;
-    let accounts = Accounts::open(state, secrets(state), Box::new(CodexRefresher));
+pub fn status_of(program: &str, args: &[String], wait: Duration) -> Option<(bool, String)> {
+    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("kanna.own-login".into())
+        .spawn(move || {
+            let mut out = String::new();
+            let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+            let _ = sender.send(out);
+        })
+        .ok()?;
+    let deadline = Instant::now() + wait;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let out = received.recv_timeout(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100))).ok()?;
+    Some((status.success(), out))
+}
+
+pub fn claude_signed_in(program: &str, wait: Duration) -> bool {
+    let Some((_, out)) = status_of(program, &["auth".into(), "status".into()], wait) else { return false };
+    serde_json::from_str::<Value>(&out).is_ok_and(|status| status["loggedIn"] == true)
+}
+
+pub fn claude_command(state: &Path, program: &str, args: &[String], wait: Duration, accounts: impl FnOnce() -> Accounts) -> Command {
     let mut command = Command::new(program);
     command.args(args);
-    match accounts.credential("claude") {
+    if claude_signed_in(program, wait) {
+        return command;
+    }
+    match accounts().credential("claude") {
         Ok(Some(Credential::Env(name, value))) => {
             command.env(name, value);
             for other in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"].into_iter().filter(|other| *other != name) {
@@ -1061,13 +1094,18 @@ pub fn run_with_account(state: &Path, program: &str, args: &[String]) -> i32 {
         Ok(_) => {}
         Err(why) => started_without(state, "claude", &why),
     }
-    let error = command.exec();
+    command
+}
+
+pub fn run_with_account(state: &Path, program: &str, args: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let error = claude_command(state, program, args, OWN_LOGIN_WAIT, || Accounts::open(state, secrets(state), Box::new(CodexRefresher))).exec();
     eprintln!("kanna: couldn't run {program}: {error}");
     127
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1401,6 +1439,35 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_the_keychain_will_not_delete_keeps_its_account() {
+        struct Stuck(Files);
+        impl Secrets for Stuck {
+            fn read(&self, name: &str) -> Result<Option<String>, String> {
+                self.0.read(name)
+            }
+            fn write(&self, name: &str, value: &str) -> Result<(), String> {
+                self.0.write(name, value)
+            }
+            fn delete(&self, name: &str) -> Result<(), String> {
+                match self.0.read(name)?.is_some_and(|v| v.starts_with("sk-ant-api03-old")) {
+                    true => Err("refused".into()),
+                    false => self.0.delete(name),
+                }
+            }
+        }
+        let dir = folder("stuck");
+        let accounts = reopened(&dir, Arc::new(Stuck(Files::new(dir.join(SECRETS)))));
+        accounts.add(Kind::ClaudeApiKey, "sk-ant-api03-old", None, None, "k").unwrap();
+        let version = accounts.version();
+        assert_eq!(accounts.remove("claude").unwrap_err().message, "refused");
+        assert_eq!(accounts.add(Kind::ClaudeApiKey, "sk-ant-api03-new", None, None, "k").unwrap_err().message, "refused");
+        assert_eq!(accounts.version(), version);
+        assert_eq!(accounts.credential("claude").unwrap(), Some(Credential::Env("ANTHROPIC_API_KEY", "sk-ant-api03-old".into())));
+        assert_eq!(std::fs::read_dir(dir.join(SECRETS)).unwrap().count(), 1, "the new secret is taken back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_secret_store_that_never_answers_times_out_with_what_it_was_asked() {
         let gate = Arc::new(Mutex::new(()));
         let reads = Arc::new(AtomicUsize::new(0));
@@ -1515,6 +1582,69 @@ mod tests {
         service.unreadable(&json!({ "agent": "codex", "why": why })).unwrap();
         assert_eq!(told.lock().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&mac);
+    }
+
+    pub(crate) fn status_program(dir: &Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n[ \"$1\" = ready ] && exit 0\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Command::new(&path).arg("ready").status().is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn claude_signed_in_on_this_machine_starts_on_its_own_login_and_reads_no_secret() {
+        let mac = folder("own-login");
+        let (accounts, _) = accounts(&mac, false, Duration::ZERO);
+        accounts.add(Kind::ClaudeSubscription, "sk-ant-oat01-shared", None, None, "mac-key").unwrap();
+        let env = |command: &Command| command.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect::<BTreeMap<_, _>>();
+        let shared = BTreeMap::from([("ANTHROPIC_API_KEY".to_string(), None), ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), Some("sk-ant-oat01-shared".to_string()))]);
+        let cases = [
+            ("signed-in", r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"#, false),
+            ("signed-out", r#"echo '{"loggedIn": false, "authMethod": "none"}'; exit 1"#, true),
+            ("garbage", "echo 'not json'", true),
+            ("hung", r#"sleep 10; echo '{"loggedIn": true}'"#, true),
+        ];
+        for (name, body, falls_back) in cases {
+            let program = status_program(&mac, name, body);
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = reads.clone();
+            let started = Instant::now();
+            let command = claude_command(&mac, &program, &["--dangerously-skip-permissions".into()], Duration::from_millis(500), || reopened(&mac, Arc::new(Counting(Files::new(mac.join(SECRETS)), counted))));
+            assert!(started.elapsed() < Duration::from_secs(3), "{name}: the status check is bounded");
+            assert_eq!(command.get_program(), program.as_str());
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["--dangerously-skip-permissions"]);
+            match falls_back {
+                false => {
+                    assert_eq!(reads.load(Ordering::SeqCst), 0, "{name}: no secret read");
+                    assert!(env(&command).is_empty(), "{name}: its environment is left alone");
+                }
+                true => {
+                    assert_eq!(reads.load(Ordering::SeqCst), 1, "{name}: the shared account is read");
+                    assert_eq!(env(&command), shared, "{name}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&mac);
+    }
+
+    pub(crate) struct Counting(pub(crate) Files, pub(crate) Arc<AtomicUsize>);
+
+    impl Secrets for Counting {
+        fn read(&self, name: &str) -> Result<Option<String>, String> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.read(name)
+        }
+        fn write(&self, name: &str, value: &str) -> Result<(), String> {
+            self.0.write(name, value)
+        }
+        fn delete(&self, name: &str) -> Result<(), String> {
+            self.0.delete(name)
+        }
     }
 
     #[test]
