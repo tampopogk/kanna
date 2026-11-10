@@ -9,8 +9,11 @@ mod agent_stats;
 mod agents;
 mod app_link;
 mod builds;
+mod build_queue;
+mod cli;
 mod guests;
 mod instance_move;
+mod ios_apps;
 mod tasks;
 mod db;
 mod desk_news;
@@ -39,6 +42,7 @@ mod stats;
 mod quality;
 mod coverage;
 mod reader;
+mod run_notice;
 mod runtime;
 mod runs;
 mod schedule;
@@ -116,6 +120,7 @@ enum Shutdown {
 pub enum Event {
     Request(Value, Box<dyn FnOnce(Value) + Send>),
     Output { terminal: String, serial: u64 },
+    Typed { terminal: String },
     Drained { terminal: String, serial: u64 },
     Status { terminal: String, serial: u64, status: Option<&'static str>, ended: bool },
     TooOld { terminal: String, serial: u64, why: String },
@@ -156,6 +161,7 @@ impl Event {
         match self {
             Event::Request(..) => "loop.request",
             Event::Output { .. } => "loop.output",
+            Event::Typed { .. } => "loop.typed",
             Event::Drained { .. } => "loop.drained",
             Event::Status { .. } => "loop.status",
             Event::TooOld { .. } => "loop.status",
@@ -325,7 +331,19 @@ fn run() -> Result<(), String> {
 
     let mut env = vec![("KANNA_SOCKET".to_string(), socket_path.clone()), ("KANNA_INSTANCE".to_string(), instance.clone()), ("AGY_CLI_OSC7501".to_string(), "on".to_string())];
     env.extend(shell::env(&state_dir, &kanna_keeper::login_shell(), std::env::var("ZDOTDIR").ok()));
-    let kanna_cli = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("kanna"))).unwrap_or_default();
+    let own_cli = std::env::current_exe().ok().and_then(|exe| cli::beside(&exe));
+    env.extend(cli::env(own_cli.as_deref()));
+    if let Some(own_cli) = own_cli.as_deref().filter(|_| app_bundle().is_some() && state_dir == build.instance_folder(&support_folder(), kanna_build::DEFAULT_INSTANCE)) {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        match cli::claim(&home, own_cli, cli::Owner::of(&build)) {
+            cli::Claim::Linked => log!("kanna-daemon: ~/{} is {}", cli::LINK, own_cli.display()),
+            cli::Claim::Higher(other) => log!("kanna-daemon: ~/{} stays {}", cli::LINK, other.display()),
+            cli::Claim::NotALink => log!("kanna-daemon: ~/{} is a file, left alone", cli::LINK),
+            cli::Claim::Failed(error) => log!("kanna-daemon: can't link {error}"),
+            cli::Claim::Mine | cli::Claim::NotOffered => {}
+        }
+    }
+    let kanna_cli = own_cli.unwrap_or_default();
     if let Some(shim) = builds::install_shim(&state_dir, &kanna_cli, builds::shim_wanted()) {
         let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
         env.push(("PATH".to_string(), format!("{}:{path}", shim.display())));
@@ -402,6 +420,14 @@ fn run() -> Result<(), String> {
     runs.install(&core);
     let queue = Rc::new(queue::Queue::open(db.clone(), Rc::downgrade(&tasks), Rc::downgrade(&runs)));
     queue.install(&core, &runs);
+    let needing = Rc::downgrade(&toasts);
+    *queue.on_needs.borrow_mut() = Some(Box::new(move |entry, title, why| {
+        let Some(toasts) = needing.upgrade() else { return };
+        let toast = toasts::Toast { title: title.to_string(), detail: Some(why.to_string()), pane: None, task: None, key: Some(format!("queue:{entry}:{why}")), from: None };
+        if let Err(error) = toasts.raise(toast) {
+            log!("kanna-daemon: can't raise a toast for {entry}: {}", error.message);
+        }
+    }));
     let closing = Rc::downgrade(&runs);
     let leaving = Rc::downgrade(&queue);
     *tasks.on_close.borrow_mut() = Some(Box::new(move |task| {
@@ -412,6 +438,10 @@ fn run() -> Result<(), String> {
             queue.task_closed(task);
         }
     }));
+    let staging = Rc::downgrade(&runs);
+    *tasks.run_of.borrow_mut() = Some(Box::new(move |task| staging.upgrade().and_then(|runs| runs.stage_of(task))));
+    let heeding = wire.clone();
+    *runs.heed.borrow_mut() = Some(Box::new(move |terminal| heeding.heed(terminal)));
     let (stopping, starting) = (Rc::downgrade(&runs), Rc::downgrade(&runs));
     *tasks.on_stop.borrow_mut() = Some(Box::new(move |task| {
         if let Some(runs) = stopping.upgrade() {
@@ -438,6 +468,8 @@ fn run() -> Result<(), String> {
     scheduler.watch_deliveries(&tasks);
     let guests = guests::Guests::new(&state_dir);
     guests.install(&core);
+    builds::install(&state_dir, &core, build_callers.clone());
+    ios_apps::install(&state_dir, &core, build_callers.clone());
     if cfg!(target_os = "macos") {
         guests.start();
     }
@@ -602,6 +634,7 @@ fn run() -> Result<(), String> {
     tasks.repair_comment_targets();
     tasks.settle_statuses();
     tasks.close_ended_planners();
+    tasks.resume_lost();
     if let Err(error) = keeper.watch() {
         server.stop();
         terminals.shutdown();
@@ -697,6 +730,13 @@ fn run() -> Result<(), String> {
     *diffs.on_diff.borrow_mut() = Some(Box::new(move |views, payload| {
         if let Some(app) = diff_link.upgrade() {
             app.diff(views, payload);
+        }
+    }));
+    app.connect_runs(&runs);
+    let run_link = Rc::downgrade(&app);
+    *runs.on_run.borrow_mut() = Some(Box::new(move |views, payload| {
+        if let Some(app) = run_link.upgrade() {
+            app.run(views, payload);
         }
     }));
     let log_link = Rc::downgrade(&app);
@@ -914,6 +954,11 @@ fn run() -> Result<(), String> {
                 }
                 for conn in noticed.overflowed {
                     app.resync(conn, &terminal);
+                }
+            }
+            Event::Typed { terminal } => {
+                if let Some(pane) = terminals.pane_of(&terminal) {
+                    runs.typed(&pane);
                 }
             }
             Event::Drained { terminal, serial } => {
