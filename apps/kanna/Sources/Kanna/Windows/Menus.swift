@@ -1,5 +1,6 @@
 import AppKit
 import GhosttyKit
+import KannaDocs
 import KannaOverview
 import KannaWindows
 import UniformTypeIdentifiers
@@ -301,7 +302,7 @@ extension AppController {
         case #selector(reloadPane): return contents.web(pane) != nil || contents.diff(pane) != nil || contents.log(pane) != nil
         case #selector(toggleComments):
             item.state = commentsOn(pane) ? .on : .off
-            return contents.web(pane) != nil || contents.markdown(pane) != nil
+            return commentsOn(pane) || takesComments(pane)
         case #selector(goBack), #selector(goForward): return contents.web(pane) != nil || contents.markdown(pane) != nil || contents.code(pane) != nil
         case #selector(nextPane), #selector(previousPane), #selector(toggleZoom):
             return focusedPane != nil
@@ -370,13 +371,19 @@ extension AppController {
     }
 
     func switchComments(_ pane: String) {
-        guard contents.web(pane) != nil || contents.markdown(pane) != nil else { return }
+        guard commentsOn(pane) || takesComments(pane) else { return }
         if commentsOn(pane) { return request("markup", ["pane": .string(pane), "off": true]) }
         turnOnComments(pane, under: nil)
     }
 
     private func commentsOn(_ pane: String) -> Bool {
         contents.markdown(pane)?.markup ?? contents.web(pane)?.markable ?? false
+    }
+
+    func takesComments(_ pane: String) -> Bool {
+        if let markdown = contents.markdown(pane) { return markdown.diffRange == nil }
+        if let web = contents.web(pane) { return PageMarkupView.page(for: web.webView.url ?? web.url) != nil }
+        return false
     }
 
     @objc func movePaneToNewWindow() {

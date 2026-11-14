@@ -282,7 +282,7 @@ extension AppController {
             return ["bar": .array((markdown?.barText ?? web?.barText ?? []).map { .string($0) }),
                     "comments_button": .bool(markdown?.commentsButtonShown ?? web?.commentsButtonShown ?? false),
                     "marks": .bool(markdown?.marksShown ?? web?.markup?.marksShown ?? false),
-                    "markup": .bool(markdown?.markup ?? web?.markable ?? false), "menu": menu]
+                    "markup": .bool(markdown?.markup ?? web?.markable ?? false), "takes_comments": .bool(takesComments(id)), "menu": menu]
         }
         commands["debug.md"] = { [weak self] args in
             guard let self, let id = args["pane"]?.string, let markdown = contents.markdown(id) else { throw KannaError("wrong_type", "not a running md pane") }

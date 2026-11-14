@@ -356,6 +356,15 @@ markup_button() {
   markup_button_c loose ",\"pick\":\"$mine\"" >/dev/null
   check wait_for 5 eval '[[ "$(markup_button_c loose | field markup)" == True && "$(pane loose agent)" == "$mine" ]]' || { echo "markup_button: picking an agent should turn comments on, sent there"; markup_button_c loose; return 1; }
   check wait_for 5 eval '[[ "$(markup_button_c loose | field bar)" == *"Threads (0)"* ]]' || { markup_button_c loose; return 1; }
+  kanna open web --window new --name remote "http://127.0.0.1:9/remote.html" >/dev/null || { echo "markup_button line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(markup_button_c remote | field takes_comments)" == False ]]' || { echo "markup_button: an http page should take no comments"; markup_button_c remote; return 1; }
+  check test "$(markup_button_c remote | field comments_button)" == False || return 1
+  markup_button_c remote ',"press":"menu"' >/dev/null
+  sleep 0.5
+  check test "$(markup_button_c remote | field markup)" == False || { echo "markup_button: Pane ▸ Comments should do nothing on an http page"; return 1; }
+  local refused
+  refused="$(KANNA_TERMINAL="$mine" kanna markup remote 2>&1)" && { echo "markup_button: kanna markup on an http page should fail: $refused"; return 1; }
+  check eval '[[ "$refused" == *"shows http://127.0.0.1:9/remote.html, and only a local page (an .html file) takes comments"* ]]' || { echo "markup_button: $refused"; return 1; }
   raw '{"id":1,"cmd":"debug.snapshot","args":{"path":"markup_button.png"}}' >/dev/null; cp "$KANNA_STATE_DIR/markup_button.png" "$out/markup_button.png" 2>/dev/null
   return 0
 }

@@ -342,6 +342,13 @@ fn every_command_works_through_the_daemon_and_the_app() {
     assert_eq!(daemon.kanna(&["workspace", "list", "--all", "--json"]).json()["panes"][5]["markup"], json!(true));
     assert_eq!(daemon.kanna(&["markup", "doc", "--to", "term-1"]).ok(), "comments on in file-1 (doc), sent to term-1");
     assert_eq!(daemon.kanna(&["markup", "doc", "--off"]).ok(), "comments off in file-1 (doc)");
+    assert_eq!(daemon.kanna(&["markup", "site"]).ok(), "comments on in page-1 (site)");
+    daemon.kanna(&["open", "--window", "win-1", "web", "http://127.0.0.1:52688/quiz.html", "--name", "remote", "--tab"]).ok();
+    daemon.kanna(&["markup", "remote"]).fails(1, "remote (page-2) shows http://127.0.0.1:52688/quiz.html, and only a local page (an .html file) takes comments; open the file with kanna markup FILE.html");
+    assert_eq!(daemon.kanna(&["markup", "remote", "--off"]).ok(), "comments off in page-2 (remote)");
+    daemon.kanna(&["raw", r#"{"cmd":"open","args":{"type":"web","url":"http://127.0.0.1:52688/a.html","markup":true,"window":"win-1","tab":true}}"#]).fails(1, "http://127.0.0.1:52688/a.html isn't a local page");
+    daemon.kanna(&["markup", "a"]).fails(1, "a (term-1) is a term pane; comments only work on web and markdown panes");
+    daemon.kanna(&["close", "remote"]).ok();
 
     let capabilities = daemon.kanna(&["capabilities"]).ok();
     assert!(capabilities.starts_with("pane types: term, web, ios, md, code, diff, log, serial, run
@@ -411,7 +418,7 @@ commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool
     assert_eq!(daemon.kanna(&["focus", "more"]).ok(), format!("focused more in ws-1's win-4 ({task}, on the Desk)"));
     assert_eq!(daemon.kanna(&["zoom", "agent"]).ok(), format!("agent is zoomed in ws-1 ({task}, on the Desk; run again to unzoom)"));
     let mine = daemon.kanna_as("agent", &["workspace", "list"]).ok();
-    assert!(mine.starts_with(&format!("ws-1 ({task}, agent), on the Desk\n  dock: term-5 (agent)  left 2/5  frozen\n  focus: agent, zoomed\n  *tab-7 \"notes\"  notes\n  win-4\n")), "{mine}");
+    assert!(mine.starts_with(&format!("ws-1 ({task}, agent), on the Desk\n  dock: term-5 (agent)  left 2/5  frozen\n  focus: agent, zoomed\n  *tab-8 \"notes\"  notes\n  win-4\n")), "{mine}");
     assert_eq!(daemon.kanna_as("more", &["workspace", "list"]).ok(), mine, "a pane in its window sees the same");
     assert_eq!(daemon.kanna(&["workspace", "list", "--all", "--json"]).json()["workspaces"][0]["id"], "ws-1");
     assert_eq!(daemon.kanna(&["window", "free", "win-4"]).ok(), format!("win-4 is free (out of ws-1 ({task}))"));

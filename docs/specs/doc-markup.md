@@ -179,7 +179,7 @@ Run in the doc's repo, the doc is found from the thread ID, the docs whose comme
 | Command | Does |
 |---|---|
 | `kanna markup FILE.md\|FILE.html [--to PANE]` | Turn comments on in the pane of this workspace that shows the doc, or open one; sent to this pane (or PANE) |
-| `kanna markup PANE [--to PANE \| --off]` | Turn comments on or off in a pane already open, or send them elsewhere |
+| `kanna markup PANE [--to PANE \| --off]` | Turn comments on or off in a pane already open, or send them elsewhere; refused, with why, on a pane that takes no comments (a terminal, a diff, a past version, a web page that isn't a local file) |
 | `kanna markup comments [--all]` | List the threads (open only, unless `--all`) |
 | `kanna markup show cN` | One thread: what it points at, line, messages, state |
 | `kanna markup reply cN TEXT` | Answer a thread, reopening it if resolved |
