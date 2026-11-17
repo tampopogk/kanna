@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod cloud;
 mod comment_targets;
+mod holding;
 mod instance;
 mod merging;
 mod moving;
@@ -28,6 +29,7 @@ mod phone;
 mod workers;
 
 pub use workers::{Offer, Placed};
+use holding::{Contended, Holding, YIELDED};
 
 pub use instance::MoveHooks;
 pub use phone::{Note, ProjectRecord};
@@ -1081,6 +1083,9 @@ pub struct Tasks {
     following: RefCell<HashSet<PathBuf>>,
     news: RefCell<News>,
     ending: RefCell<HashMap<String, Option<String>>>,
+    picking: RefCell<HashSet<String>>,
+    holding: RefCell<HashMap<String, Holding>>,
+    contended: RefCell<Contended>,
     moving_instance: RefCell<Option<String>>,
     pub move_hooks: RefCell<Option<instance::MoveHooks>>,
     hosted: workers::Hosted,
@@ -1292,6 +1297,9 @@ impl Tasks {
             following: RefCell::default(),
             news: RefCell::default(),
             ending: RefCell::default(),
+            picking: RefCell::default(),
+            holding: RefCell::default(),
+            contended: RefCell::default(),
             moving_instance: RefCell::default(),
             move_hooks: RefCell::default(),
             hosted: workers::Hosted::default(),
@@ -1514,6 +1522,7 @@ impl Tasks {
         if entry.queued.is_some() {
             value["queue"] = self.queue_info(entry);
         }
+        value["holding"] = self.holding_of(entry).unwrap_or(Value::Null);
         value
     }
 
@@ -2434,9 +2443,13 @@ impl Tasks {
         let events = self.flush_thread_events(&core, now);
         let mail = self.deliver(&core, now);
         self.look_for_background(now);
+        self.ask_holders(&running, now);
         let over: Vec<(String, Status)> = self.turns.borrow().iter().filter(|(pane, _)| !(self.has_mail(pane) && self.ready.borrow().get(*pane).is_some_and(|r| r.at().is_some()))).filter(|(pane, _)| !self.setting_up.borrow().contains_key(*pane)).filter_map(|(pane, turn)| turn.ended(now).map(|why| (pane.clone(), why))).collect();
         for (pane, why) in over {
             let Some((_, entry)) = running.iter().find(|(p, _)| *p == pane) else { continue };
+            if self.picking.borrow().contains(&entry.id) {
+                continue;
+            }
             if runners(&config_files(Path::new(&entry.repo))) == 0 {
                 self.turns.borrow_mut().insert(pane, Turn::default());
                 continue;
@@ -2458,7 +2471,8 @@ impl Tasks {
         let setups = (!self.setting_up.borrow().is_empty()).then(|| now + SETUP_EVERY);
         let news = self.tell_planners(now);
         let workers = self.tick_workers();
-        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, Some(self.sync_at.get())].into_iter().flatten().min()
+        let asks = self.next_ask(now);
+        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, asks, Some(self.sync_at.get())].into_iter().flatten().min()
     }
 
     fn look_for_background(&self, now: Instant) {
@@ -2466,6 +2480,7 @@ impl Tasks {
         for pane in quiet {
             let Some(found) = self.background.borrow().as_ref().and_then(|background| background(&pane)) else { continue };
             let started = self.turns.borrow_mut().get_mut(&pane).is_some_and(|turn| turn.background(!found.is_empty(), now));
+            self.held_by(&pane, &found, started, now);
             if !started {
                 continue;
             }
@@ -2752,6 +2767,7 @@ impl Tasks {
         let mut busy = taken.len() + self.hosted_workers();
         let mut limits: HashMap<String, (usize, usize)> = HashMap::new();
         let mut queue: Vec<(Hlc, String, Candidate)> = Vec::new();
+        let mut short: Vec<String> = Vec::new();
         for repo in repos {
             let slots = runners(&config_files(Path::new(&repo)));
             if slots == 0 || self.placed(&repo).is_err() {
@@ -2769,6 +2785,7 @@ impl Tasks {
             }
             let Some((in_repo, slots)) = limits.get_mut(&repo) else { continue };
             if (busy >= total || *in_repo >= *slots) && !self.told_by_you(&candidate) {
+                short.push(repo);
                 continue;
             }
             busy += 1;
@@ -2820,6 +2837,9 @@ impl Tasks {
                 }
             }
         }
+        let waiting = short.into_iter().filter_map(|repo| limits.get(&repo).map(|(in_repo, slots)| (repo, *in_repo, *slots))).collect();
+        *self.contended.borrow_mut() = Contended { free_one: busy.saturating_sub(1) < total, waiting };
+        self.ask_holders(&self.running_on_shelf(core), now);
     }
 
     fn candidates(&self, core: &CoreHandle, repo: &str, mine: &[&Entry], starting: &HashSet<String>, machines: &Roster, heard: bool, asked: &HashSet<String>, now: Instant) -> Vec<(Hlc, Candidate)> {
@@ -3017,6 +3037,8 @@ impl Tasks {
                     Some("done") => this.done(&args, responder),
                     Some("start") => this.start(&args, responder),
                     Some("stop") => this.stop(&args, responder),
+                    Some("yield") => this.yield_runner(&args, responder),
+                    Some("wait") => responder.reply(this.wait_on(&args)),
                     Some("setup") => this.setup(&args, responder),
                     Some("pick") => this.pick(&args, responder),
                     Some("shelve") => this.shelve(&args, responder),
@@ -3035,7 +3057,7 @@ impl Tasks {
                     Some("subscribe") => responder.reply(this.subscribe(&args, true)),
                     Some("unsubscribe") => responder.reply(this.subscribe(&args, false)),
                     Some("hearing") => responder.reply(this.hearing(&args)),
-                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, setup, pick, shelve, plan, planner, events, activated, looked, send, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
+                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
                 }
             }),
         );
@@ -3707,7 +3729,7 @@ impl Tasks {
             let same = self.unread.borrow().get(&pane).is_some_and(|(channel, _)| self.channel(&pane).as_ref() == Some(channel));
             if !same {
                 self.unread.borrow_mut().remove(&pane);
-                log!("kanna-daemon: {pane}'s agent ended before its turn did, so the messages it hadn't read go again");
+                log!("kanna-daemon: {pane}'s agent changed its door before its turn ended (it ended, or Claude moved its conversation), so the messages it hadn't read go again");
             } else if self.ready.borrow().get(&pane).is_some_and(|r| r.status() == Some(Status::Idle)) {
                 if let Some((_, list)) = self.unread.borrow_mut().remove(&pane) {
                     self.took(&pane, &list);
@@ -3901,7 +3923,8 @@ impl Tasks {
         let entry = Entry { after, ..self.mint_from(args, Some(name), message, ids)? };
         self.store(&entry, Place::Shelf, None, Some(Change { to: Some(Place::Shelf), ..Change::new("made") }.by(entry.by.as_deref().or(who(args)))))?;
         let value = self.described(&entry);
-        insert_in_order(&mut self.entries.borrow_mut(), entry);
+        insert_in_order(&mut self.entries.borrow_mut(), entry.clone());
+        self.tell_made(&entry);
         self.changed();
         self.refill();
         Ok(Map::from_iter([("task".to_string(), value)]))
@@ -4506,7 +4529,15 @@ impl Tasks {
             return responder.reply(Err(error));
         }
         let freed = string(args, "room").map(String::from);
-        self.room(entry, app, who(args).map(String::from), freed, Answer::To(responder));
+        let (this, id) = (Rc::downgrade(self), entry.id.clone());
+        self.picking.borrow_mut().insert(id.clone());
+        let answer = Answer::Then(Box::new(move |result| {
+            if let Some(this) = this.upgrade() {
+                this.picking.borrow_mut().remove(&id);
+            }
+            responder.reply(result)
+        }));
+        self.room(entry, app, who(args).map(String::from), freed, answer);
     }
 
     fn start(self: &Rc<Self>, args: &Value, responder: Responder) {
@@ -4573,6 +4604,7 @@ impl Tasks {
         let Some(reference) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
         let found = self.entries.borrow().iter().find(|e| e.id == reference).cloned();
         let by = who(args).map(String::from);
+        let yielded = string(args, "why") == Some(YIELDED);
         let this = Rc::downgrade(self);
         let end = move |task: String, pane: String, place: &'static str, responder: Responder| {
             let Some(this) = this.upgrade() else { return responder.reply(Err(gone())) };
@@ -4587,6 +4619,7 @@ impl Tasks {
                 "idle" => Some("finished"),
                 _ => None,
             });
+            let last = if yielded { Some(YIELDED) } else { last };
             let own = by.as_deref() == Some(pane.as_str());
             let responder = if own {
                 responder.reply(Ok(Map::from_iter([("task".to_string(), json!(task)), ("pane".to_string(), json!(pane)), ("place".to_string(), json!(place)), ("after_turn".to_string(), json!(true))])));
@@ -4602,7 +4635,8 @@ impl Tasks {
                     tasks.stopped_at(&pane, last);
                 }
                 let session = tasks.pane_entry(&pane).and_then(|e| e.session);
-                tasks.note(&pane, Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref())));
+                let change = Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref()));
+                tasks.note(&pane, if yielded { change.with("why", json!(YIELDED)) } else { change });
                 if let (Some(id), Some(on_stop)) = (tasks.task_of(&pane), tasks.on_stop.borrow().as_ref()) {
                     on_stop(&id);
                 }
@@ -4833,15 +4867,38 @@ impl Tasks {
         planners.iter().cloned().find(|pane| alive(&core, pane) && core.pane(pane).and_then(|p| project(p.cwd.as_deref())).is_some_and(|r| same_folder(&r, repo)))
     }
 
-    fn tell_planner(&self, entry: &Entry, what: What, by: Option<&str>) {
+    fn news_for(&self, entry: &Entry, what: What, by: Option<&str>) -> Option<desk_news::Item> {
         let planners = self.planners();
-        if self.planner_of(&entry.repo, &planners).is_none() {
-            return;
-        }
+        self.planner_of(&entry.repo, &planners)?;
         if by.is_some_and(|by| planners.iter().any(|p| p == by) && self.planner_of(&entry.repo, &[by.to_string()]).is_some()) {
-            return;
+            return None;
         }
-        self.news.borrow_mut().add(desk_news::Item::new(&entry.repo, &entry.id, &self.short(&entry.id), entry.name.as_deref(), what, Instant::now()));
+        Some(desk_news::Item::new(&entry.repo, &entry.id, &self.short(&entry.id), entry.name.as_deref(), what, Instant::now()))
+    }
+
+    fn tell_planner(&self, entry: &Entry, what: What, by: Option<&str>) {
+        if let Some(item) = self.news_for(entry, what, by) {
+            self.news.borrow_mut().add(item);
+        }
+    }
+
+    fn tell_made(&self, entry: &Entry) {
+        let Some(item) = self.news_for(entry, What::Made, entry.by.as_deref()) else { return };
+        let after = entry.after.iter().map(|id| self.label(id)).collect();
+        self.news.borrow_mut().add(item.made(&self.maker(entry.by.as_deref()), after));
+    }
+
+    fn maker(&self, by: Option<&str>) -> String {
+        let Some(pane) = by else { return "you".into() };
+        let cwd = self.core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.cwd);
+        let task = self.task_of(pane).or_else(|| cwd.as_deref().and_then(|cwd| self.task_in_folder(Path::new(cwd))).map(|e| e.id));
+        if let Some(task) = task {
+            return self.label(&task);
+        }
+        match project(cwd.as_deref()).filter(|_| self.planners().iter().any(|p| p == pane)) {
+            Some(repo) => format!("the planner of {}", repo.file_name().map_or_else(|| repo.to_string_lossy(), |n| n.to_string_lossy())),
+            None => "you".into(),
+        }
     }
 
     fn tell_planners(&self, now: Instant) -> Option<Instant> {
@@ -5191,6 +5248,22 @@ impl Tasks {
             let entry = Entry { held: None, ..entry };
             let folder = entry.folder.clone().unwrap_or_default();
             let live = weak.upgrade().is_some_and(|core| alive(&core, &pane));
+            let quitting = live && this.quitting_now(&pane);
+            if quitting {
+                let id = entry.id.clone();
+                let picked = this.started(&pane, entry, &app, by.as_deref()).map(|_| app.clone());
+                log!("kanna-daemon: {id} is on {app}'s Desk while its agent quits, so it starts again once it has");
+                let again = Rc::downgrade(&this);
+                return this.after_quit(&pane.clone(), move |session| {
+                    let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
+                    this.keep_session(&pane, session);
+                    let Some(entry) = this.pane_entry(&pane) else { return responder.reply(Err(not_found(&id))) };
+                    this.resumed(entry, move |this, entry| {
+                        let command = this.again(&entry);
+                        this.start_on_desk(pane, entry.id, folder, picked, command, responder)
+                    });
+                });
+            }
             let place = move |this: &Rc<Tasks>, entry: Entry| {
                 let command = (!live).then(|| this.again(&entry));
                 let id = entry.id.clone();
@@ -5199,25 +5272,43 @@ impl Tasks {
                     return this.with_branch(picked.map(|_| Self::reply_out(&id, &pane, Some(&folder), Some(&app))), &folder, None, responder);
                 };
                 log!("kanna-daemon: {id} is on {app}'s Desk, and its agent and tabs start");
-                let again = Rc::downgrade(this);
-                this.after_this_turn(move || {
-                    let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
-                    let again = Rc::downgrade(&this);
-                    this.revive(&pane.clone(), Some(command), move |result| {
-                        let Some(this) = again.upgrade() else { return };
-                        match &result {
-                            Ok(_) => log!("kanna-daemon: {id}'s agent and tabs started"),
-                            Err(error) => log!("kanna-daemon: {id} is on the Desk, but its agent didn't start: {}", error.message),
-                        }
-                        let out = picked.and(result).map(|pane| Self::reply_out(&id, &pane, Some(&folder), Some(&app)));
-                        this.with_branch(out, &folder, None, responder);
-                    });
-                });
+                this.start_on_desk(pane, id, folder, picked.map(|_| app), command, responder);
             };
             match live {
                 true => place(&this, entry),
                 false => this.resumed(entry, place),
             }
+        });
+    }
+
+    fn quitting_now(&self, pane: &str) -> bool {
+        self.quitting.borrow().contains_key(pane) || self.finishing.borrow().contains_key(pane)
+    }
+
+    fn after_quit(&self, pane: &str, then: impl FnOnce(Option<String>) + 'static) {
+        if let Some(quitting) = self.quitting.borrow_mut().get_mut(pane) {
+            return quitting.then.push(Box::new(then));
+        }
+        if let Some(finishing) = self.finishing.borrow_mut().get_mut(pane) {
+            return finishing.then.push(Box::new(then));
+        }
+        then(None)
+    }
+
+    fn start_on_desk(self: &Rc<Self>, pane: String, id: String, folder: String, picked: Result<String, KmuxError>, command: String, responder: Answer) {
+        let again = Rc::downgrade(self);
+        self.after_this_turn(move || {
+            let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
+            let again = Rc::downgrade(&this);
+            this.revive(&pane.clone(), Some(command), move |result| {
+                let Some(this) = again.upgrade() else { return };
+                match &result {
+                    Ok(_) => log!("kanna-daemon: {id}'s agent and tabs started"),
+                    Err(error) => log!("kanna-daemon: {id} is on the Desk, but its agent didn't start: {}", error.message),
+                }
+                let out = picked.and_then(|app| result.map(|pane| Self::reply_out(&id, &pane, Some(&folder), Some(&app))));
+                this.with_branch(out, &folder, None, responder);
+            });
         });
     }
 
@@ -5271,7 +5362,6 @@ impl Tasks {
     fn started(&self, pane: &str, ran: Entry, app: &str, by: Option<&str>) -> Result<(), KmuxError> {
         self.take(&ran.id);
         self.turns.borrow_mut().remove(pane);
-        self.quitting.borrow_mut().remove(pane);
         let ran = Entry { stopped: None, claim: Some(self.desk_of(app)), ..ran };
         let saved = self.store(&ran, Place::Desk, Some(pane), Some(Change::new("picked").moved(Place::Shelf, Place::Desk).by(by).with("app", json!(app))));
         self.tell_planner(&ran, What::Picked, by);
@@ -5339,6 +5429,9 @@ impl Tasks {
         }
         if !entry.bases.is_empty() {
             return Some("after");
+        }
+        if entry.queued.is_some() {
+            return None;
         }
         let claim = entry.claimed.as_ref()?;
         let merges = self.merges.borrow();
@@ -5421,7 +5514,7 @@ impl Tasks {
             bases.push(Base { head: now, branch: self.branch_name(&base.id), ..base });
         }
         let blocked: Vec<Entry> = open.iter().filter(|e| e.folder.is_none() && self.waits(e).contains(&id)).cloned().collect();
-        let mark = Mark { head: head.clone(), branch: branch.clone(), at: now() };
+        let mark = Mark { head: head.clone(), branch: branch.clone(), at: now(), queue: None };
         let change = Change::new("ready").by(who(args)).with("head", json!(head)).with("branch", json!(branch));
         let entry = self.alter(&id, change, |e| {
             e.claimed = Some(mark.clone());
@@ -6476,7 +6569,7 @@ mod tests {
 
     #[test]
     fn entries_round_trip_through_the_db() {
-        let entry = Entry { notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0 }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
+        let entry = Entry { notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
         assert_eq!(Entry::from_row(&entry.row(Place::Shelf, Some("p3"))), entry);
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).held, None, "a task on the Shelf isn't held");
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).stopped, None, "nor stopped by the Shelf");
@@ -6553,6 +6646,39 @@ mod tests {
         assert!(ids.iter().all(|id| db::is_task_id(id)), "{ids:?}");
         fs::create_dir_all(state.join(WORKTREES).join("task-1dfb12c2")).unwrap();
         assert!(taken(&state, "task-1dfb12c2") && !taken(&state, "task-00c0ffee"));
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_task_made_by_anyone_but_the_planner_is_desk_news() {
+        let state = std::env::temp_dir().join(format!("kanna-made-news-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(state.join(".kanna")).unwrap();
+        assert!(Command::new("git").arg("-C").arg(&state).args(["init", "-q"]).status().unwrap().success());
+        fs::write(state.join(".kanna/config.json"), r#"{"shelf": {"runners": 0}}"#).unwrap();
+        let repo = state.canonicalize().unwrap().to_string_lossy().into_owned();
+        let core = kanna_mux::Core::default();
+        let panes = ["term-1", "term-2", "term-3"].map(|id| {
+            let mut pane = Pane::new(id, None, kanna_mux::PaneType::Term);
+            pane.state = PaneState::Running;
+            pane.cwd = Some(repo.clone());
+            pane
+        });
+        core.install_panes(panes.to_vec(), 0, 3, 0);
+        let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
+        tasks.entries.borrow_mut().push(Entry { id: "task-b914aaaa".into(), name: Some("Fix login".into()), repo: repo.clone(), agent: "claude".into(), held: Some("term-2".into()), ..Default::default() });
+        let made = |by: Option<&str>, name: &str, after: Option<&str>| tasks.add(&json!({ "repo": repo, "name": name, "by": by, "after": after.map(|a| vec![a]) })).unwrap()["task"]["id"].as_str().unwrap().to_string();
+        let told = || tasks.news.borrow_mut().due(Instant::now() + Duration::from_secs(60)).into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+        made(Some("term-2"), "No planner", None);
+        assert!(told().is_empty(), "no planner, no news");
+        *tasks.planners.borrow_mut() = Some(Box::new(|| vec!["term-1".to_string()]));
+        made(Some("term-1"), "The planner's", None);
+        assert!(told().is_empty(), "the planner isn't told what it made");
+        let by_task = made(Some("term-2"), "By a task", None);
+        let by_you = made(None, "By you", Some("task-b914aaaa"));
+        let label = |id: &str, name: &str| format!("{} \"{name}\"", tasks.short(id));
+        let fix = label("task-b914aaaa", "Fix login");
+        assert_eq!(told(), [format!("{} was made on the Shelf by {fix}\n{} was made on the Shelf by you, waiting for {fix}", label(&by_task, "By a task"), label(&by_you, "By you"))], "one burst, one message");
         fs::remove_dir_all(&state).unwrap();
     }
 
@@ -7374,6 +7500,121 @@ mod tests {
         let _ = fs::remove_dir_all(&state);
     }
 
+    fn merge_rig(name: &str) -> (PathBuf, kanna_mux::Core, Rc<Db>, Rc<Tasks>, Rc<crate::queue::Queue>) {
+        let state = std::env::temp_dir().join(format!("kanna-merge-claim-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let state = fs::canonicalize(&state).unwrap();
+        rig_sh(&state, "git init -q -b main && git config user.name e && git config user.email e@e && mkdir .kanna && echo '{\"version\": 1, \"merge\": {\"test\": \"true\"}}' >.kanna/config.json && git add . && git commit -q -m first");
+        let core = kanna_mux::Core::default();
+        let db = Rc::new(Db::open(&state).unwrap());
+        let tasks = Rc::new(Tasks::open(db.clone(), &state, core.weak(), crate::runtime::channel().0));
+        let queue = Rc::new(crate::queue::Queue::open(db.clone(), Rc::downgrade(&tasks), Weak::new()));
+        (state, core, db, tasks, queue)
+    }
+
+    fn rig_start(tasks: &Tasks, state: &Path, id: &str) -> PathBuf {
+        let entry = tasks.entries.borrow().iter().find(|e| e.id == id).cloned().unwrap();
+        tasks.startable(&entry).unwrap();
+        let Made::Worktree { folder, bases, .. } = stacks::make(state, id, tasks.stack_of(&entry)).unwrap() else { panic!("{id} conflicts") };
+        let found = tasks.entries.borrow().iter().position(|e| e.id == id).unwrap();
+        let mut entries = tasks.entries.borrow_mut();
+        (entries[found].folder, entries[found].bases) = (Some(folder.clone()), bases);
+        PathBuf::from(folder)
+    }
+
+    #[test]
+    fn merging_a_task_claims_it_ready_so_the_tasks_waiting_for_it_start_on_its_branch_while_it_s_in_the_queue() {
+        let (state, core, db, tasks, queue) = merge_rig("start");
+        let repo = state.to_str().unwrap();
+        let made = |args: Value| tasks.add(&args).map(|m| string(&m["task"], "id").unwrap().to_string()).unwrap();
+        let a = made(json!({ "repo": repo, "name": "A" }));
+        let b = made(json!({ "repo": repo, "name": "B", "after": [a] }));
+        let entry = |id: &str| tasks.known(id).unwrap();
+        let fa = rig_start(&tasks, &state, &a);
+        rig_sh(&fa, "echo a >a && git add a && git commit -q -m a");
+        assert_eq!(tasks.startable(&entry(&b)).unwrap_err().code, "blocked", "A hasn't claimed ready");
+
+        let queued = queue.add(&json!({ "task": a, "by": "user" })).unwrap();
+        let head = git(&fa, &["rev-parse", "HEAD"]).unwrap();
+        let claim = entry(&a).claimed.expect("the merge claims A ready");
+        assert_eq!((claim.head.as_str(), claim.queue.as_ref()), (head.as_str(), queued["queue"].as_str().map(String::from).as_ref()), "at the head it queued, made by the merge");
+        assert!(tasks.waits(&entry(&b)).is_empty() && tasks.startable(&entry(&b)).is_ok(), "B can start while A is in the queue");
+        let listed = tasks.list(&json!({ "repo": repo }));
+        assert_eq!(listed["merging"][0]["queue"]["state"], "queued", "A shows its queue state: {listed:?}");
+        tasks.listened(task_events::look(tasks.main_probes()));
+        assert_eq!(tasks.merge_label(&entry(&a)), None, "and is never ready while it's queued");
+        let shelf_b = listed["shelf"].as_array().unwrap().iter().find(|t| t["id"] == b.as_str()).cloned().unwrap();
+        assert_eq!(shelf_b["waits"], json!([]), "B isn't blocked");
+        let events = db.events(&a).unwrap().into_iter().map(|e| (e.what, e.doc)).collect::<Vec<_>>();
+        assert!(events.iter().any(|(what, doc)| what == "ready" && doc["queue"] == queued["queue"]), "{events:?}");
+
+        let fb = rig_start(&tasks, &state, &b);
+        assert_eq!(git(&fb, &["rev-parse", "HEAD"]).unwrap(), head, "B starts on A's branch");
+        rig_sh(&fb, "echo b >b && git add b && git commit -q -m b");
+        assert_eq!(queue.add(&json!({ "task": b, "by": "user" })).unwrap_err().code, "merges_after", "B can't merge until A lands");
+
+        let again = Tasks::open(db.clone(), &state, core.weak(), crate::runtime::channel().0);
+        let kept = again.known(&a).unwrap();
+        assert_eq!((kept.claimed, kept.queued), (entry(&a).claimed, entry(&a).queued), "the claim and the queue entry survive a restart");
+        assert!(again.waits(&again.known(&b).unwrap()).is_empty(), "and B still isn't blocked");
+
+        rig_sh(&state, &format!("git merge -q --no-edit {head}"));
+        tasks.landed(&a);
+        assert!(tasks.open_tasks().iter().all(|e| e.id != a), "A landed, so it's Done");
+        tasks.watched(stacks::look(tasks.probes()));
+        assert!(entry(&b).bases.is_empty(), "B isn't stacked once A is in main");
+        let heard = tasks.waiting.borrow().iter().filter(|m| m.recipient == b && m.sender == KANNA).last().cloned().unwrap();
+        assert!(heard.text.contains("in main now") && heard.text.contains("you can merge"), "B hears base-merged: {}", heard.text);
+        assert!(queue.add(&json!({ "task": b, "by": "user" })).is_ok(), "and B can merge now");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_failed_or_cancelled_merge_drops_the_claim_it_made_and_keeps_the_agent_s_own() {
+        let (state, _core, _db, tasks, queue) = merge_rig("fail");
+        let repo = state.to_str().unwrap();
+        let made = |args: Value| tasks.add(&args).map(|m| string(&m["task"], "id").unwrap().to_string()).unwrap();
+        let a = made(json!({ "repo": repo, "name": "A" }));
+        let b = made(json!({ "repo": repo, "name": "B", "after": [a] }));
+        let c = made(json!({ "repo": repo, "name": "C", "after": [a] }));
+        let entry = |id: &str| tasks.known(id).unwrap();
+        let fa = rig_start(&tasks, &state, &a);
+        rig_sh(&fa, "echo a >a && git add a && git commit -q -m a");
+        let watch = || tasks.watched(stacks::look(tasks.probes()));
+
+        let first = queue.add(&json!({ "task": a, "by": "user" })).unwrap();
+        let fb = rig_start(&tasks, &state, &b);
+        assert_eq!(git(&fb, &["rev-parse", "HEAD"]).unwrap(), git(&fa, &["rev-parse", "HEAD"]).unwrap());
+        assert!(tasks.startable(&entry(&c)).is_ok());
+        queue.fail(first["queue"].as_str().unwrap(), "test failed", vec![]);
+        assert!(entry(&a).claimed.is_none() && entry(&a).queued.is_none() && entry(&a).merge_failed.is_some(), "the queue said A isn't ready to land");
+        assert_eq!(tasks.startable(&entry(&c)).unwrap_err().code, "blocked", "C hadn't started, so it's blocked again");
+        assert_eq!(entry(&b).bases.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![a.clone()], "B had started, so it keeps going on A");
+        watch();
+        assert!(entry(&b).stale.is_empty(), "A's branch hasn't moved");
+        rig_sh(&fa, "echo fix >a && git commit -q -am fix");
+        watch();
+        assert_eq!(entry(&b).stale, vec![a.clone()], "the fix moves A's branch, so B goes stale");
+
+        tasks.mark(&json!({ "task": a })).unwrap();
+        let own = entry(&a).claimed.unwrap();
+        queue.add(&json!({ "task": a, "by": "user" })).unwrap();
+        assert_eq!(entry(&a).claimed, Some(own.clone()), "the agent's claim at the queued head stays");
+        queue.cancel(&json!({ "task": a, "by": "user" })).unwrap();
+        assert_eq!(entry(&a).claimed, Some(own), "and cancelling leaves it");
+
+        rig_sh(&fa, "echo more >a && git commit -q -am more");
+        watch();
+        assert!(entry(&a).claimed.is_none());
+        queue.add(&json!({ "task": a, "by": "user" })).unwrap();
+        assert!(entry(&a).claimed.as_ref().is_some_and(|m| m.queue.is_some()));
+        queue.cancel(&json!({ "task": a, "by": "user" })).unwrap();
+        assert!(entry(&a).claimed.is_none() && entry(&a).queued.is_none(), "cancelling drops the claim the merge made");
+        assert_eq!(tasks.startable(&entry(&c)).unwrap_err().code, "blocked");
+        let _ = fs::remove_dir_all(&state);
+    }
+
     fn main_rig(name: &str, tracked: &str) -> (PathBuf, kanna_mux::Core, Tasks) {
         let state = std::env::temp_dir().join(format!("kanna-main-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
@@ -7864,6 +8105,177 @@ mod tests {
         (t, pane, child)
     }
 
+    const OTHER: &str = "task-2e2e2e2e";
+
+    fn another_waits(t: &Stopping) -> String {
+        fs::write(t.state.join(".kanna/config.json"), r#"{"shelf": {"runners": 1}}"#).unwrap();
+        let opened = t.core.handle_blocking(json!({ "cmd": "open", "args": { "type": "term", "cmd": "claude", "task": OTHER } }));
+        let pane = opened["pane"]["id"].as_str().unwrap().to_string();
+        t.settle(|| alive(&t.core, &pane));
+        t.core.update(&pane, PaneState::Exited, Some(0), None);
+        let repo = t.state.to_string_lossy().into_owned();
+        let other = Entry { id: OTHER.into(), repo: repo.clone(), agent: "claude".into(), made_at: 1.0, folder: Some(repo.clone()), session: Some("theirs".into()), held: Some(pane.clone()), stopped: Some("finished".into()), ..Default::default() };
+        t.tasks.store(&other, Place::Shelf, Some(&pane), None).unwrap();
+        t.tasks.entries.borrow_mut().push(other);
+        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+        t.tasks.refill();
+        t.settle(|| t.tasks.contended.borrow().for_repo(&t.state.to_string_lossy()));
+        pane
+    }
+
+    fn asked(t: &Stopping) -> Vec<String> {
+        t.tasks.waiting.borrow().iter().filter(|m| m.recipient == "task-1dfb12c2" && m.sender == KANNA).map(|m| m.text.clone()).collect()
+    }
+
+    fn due(t: &Stopping, pane: &str) {
+        t.tasks.holding.borrow_mut().get_mut(pane).unwrap().next = Instant::now();
+        for _ in 0..5 {
+            t.pump();
+        }
+    }
+
+    fn pumped(t: &Stopping, ms: u64) {
+        let by = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < by {
+            t.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_runner_held_by_background_work_is_asked_about_only_once_the_delay_passes_while_another_task_waits() {
+        let (t, pane, _child) = idle_with_a_child("ask");
+        let next = t.tasks.holding.borrow()[&pane].next;
+        assert!(next >= Instant::now() + holding::ASK_AFTER - Duration::from_secs(5), "asked 5 minutes after its turn ended, not before");
+        assert_eq!(t.tasks.described(&t.tasks.entries.borrow()[0])["holding"], json!({ "on": ["sleep"], "for": null, "asked": 0 }), "its row says what it waits on");
+        due(&t, &pane);
+        assert!(asked(&t).is_empty(), "no one waits for a runner, so nothing is asked");
+        t.tasks.holding.borrow_mut().get_mut(&pane).unwrap().next = Instant::now() + Duration::from_secs(60);
+        another_waits(&t);
+        pumped(&t, 50);
+        assert!(asked(&t).is_empty(), "the delay isn't over");
+        due(&t, &pane);
+        assert_eq!(asked(&t), ["You ended your turn with these still running: sleep 30 (pid 4242). Another task is waiting for your runner. If you're waiting on them, run `kanna task wait \"WHAT FOR\"`; if not, run `kanna task yield`."]);
+        let held = t.tasks.holding.borrow()[&pane].clone();
+        assert_eq!((held.asked, held.wait), (1, holding::ASK_AFTER * 2));
+        let events: Vec<Value> = t.tasks.db.events("task-1dfb12c2").unwrap().into_iter().filter(|e| e.what == "asked").map(|e| e.doc).collect();
+        assert_eq!(events.len(), 1);
+        assert!(alive(&t.core, &pane) && t.tasks.quitting.borrow().is_empty(), "asking stops nothing");
+    }
+
+    #[test]
+    fn no_answer_keeps_the_runner_and_asks_again_after_twice_as_long() {
+        let (t, pane, _child) = idle_with_a_child("unanswered");
+        another_waits(&t);
+        due(&t, &pane);
+        assert_eq!(asked(&t).len(), 1);
+        t.tasks.waiting.borrow_mut().retain(|m| m.sender != KANNA);
+        t.tasks.status(&pane, Some("working"), false);
+        pumped(&t, 50);
+        t.tasks.status(&pane, Some("idle"), true);
+        pumped(&t, 100);
+        assert!(t.tasks.turns.borrow()[&pane].waiting(), "it ended its turn again with the work running");
+        assert!(alive(&t.core, &pane) && t.tasks.quitting.borrow().is_empty() && t.agents.typed.borrow().is_empty(), "it keeps its runner");
+        let next = t.tasks.holding.borrow()[&pane].next;
+        assert!(next > Instant::now() + holding::ASK_AFTER * 2 - Duration::from_secs(5), "the schedule goes on: 10 minutes after the first ask");
+        due(&t, &pane);
+        assert_eq!(asked(&t).len(), 1, "asked again");
+        assert_eq!(t.tasks.holding.borrow()[&pane].wait, holding::ASK_AFTER * 4);
+    }
+
+    #[test]
+    fn an_ask_due_while_no_one_waits_goes_out_from_the_fill_that_finds_a_task_waiting() {
+        let (t, pane, _child) = idle_with_a_child("overdue");
+        due(&t, &pane);
+        assert!(asked(&t).is_empty());
+        another_waits(&t);
+        assert_eq!(asked(&t).len(), 1, "asked by the fill that saw it wait");
+    }
+
+    #[test]
+    fn a_turn_that_ends_again_with_the_work_running_starts_the_delay_again() {
+        let (t, pane, _child) = idle_with_a_child("again");
+        another_waits(&t);
+        t.tasks.holding.borrow_mut().get_mut(&pane).unwrap().next = Instant::now() + Duration::from_secs(60);
+        t.tasks.status(&pane, Some("working"), false);
+        pumped(&t, 50);
+        t.tasks.status(&pane, Some("idle"), true);
+        pumped(&t, 100);
+        assert!(t.tasks.turns.borrow()[&pane].waiting());
+        assert!(t.tasks.holding.borrow()[&pane].next >= Instant::now() + holding::ASK_AFTER - Duration::from_secs(5), "5 minutes from this turn's end, not the first one's");
+        assert!(asked(&t).is_empty());
+        let at = t.tasks.tick().unwrap();
+        assert!(at <= t.tasks.holding.borrow()[&pane].next, "the next ask is a deadline the tick wakes for");
+    }
+
+    #[test]
+    fn wait_keeps_the_runner_says_what_for_and_doubles_the_time_to_the_next_ask() {
+        let (t, pane, _child) = idle_with_a_child("wait");
+        another_waits(&t);
+        due(&t, &pane);
+        t.tasks.waiting.borrow_mut().retain(|m| m.sender != KANNA);
+        let waited = t.tasks.wait_on(&json!({ "task": "task-1dfb12c2", "text": "the user's look at the mockup", "by": pane })).unwrap();
+        assert_eq!(waited["again"], 600, "asked at 5, the wait has it asked again after 10");
+        let row = t.tasks.described(&t.tasks.entries.borrow()[0]);
+        assert_eq!(row["holding"]["for"], "the user's look at the mockup");
+        pumped(&t, 100);
+        assert!(asked(&t).is_empty() && alive(&t.core, &pane) && t.agents.typed.borrow().is_empty(), "it keeps its runner and isn't asked");
+        due(&t, &pane);
+        assert_eq!(asked(&t).len(), 1, "asked again once that's up");
+        assert_eq!(t.tasks.holding.borrow()[&pane].wait, holding::ASK_AFTER * 4, "then after 20");
+        let refused = t.tasks.wait_on(&json!({ "task": "task-1dfb12c2", "text": " " })).unwrap_err();
+        assert!(refused.message.contains("WHAT FOR"), "{}", refused.message);
+    }
+
+    #[test]
+    fn yield_stops_the_task_at_its_turns_end_freeing_its_runner_for_the_next_task() {
+        let (t, pane, child) = idle_with_a_child("yield");
+        let theirs = another_waits(&t);
+        due(&t, &pane);
+        t.status(&pane, "working");
+        t.tasks.status(&pane, Some("working"), false);
+        let answer = t.answer(|tasks, responder| tasks.yield_runner(&json!({ "task": "task-1dfb12c2", "by": pane }), responder)).unwrap();
+        assert_eq!(answer["after_turn"], true);
+        assert!(asked(&t).is_empty(), "the question it hadn't read yet is withdrawn, so it doesn't start it again");
+        pumped(&t, 100);
+        assert!(t.agents.typed.borrow().is_empty() && !alive(&t.core, &theirs), "nothing quits until its turn ends, and the runner stays taken");
+        t.status(&pane, "idle");
+        t.tasks.status(&pane, Some("idle"), true);
+        t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
+        assert!(!child.borrow().is_empty(), "its background work doesn't hold the yield");
+        assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: paste /exit"), format!("{pane}: return")]);
+        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("yielded"), "its row says why it stopped");
+        let stopped: Vec<Value> = t.tasks.db.events("task-1dfb12c2").unwrap().into_iter().filter(|e| e.what == "stopped").map(|e| e.doc).collect();
+        assert_eq!(stopped.last().unwrap()["why"], "yielded");
+        t.tasks.refill();
+        t.settle(|| alive(&t.core, &theirs));
+        assert!(t.core.pane(&theirs).and_then(|p| p.command).is_some_and(|c| c.contains("theirs")), "the waiting task runs, resuming its session");
+    }
+
+    #[test]
+    fn a_pick_while_a_yield_quits_the_agent_starts_it_again_on_the_desk() {
+        let (t, pane, _child) = idle_with_a_child("pick-yield");
+        t.status(&pane, "idle");
+        let (responder, reply) = kanna_mux::responder();
+        t.tasks.yield_runner(&json!({ "task": "task-1dfb12c2", "by": pane }), responder);
+        t.tasks.status(&pane, Some("idle"), true);
+        t.settle(|| t.agents.typed.borrow().iter().any(|k| k.ends_with("paste /exit")));
+        picked(&t, || {}).unwrap();
+        on_the_desk_running(&t, &pane);
+        assert!(t.core.pane(&pane).and_then(|p| p.command).is_some_and(|c| c.contains("given")), "it resumes its session");
+        drop(reply);
+    }
+
+    #[test]
+    fn yield_and_wait_are_for_a_task_running_on_the_shelf() {
+        let t = Stopping::new("yield-desk");
+        let (pane, entry) = t.agent("claude", Place::Desk);
+        let refused = t.answer(|tasks, responder| tasks.yield_runner(&json!({ "task": entry.id, "by": pane }), responder)).unwrap_err();
+        assert_eq!(refused.code, "not_on_shelf");
+        assert_eq!(t.tasks.wait_on(&json!({ "task": entry.id, "text": "x" })).unwrap_err().code, "not_on_shelf");
+        assert!(alive(&t.core, &pane));
+    }
+
     #[test]
     fn a_shelf_turn_ends_only_once_its_agents_background_work_exits_and_the_grace_passes() {
         let (t, pane, child) = idle_with_a_child("background");
@@ -7881,6 +8293,87 @@ mod tests {
         t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
         assert!(ended.elapsed() >= kanna_detect::turn::GRACE);
         assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("finished"));
+    }
+
+    fn turn_over(t: &Stopping, pane: &str, child: &Rc<RefCell<Vec<Process>>>) {
+        t.status(pane, "idle");
+        child.borrow_mut().clear();
+        t.tasks.turns.borrow_mut().get_mut(pane).unwrap().background(false, Instant::now() - kanna_detect::turn::GRACE - Duration::from_secs(1));
+    }
+
+    fn picked(t: &Stopping, meanwhile: impl FnOnce()) -> Result<Map, KmuxError> {
+        let (responder, reply) = kanna_mux::responder();
+        t.tasks.pick(&json!({ "task": "task-1dfb12c2", "app": "mac" }), responder);
+        meanwhile();
+        let mut reply = Box::pin(reply);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let by = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let std::task::Poll::Ready(answer) = reply.as_mut().poll(&mut cx) {
+                return answer;
+            }
+            assert!(Instant::now() < by, "no answer");
+            t.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn on_the_desk_running(t: &Stopping, pane: &str) {
+        let by = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < by {
+            t.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(t.tasks.running.borrow().iter().any(|r| r.pane == pane && r.place == Place::Desk), "it's on the Desk");
+        assert!(alive(&t.core, pane), "its agent runs on the Desk");
+        assert!(t.tasks.quitting.borrow().is_empty() && t.tasks.turns.borrow().get(pane).is_none(), "no stop is left for it");
+    }
+
+    #[test]
+    fn a_pick_cancels_a_shelf_stop_that_is_pending() {
+        let (t, pane, child) = idle_with_a_child("pick-pending");
+        turn_over(&t, &pane, &child);
+        picked(&t, || {
+            t.tasks.tick();
+        })
+        .unwrap();
+        on_the_desk_running(&t, &pane);
+        assert!(t.agents.typed.borrow().is_empty(), "nothing was typed to quit it");
+    }
+
+    #[test]
+    fn a_pick_while_a_shelf_stop_is_under_way_starts_the_agent_again_on_the_desk() {
+        for typed in ["paste /exit", "return"] {
+            let (t, pane, child) = idle_with_a_child(&format!("pick-stopping-{}", typed.len()));
+            turn_over(&t, &pane, &child);
+            t.settle(|| t.agents.typed.borrow().iter().any(|k| k.ends_with(typed)));
+            picked(&t, || {}).unwrap();
+            on_the_desk_running(&t, &pane);
+            assert!(t.core.pane(&pane).and_then(|p| p.command).is_some_and(|c| c.contains("given")), "{typed}: it resumes its session");
+        }
+    }
+
+    #[test]
+    fn a_pick_while_kanna_task_stop_quits_the_agent_starts_it_again_on_the_desk() {
+        let (t, pane, child) = idle_with_a_child("pick-stop-command");
+        child.borrow_mut().clear();
+        t.status(&pane, "idle");
+        let (responder, reply) = kanna_mux::responder();
+        t.tasks.stop(&json!({ "task": "task-1dfb12c2" }), responder);
+        t.settle(|| t.agents.typed.borrow().iter().any(|k| k.ends_with("paste /exit")));
+        picked(&t, || {}).unwrap();
+        on_the_desk_running(&t, &pane);
+        assert!(t.core.pane(&pane).and_then(|p| p.command).is_some_and(|c| c.contains("given")), "it resumes its session");
+        drop(reply);
+    }
+
+    #[test]
+    fn a_pick_after_a_shelf_stop_starts_the_agent_again_on_the_desk() {
+        let (t, pane, child) = idle_with_a_child("pick-stopped");
+        turn_over(&t, &pane, &child);
+        t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
+        picked(&t, || {}).unwrap();
+        on_the_desk_running(&t, &pane);
     }
 
     #[test]

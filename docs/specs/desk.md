@@ -59,12 +59,13 @@ flowchart LR
 - **Docs are the window's tabs.** Each is an ordinary tab: markdown (with comments), a web page, an image, video or PDF (shown in a web pane), or a terminal (tests, a server), and a tab can hold splits.
   - **What opens a tab:** the agent running `kanna open md|web FILE` from its pane, a markdown link, or **+**.
   - Opening a file that's already open shows its tab.
-- **The title bar** (top) shows only the active task's title (or Desk, in the Desk view).
+- **The title bar** (top) shows the project's name and the active task's title, `kanna — Fix login` (or `kanna — Desk`, in the Desk view) ([window titles](window-titles.md)).
 - **Plain windows stay** exactly as now, so every kmux behaviour is unchanged.
 
 ## 3. The Desk's tasks
 
 - **The strip** (pictured above) holds the Desk's tasks other than the active one, in key order, ⌘1 first ([Desk view](desk-view.md#2--and-pull-back)), so the order changes as you switch tasks. A task's key shows on hover; its time stays current. "⌘. Desk" shows the Desk view when clicked.
+- **Its items arriving, leaving or changing place** move briefly: [task row animation](task-row-animation.md).
 - **A narrower strip gives way in this order**, each title in proportion to its length, down to a short floor:
 
   ![The strip at four widths: everything fits; titles truncate; the Shelf's count goes; the times go. ⌘. Desk stays](strip-narrow.png)

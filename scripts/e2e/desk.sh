@@ -230,10 +230,10 @@ desk_tasks() {
   check wait_for 5 eval '[[ "$(dwin d1 dock.pane)" == term-1 ]]' || { echo "desk_tasks line $LINENO"; app_view; return 1; }
   check test "$(desk desk)" == True || return 1
   check test "$(desk strip)" == True || return 1
-  check test "$(desk title)" == agent || return 1
+  check test "$(desk title)" == "tasks — agent" || return 1
   check wait_for 5 eval '[[ "$(desk header)" == "$(e2e_repo)/.kanna-worktrees/$(tid 1) · $(tid 1)" ]]' || { desk header; return 1; }
   expected="parked $(sid 1): d1 shows the Desk view, and $(sid 1) stays active"; says kanna task park agent || return 1
-  check test "$(desk title)" == Desk || return 1
+  check test "$(desk title)" == "tasks — Desk" || return 1
   check test "$(desk empty)" == True || return 1
   check test "$(desk page)" == True || return 1
   check test "$(desk tasks.0.task)" == term-1 || return 1
@@ -546,7 +546,7 @@ desk_scrolls() {
   kanna task pick $(tid 21) >/dev/null && kanna task pick $(tid 22) >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
   check wait_for 10 eval '[[ "$(desk running)" == 3 ]]' || { desk running; return 1; }
   kanna task activate "Task 20" >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
-  check wait_for 10 eval '[[ "$(desk strip)" == True && "$(desk title)" == "Task 20" ]]' || { desk stripLayout; return 1; }
+  check wait_for 10 eval '[[ "$(desk strip)" == True && "$(desk title)" == *" — Task 20" ]]' || { desk stripLayout; return 1; }
   fits() { desk stripLayout "$1" | python3 -c 'import json, sys; g = json.load(sys.stdin); items = g["items"]
 last = g["hintRight"] if g["countLeft"] is None else g["countLeft"]
 sys.exit(not (len(items) == 2 and all(i["meta"].startswith("· ") for i in items) and all(i["right"] <= g["hintLeft"] for i in items) and g["hintRight"] <= last <= g["width"] and (g["countLeft"] is not None or g["width"] - g["hintRight"] <= 12)))'; }
@@ -673,7 +673,7 @@ print(next((i["shortcut"] for i in items if i["menu"] == "Task" and i["item"] ==
   key cmd+up; key down
   check test "$(search selection)" == "$(tid 3)" || { desk search; return 1; }
   key return
-  check wait_for 10 eval '[[ "$(desk title)" == Charlie && "$(desk page)" == False ]]' || { echo "desk_keys: ↩ didn't make Charlie active"; desk title; return 1; }
+  check wait_for 10 eval '[[ "$(desk title)" == *" — Charlie" && "$(desk page)" == False ]]' || { echo "desk_keys: ↩ didn't make Charlie active"; desk title; return 1; }
   check test "$(search keyed)" == False || { echo "desk_keys: the selection kept the keyboard with the task shown"; return 1; }
   check test "$(menu_key "Move to Desk")$(menu_key "Move to Shelf")" == "" || { echo "desk_keys: ↩ or ⇧⌘⌫ stayed a menu key with the task shown"; return 1; }
 
@@ -937,7 +937,6 @@ desk_news() {
   printf '#!/bin/sh\nexec sleep 600\n' >"$agent" && chmod +x "$agent"
   printf '{"version": 1, "shelf": {"runners": 0}}\n' >"$repo/.kanna/config.json"
   repo="$(cd "$repo" && pwd -P)"
-  in_repo() { (cd "$repo" && kanna "$@"); }
   local opened d planner; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "desk_news line $LINENO: $opened"; return 1; }
   d="${BASH_REMATCH[1]}"
   desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$d\"}}" | field "$1"; }
@@ -951,7 +950,7 @@ desk_news() {
   news() { raw '{"id":1,"cmd":"tasks","args":{"action":"messages"}}' | python3 -c 'import json, sys
 print("\n--\n".join(m["text"] for m in json.load(sys.stdin)["messages"] if m["from"] == "desk"))'; }
   for name in "Inked" "Planner's own" "Docs pass" "Unmerged"; do
-    in_repo task new "$name" "go" --agent "$agent" >/dev/null || { echo "desk_news line $LINENO"; return 1; }
+    as_planner task new "$name" "go" --agent "$agent" >/dev/null || { echo "desk_news line $LINENO"; return 1; }
   done
   local picked wt; picked="$(as_planner task pick "$(tid 1)")" && [[ "$picked" =~ " in "([^ ]+)" (" ]] || { echo "desk_news line $LINENO: $picked"; return 1; }
   wt="${BASH_REMATCH[1]}"
@@ -971,6 +970,8 @@ print("\n--\n".join(m["text"] for m in json.load(sys.stdin)["messages"] if m["fr
   raw '{"id":1,"cmd":"debug.menu","args":{"item":"Move to Shelf"}}' | grep -q '"ok":true' || { echo "desk_news: Move to Shelf didn't run"; return 1; }
   check wait_for 10 eval '[[ "$(news)" == "$picked_news"$'"'"'\n--\n'"'"'"$said_docs moved to the Shelf" ]]' || { echo "desk_news: the user's shelve wasn't told on its own: $(news)"; return 1; }
   check wait_for 15 unwrapped "$planner" "peer: [message from desk] $said_docs moved to the Desk" || { shows "$planner" "held peer message" && echo "desk_news: the planner held its Desk news for approval: it came without the envelope"; echo "desk_news: the planner didn't get its Desk news"; kanna read "$planner"; return 1; }
+  (cd "$wt" && KANNA_TERMINAL="$(pane Inked id)" kanna task new "Follow-up" "go" --agent "$agent" --after "$(tid 3)") >/dev/null || { echo "desk_news: the task's agent couldn't make a task"; return 1; }
+  check wait_for 10 eval '[[ "$(news)" == *$'"'"'\n--\n'"'"'"$(sid 5) \"Follow-up\" was made on the Shelf by $said_inked, waiting for $said_docs" ]]' || { echo "desk_news: the task made by a task's agent wasn't told: $(news)"; return 1; }
   git -C "$wt" -c user.email=e@e -c user.name=e commit -q --allow-empty -m inked && git -C "$repo" merge -q --ff-only "$(git -C "$wt" branch --show-current)" || { echo "desk_news line $LINENO"; return 1; }
   (cd "$wt" && KANNA_TERMINAL="$(pane Inked id)" kanna task done) >/dev/null || { echo "desk_news: the task's own done failed"; return 1; }
   check wait_for 15 eval '[[ "$(news)" == *"$said_inked merged into main and left the Desk" ]]' || { echo "desk_news: the task's own done wasn't told as merged: $(news)"; return 1; }
@@ -1023,4 +1024,91 @@ restart_while_desk_opens() {
   check wait_for 15 eval '[[ "$(cat "$KANNA_STATE_DIR/daemon.pid")" != "$daemon" ]] && app_attached' || { echo "restart_while_desk_opens: the app didn't start the next daemon"; return 1; }
   check wait_for 20 shows "$planner" "No agent Kanna knows is installed" || { echo "restart_while_desk_opens: the planning terminal didn't get past agent setup"; kanna read "$planner"; return 1; }
   ! shows "$planner" "nothing answers" || { echo "restart_while_desk_opens: the planning terminal ran while nothing answered"; kanna read "$planner"; return 1; }
+}
+
+scenario row_motion M4
+row_motion() {
+  start_daemon && start_app || return 1
+  desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
+  moved() { echo "row_motion: $1"; raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field motion; }
+  desk_task first && desk_task second || return 1
+  local a b n m; a="$(pane first id)" b="$(pane second id)"
+  kanna task activate first >/dev/null && kanna task park first >/dev/null || return 1
+  check wait_for 5 eval '[[ "$(desk page)" == True && "$(desk tasks.1.task)" == "$b" ]]' || { moved "the Desk view doesn't show both tasks"; return 1; }
+  sleep 0.5
+  n="$(new_task arriving)" || return 1
+  check wait_for 5 eval '[[ "$(desk shelf)" == "[\"$n\"]" ]]' || { moved "the new task isn't on the Shelf"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$n\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { moved "the arriving row couldn't be clicked"; return 1; }
+  check test "$(desk motion.deskView.arrived)" == "[\"shelf/$n\"]" || { moved "the arrival wasn't the last update"; return 1; }
+  check test "$(desk motion.deskView.why)" == animated || { moved "one row arriving didn't animate"; return 1; }
+  check wait_for 5 eval '[[ "$(ws "$n" where)" == "{\"desk\": \"mac\"}" ]]' || { moved "clicking the row as it arrived didn't move it to the Desk"; state; return 1; }
+  check wait_for 5 eval '[[ "$(desk tasks | count)" == 3 && "$(desk shelf)" == "[]" ]]' || { moved "the row didn't end on the Desk"; return 1; }
+  check test "$(desk motion.deskView.why)" == animated || { moved "a row moving from the Shelf to the Desk didn't animate"; return 1; }
+  m="$(pane arriving id)"
+  kanna task done arriving >/dev/null || return 1
+  check wait_for 5 eval '[[ "$(desk tasks | count)" == 2 ]]' || { moved "the done row didn't leave"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$b\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { moved "the row below the one leaving couldn't be clicked"; return 1; }
+  check test "$(desk motion.deskView.left)" == "[\"desk/$m\"]" || { moved "the leave wasn't the last update"; return 1; }
+  check test "$(desk motion.deskView.why)" == animated || { moved "one row leaving didn't animate"; return 1; }
+  check test "$(desk rows.0.task):$(desk rows.1.task)" == "$a:$b" || { moved "the rows left aren't in their places"; return 1; }
+  check wait_for 5 eval '[[ "$(dwin d1 dock.pane)" == "$b" && "$(desk page)" == False ]]' || { moved "clicking the row below the one leaving didn't make it active: dock $(dwin d1 dock.pane), page $(desk page), b $b"; return 1; }
+  desk_task third || return 1
+  local c; c="$(pane third id)"
+  check wait_for 5 eval '[[ "$(desk stripLayout.items.0.task):$(desk stripLayout.items.1.task)" == "$c:$a" ]]' || { moved "the strip isn't the third task, then the first"; desk stripLayout; return 1; }
+  sleep 0.5
+  kanna task activate first >/dev/null || return 1
+  check wait_for 5 eval '[[ "$(desk stripLayout.items.0.task):$(desk stripLayout.items.1.task)" == "$b:$c" ]]' || { moved "the strip isn't in key order after switching"; desk stripLayout; return 1; }
+  check test "$(desk motion.strip.why)" == animated || { moved "the strip reordering didn't animate"; return 1; }
+  check test "$(desk motion.strip.arrived):$(desk motion.strip.left)" == "[\"$b\"]:[\"$a\"]" || { moved "the strip's update wasn't the switch"; return 1; }
+  check test "$(desk motion.strip.slid)" -ge 1 || { moved "the strip item that changed place didn't slide"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$c\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { moved "the strip item that moved couldn't be clicked"; return 1; }
+  check wait_for 5 eval '[[ "$(dwin d1 dock.pane)" == "$c" ]]' || { moved "clicking the strip item as it moved didn't make it active"; return 1; }
+  kanna task park third >/dev/null || return 1
+  check wait_for 5 eval '[[ "$(desk page)" == True ]]' || { moved "the Desk view didn't show"; return 1; }
+  sleep 0.5
+  local before; before="$(desk motion.deskView.updates)"
+  raw '{"id":1,"cmd":"debug.hang","args":{"ms":2500}}' >/dev/null &
+  local hang=$!
+  sleep 0.5
+  for name in burst1 burst2 burst3 burst4 burst5; do new_task "$name" >/dev/null || return 1; done
+  wait "$hang"
+  check wait_for 5 eval '[[ "$(desk shelf | count)" == 5 ]]' || { moved "the burst didn't reach the Shelf"; return 1; }
+  check test "$(desk motion.deskView.why)" == burst || { moved "five rows arriving in one update animated"; return 1; }
+  check test "$(desk motion.deskView.updates)" == "$((before + 1))" || { moved "the burst took more than one update"; return 1; }
+  raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1","still":true}}' | grep -q '"still": *true' || { moved "Reduce Motion didn't turn on"; return 1; }
+  n="$(new_task still)" || return 1
+  check wait_for 5 eval '[[ "$(desk shelf | count)" == 6 ]]' || { moved "the task made under Reduce Motion isn't on the Shelf"; return 1; }
+  check test "$(desk motion.deskView.why)" == reduce-motion || { moved "a row arrived with motion under Reduce Motion"; return 1; }
+  raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1","still":null}}' >/dev/null
+}
+
+scenario window_titles M4
+window_titles() {
+  start_daemon && start_app || { echo "window_titles line $LINENO"; return 1; }
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$2\"}}" | field "$1"; }
+  local alpha pencil other
+  alpha="$(e2e_repo alpha)" && pencil="$(e2e_repo pencilword)" || { echo "window_titles line $LINENO"; return 1; }
+  expected="opened d1 on $alpha"; says kanna "$alpha" || { echo "window_titles line $LINENO"; return 1; }
+  expected="opened d2 on $pencil"; says kanna "$pencil" || { echo "window_titles line $LINENO"; return 1; }
+  desk_task "Fix login" "" alpha || { echo "window_titles line $LINENO"; return 1; }
+  kanna task activate "Fix login" >/dev/null || { echo "window_titles line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(desk title d1)" == "alpha — Fix login" ]]' || { echo "window_titles: the Desk with a task active: $(desk title d1)"; return 1; }
+  check wait_for 10 eval '[[ "$(desk title d2)" == "pencilword — Desk" ]]' || { echo "window_titles: the Desk in the Desk view: $(desk title d2)"; return 1; }
+  local own loose
+  own="$(KANNA_TERMINAL="$(pane "Fix login" id)" kanna open --name notes --window new)" || { echo "window_titles line $LINENO"; return 1; }
+  [[ "$own" =~ " in "[^[:space:]]+"'s "(win-[0-9]+)" (" ]] || { echo "window_titles: $own"; return 1; }
+  own="${BASH_REMATCH[1]}"
+  check wait_for 10 eval '[[ "$(desk title "$own")" == "alpha — Fix login — notes" ]]' || { echo "window_titles: the task's own window: $(desk title "$own")"; return 1; }
+  loose="$(kanna open --name loose --window new)" || { echo "window_titles line $LINENO"; return 1; }
+  [[ "$loose" =~ " in "(win-[0-9]+)", tab-" ]] || { echo "window_titles: $loose"; return 1; }
+  loose="${BASH_REMATCH[1]}"
+  check wait_for 10 eval '[[ "$(desk title "$loose")" == "loose — $loose" ]]' || { echo "window_titles: a free window: $(desk title "$loose")"; return 1; }
+  kanna close loose >/dev/null && kanna close notes >/dev/null || { echo "window_titles line $LINENO"; return 1; }
+  sleep 1; snap d1 window_titles-alpha >/dev/null; snap d2 window_titles-pencilword >/dev/null
+  other="$KANNA_AGENTS_HOME/.kanna-v4/repos/someone/alpha"
+  mkdir -p "$other" && git -C "$other" init -q -b main && git -C "$other" remote add origin git@github.com:someone/alpha.git && git -C "$other" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "window_titles line $LINENO"; return 1; }
+  other="$(cd "$other" && pwd -P)"
+  expected="opened d3 on $other"; says kanna "$other" || { echo "window_titles line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(desk title d1)" == "local/alpha — Fix login" && "$(desk title d3)" == "someone/alpha — Desk" ]]' || { echo "window_titles: two alphas: $(desk title d1), $(desk title d3)"; return 1; }
+  check test "$(desk title d2)" == "pencilword — Desk" || { echo "window_titles: pencilword took a longer name: $(desk title d2)"; return 1; }
 }

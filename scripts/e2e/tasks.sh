@@ -874,6 +874,45 @@ sys.exit(0 if all(w in seen for w in ("ready", "stale", "fresh", "base merged"))
   stop_agents
 }
 
+scenario merge_claims_ready M4
+merge_claims_ready() {
+  start_daemon && start_app || { echo "merge_claims_ready line $LINENO"; return 1; }
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/claims" agent="$repo_root/tools/mock-agent/mock-agent"
+  mkdir -p "$repo/.kanna" && git -C "$repo" init -q -b main || { echo "merge_claims_ready line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  local gate="$KANNA_STATE_DIR/claims-gate"
+  git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
+  printf 'touch "%s.testing"\nfor _ in $(seq 600); do [ -e "%s" ] && exit 0; sleep 0.1; done\nexit 1\n' "$gate" "$gate" >"$repo/test.sh"
+  printf '{"version": 1, "merge": {"test": "sh test.sh"}}\n' >"$repo/.kanna/config.json"
+  printf '.kanna/tmp/\n' >"$repo/.gitignore"
+  git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "merge_claims_ready line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  in_repo task new A "hello there" --agent "$agent" >/dev/null && in_repo task new B "hello there" --agent "$agent" --after "$(tid 1)" >/dev/null || { echo "merge_claims_ready line $LINENO"; return 1; }
+  local a b; a="$(tid 1)" b="$(tid 2)"
+  folder() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
+r = json.load(sys.stdin)
+print(next((t.get("folder") or "" for t in r["shelf"] + r.get("merging", []) if t["id"] == sys.argv[1]), ""))' "$1"; }
+  in_repo task start "$a" >/dev/null || { echo "merge_claims_ready: A didn't start"; return 1; }
+  local fa fb said; fa="$(folder "$a")"
+  echo a >"$fa/a.txt" && git -C "$fa" add a.txt && git -C "$fa" commit -qm a || { echo "merge_claims_ready line $LINENO"; return 1; }
+  [[ "$(in_repo task start "$b" 2>&1)" == *"waits for"* ]] || { echo "merge_claims_ready: B started before A was claimed or merged"; return 1; }
+  said="$(in_repo task merge "$a" -m "add a" 2>&1)" || { echo "merge_claims_ready: A didn't go into the queue: $said"; return 1; }
+  check wait_for 30 test -e "$gate.testing" || { echo "merge_claims_ready: A's tests didn't start"; tail -30 "$out/daemon.log"; return 1; }
+  local listed; listed="$(in_repo task list)"
+  grep -qE "^$(sid 1) +A +testing" <<<"$listed" || { echo "merge_claims_ready: A doesn't show its queue state:"; echo "$listed"; return 1; }
+  sed -n '/^Shelf/,$p' <<<"$listed" | grep -E "^$(sid 2) +B " | grep -qvE "blocked|waits for" || { echo "merge_claims_ready: B is still blocked while A is in the queue:"; echo "$listed"; return 1; }
+  machine_runners 1
+  check wait_for 20 eval '[[ -n "$(folder "$b")" ]]' || { echo "merge_claims_ready: a Shelf runner didn't start B while A is testing"; in_repo task list; return 1; }
+  machine_runners 0
+  fb="$(folder "$b")"
+  check test "$(git -C "$fb" rev-parse HEAD)" == "$(git -C "$fa" rev-parse HEAD)" || { echo "merge_claims_ready: B didn't start on A's branch"; return 1; }
+  check test "$(git -C "$repo" log -1 --format=%s main)" == "first" || { echo "merge_claims_ready: A landed before B started"; return 1; }
+  touch "$gate"
+  check wait_for 60 eval '[[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select place from tasks where id = '"'$a'"'")" == done ]]' || { echo "merge_claims_ready: A didn't land"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select task, state, doc from merge_queue"; return 1; }
+  check wait_for 10 eval 'in_repo task messages "$b" | grep -q "\"A\"'"'"'s work is in main now. Nothing you build on"' || { echo "merge_claims_ready: B didn't hear base-merged"; in_repo task messages "$b"; return 1; }
+  stop_agents
+}
+
 scenario shelf_runners M4
 shelf_runners() {
   start_daemon && start_app || { echo "shelf_runners line $LINENO"; return 1; }
@@ -1086,6 +1125,82 @@ print(" ".join(p["command"] for e in json.load(sys.stdin)["events"] if e["what"]
   runners 2
   check wait_for 15 eval '[[ "$(of $(tid 25) 2)" == stopped:finished ]]' || { echo "shelf_runners: a repo set to 0 held up another repo's task"; shelf; return 1; }
   check test "$(of $(tid 24) 2)" == waiting || { echo "shelf_runners: a repo's 0 didn't hold"; shelf; return 1; }
+}
+
+scenario shelf_stop_pick M4
+shelf_stop_pick() {
+  start_daemon && start_app || { echo "shelf_stop_pick line $LINENO"; return 1; }
+  local repo fake="$KANNA_STATE_DIR/agents"
+  repo="$(e2e_repo stop-pick)" && mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/codex" || { echo "shelf_stop_pick line $LINENO"; return 1; }
+  printf '#!/bin/sh\nKANNA_MOCK_EXIT_DELAY=3 exec %s "$@"\n' "$fake/bin/codex" >"$fake/codex" && chmod +x "$fake/codex" || { echo "shelf_stop_pick line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  held() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
+print(next((t.get("held") or "-" for t in json.load(sys.stdin)["shelf"] if t["id"] == sys.argv[1]), "-"))' "$1"; }
+  machine_runners 0
+  local opened; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ d[0-9]+ ]] || { echo "shelf_stop_pick line $LINENO: $opened"; return 1; }
+  in_repo task new "Picked" "work 1" --agent "$fake/codex" >/dev/null || { echo "shelf_stop_pick line $LINENO"; return 1; }
+  machine_runners 1
+  local task agent said session; task="$(tid 1)"
+  check wait_for 15 eval '[[ "$(held "$task")" == term-* ]]' || { echo "shelf_stop_pick: the runner didn't start it"; return 1; }
+  agent="$(held "$task")"
+  check wait_for 20 shows "$agent" "To continue this session" || { echo "shelf_stop_pick: the runner didn't stop it at its turn's end"; kanna read "$agent"; return 1; }
+  check is "$agent" state running || { echo "shelf_stop_pick: the agent quit before the pick could land in its stop"; return 1; }
+  said="$(kanna read "$agent" | grep -o 'codex resume [0-9a-f-]*' | tail -1)" session="${said##* }"
+  [[ "$(kanna task pick "$task")" == "moved $(sid 1) to the Desk: "* ]] || { echo "shelf_stop_pick: the pick mid-stop failed"; return 1; }
+  machine_runners 0
+  check wait_for 15 shows "$agent" "resumed $session" || { echo "shelf_stop_pick: picked while the Shelf stopped it, its agent didn't start again on the Desk"; kanna read "$agent"; return 1; }
+  sleep 6
+  check is "$agent" state running || { echo "shelf_stop_pick: its agent isn't running on the Desk"; kanna read "$agent"; return 1; }
+  in_repo task list | placed | grep -qE "^$(sid 1) +Picked +Desk" || { echo "shelf_stop_pick: it isn't on the Desk"; in_repo task list; return 1; }
+  stop_agents
+}
+
+scenario shelf_runner_ask M4
+shelf_runner_ask() {
+  local repo fake="$KANNA_STATE_DIR/agents"
+  repo="$(e2e_repo runner-ask)" && mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude" || { echo "shelf_runner_ask line $LINENO"; return 1; }
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude" || { echo "shelf_runner_ask line $LINENO"; return 1; }
+  machine_runners 0
+  KANNA_ASK_AFTER=3 start_daemon && start_app || { echo "shelf_runner_ask line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  of() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
+t = next((t for t in json.load(sys.stdin)["shelf"] if t["id"] == sys.argv[1]), {})
+print(t.get("held") or "-", "running" if t.get("running") else "stopped:" + (t.get("stopped") or "-") if t.get("folder") else "waiting")' "$1"; }
+  questions() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select count(*) from messages where recipient = '$1' and sender = 'kanna' and text like '%Another task is waiting for your runner%'"; }
+  local opened w; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "shelf_runner_ask line $LINENO: $opened"; return 1; }
+  w="${BASH_REMATCH[1]}"
+  row() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$w\"}}" | python3 -c 'import json, sys
+print(next((r["sub"] for r in json.load(sys.stdin).get("times", []) if r["task"] == sys.argv[1]), ""))' "$1"; }
+  in_repo task new "Holds" "background 120" --agent "$fake/claude" >/dev/null || { echo "shelf_runner_ask line $LINENO"; return 1; }
+  machine_runners 1
+  local holds; holds="$(tid 1)"
+  check wait_for 15 eval '[[ "$(of "$holds")" == "term-"*" running" ]]' || { echo "shelf_runner_ask: the runner didn't start it"; of "$holds"; return 1; }
+  local agent; agent="$(of "$holds")" && agent="${agent%% *}"
+  check wait_for 20 eval 'in_repo task list | grep -qE "^$(sid 1) +Holds +idle( +claude)? +waiting on sleep$"' || { echo "shelf_runner_ask: kanna task list doesn't say what the runner waits on"; in_repo task list; return 1; }
+  check wait_for 5 eval '[[ "$(row "$holds")" == "idle, waiting on sleep · "* ]]' || { echo "shelf_runner_ask: the Desk view's row doesn't say what the runner waits on: $(row "$holds")"; return 1; }
+  sleep 5
+  check test "$(questions "$holds")" -eq 0 || { echo "shelf_runner_ask: asked with no task waiting for a runner"; in_repo task messages "$holds"; return 1; }
+  in_repo task new "Waits" "work 1" --agent "$fake/claude" >/dev/null || { echo "shelf_runner_ask line $LINENO"; return 1; }
+  local waits; waits="$(tid 2)"
+  check wait_for 15 eval '(( $(questions "$holds") >= 1 ))' || { echo "shelf_runner_ask: the agent holding the runner wasn't asked"; tail -20 "$out/daemon.log"; return 1; }
+  check test "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select count(*) from messages where recipient = '$holds' and sender = 'kanna' and text like 'You ended your turn with these still running: sleep 120 (pid %). Another task is waiting for your runner.%kanna task yield%'")" -ge 1 || { echo "shelf_runner_ask: the question doesn't name what runs and the two commands"; return 1; }
+  check wait_for 10 shows "$agent" "peer: \[message from kanna\]" || { echo "shelf_runner_ask: the question didn't reach the agent"; kanna read "$agent"; return 1; }
+  check wait_for 10 is "$agent" status idle || { kanna read "$agent"; return 1; }
+  sleep 2
+  check test "$(of "$holds")" == "$agent running" || { echo "shelf_runner_ask: an agent that didn't answer lost its runner"; of "$holds"; return 1; }
+  check test "$(of "$waits")" == "- waiting" || { echo "shelf_runner_ask: two ran on one runner"; of "$waits"; return 1; }
+  check wait_for 15 eval '(( $(questions "$holds") >= 2 ))' || { echo "shelf_runner_ask: it wasn't asked again"; in_repo task messages "$holds"; return 1; }
+  local waited; waited="$(cd "$repo" && KANNA_TERMINAL="$agent" kanna task wait the mockup review)"
+  [[ "$waited" == "$(sid 1) keeps its runner, waiting for the mockup review: Kanna asks again in "* ]] || { echo "shelf_runner_ask: kanna task wait said: $waited"; return 1; }
+  check wait_for 5 eval 'in_repo task list | grep -qE "^$(sid 1) +Holds +idle( +claude)? +waiting for the mockup review$"' || { echo "shelf_runner_ask: kanna task list doesn't say what it waits for"; in_repo task list; return 1; }
+  check wait_for 5 eval '[[ "$(row "$holds")" == "idle, waiting for the mockup review · "* ]]' || { echo "shelf_runner_ask: the Desk view's row doesn't say what it waits for: $(row "$holds")"; return 1; }
+  local yielded; yielded="$(cd "$repo" && KANNA_TERMINAL="$agent" kanna task yield)"
+  [[ "$yielded" == "$(sid 1) stops when this turn ends and its runner goes to the next task: "* ]] || { echo "shelf_runner_ask: kanna task yield said: $yielded"; return 1; }
+  check wait_for 20 eval '[[ "$(of "$holds")" == "$agent stopped:yielded" ]]' || { echo "shelf_runner_ask: the yield didn't stop it"; of "$holds"; kanna read "$agent"; return 1; }
+  check wait_for 15 eval '[[ "$(of "$waits")" == "term-"*" "* && "$(of "$waits")" != *waiting ]]' || { echo "shelf_runner_ask: the waiting task didn't get the runner"; of "$waits"; return 1; }
+  in_repo task list | grep -qE "^$(sid 1) +Holds +stopped( +claude)? +yielded its runner$" || { echo "shelf_runner_ask: kanna task list doesn't say why it stopped"; in_repo task list; return 1; }
+  check wait_for 5 eval '[[ "$(row "$holds")" == "yielded its runner · "* ]]' || { echo "shelf_runner_ask: the Desk view's row doesn't say why it stopped: $(row "$holds")"; return 1; }
+  stop_agents
 }
 
 scenario merge_queue M4
