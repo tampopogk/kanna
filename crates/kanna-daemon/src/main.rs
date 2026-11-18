@@ -16,6 +16,7 @@ mod instance_move;
 mod ios_apps;
 mod tasks;
 mod db;
+mod exits;
 mod desk_news;
 mod host;
 mod keeper;
@@ -143,6 +144,7 @@ pub enum Event {
     KeeperHeard,
     KeeperLost(String),
     SessionLeft(i32),
+    Exited(Vec<i32>),
     AppHello { conn: u64, hello: Value, out: Outbox, stream: UnixStream, remote: Option<String> },
     AppCaughtUp { conn: u64 },
     AppBehind { conn: u64, queued: usize },
@@ -169,7 +171,7 @@ impl Event {
             Event::Status { .. } => "loop.status",
             Event::TooOld { .. } => "loop.status",
             Event::Reported { .. } | Event::Unreported { .. } => "loop.reported",
-            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } => "loop.tasks",
+            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } | Event::Exited(_) => "loop.tasks",
             Event::Diff { .. } | Event::DiffUpdating { .. } => "loop.diff",
             Event::Log { .. } => "loop.log",
             Event::File { .. } => "loop.file",
@@ -410,6 +412,10 @@ fn run() -> Result<(), String> {
         let program = trees.upgrade()?.program(&run(pane)?)?;
         kanna_detect::agents::idle_with_background(&program.agent).then(|| kanna_detect::program::background(program.pid))
     }));
+    match exits::watch(events.clone()) {
+        Ok(exits) => *tasks.exits.borrow_mut() = Some(Box::new(exits)),
+        Err(error) => log!("kanna-daemon: can't watch processes exit, so a turn doesn't wait for its agent's background work: {error}"),
+    }
     let argvs = Rc::downgrade(&detector);
     *tasks.permissions.borrow_mut() = Some(Box::new(move |pane| messages::permissions(&argvs.upgrade()?.argv(&run_of(pane)?))));
     let projects = Rc::new(projects::Projects::new(db.clone(), std::env::var_os("HOME").map(std::path::PathBuf::from), Some(projects::repos())));
@@ -1044,6 +1050,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::SessionLeft(session) => terminals.session_left(session),
+            Event::Exited(pids) => tasks.background_exited(&pids),
             Event::KeeperLost(_) if matches!(shutdown, Some(Shutdown::Keeper(_))) => {
                 log!("kanna-daemon: the keeper stopped");
                 break;
