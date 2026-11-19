@@ -220,6 +220,25 @@ final class FlowTests: XCTestCase {
         shot("miss-back")
     }
 
+    func testARoundStaysWithItsProject() {
+        quiz()
+        XCTAssertTrue(app.buttons["next-round"].waitForExistence(timeout: 8))
+        app.buttons["next-round"].tap()
+        app.buttons["drawing-1"].tap()
+        app.buttons["next-question"].tap()
+        app.buttons["close-round"].tap()
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Back to your round")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["repo-switcher"].tap()
+        tap("kmux")
+        see("Writing your next round")
+        XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Back to your round")).firstMatch.exists)
+        shot("other-project")
+        app.buttons["repo-switcher"].tap()
+        tap("kanna")
+        tap("Back to your round")
+        see("2 of 5")
+    }
+
     func testARoundPlaysOfflineAndItsAnswersSyncLater() {
         quiz(["-slowWriter", "YES"])
         XCTAssertTrue(app.buttons["next-round"].waitForExistence(timeout: 8))
@@ -341,6 +360,19 @@ final class FlowTests: XCTestCase {
         see("a chart this phone can't draw")
         see("Nothing here yet.")
         shot("stats")
+    }
+
+    func testStatsSaysWhatItIsDoingAndKeepsTheOldNumbers() {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna", "-statsSteps", "YES"]
+        app.launch()
+        tabBar("Stats")
+        see("Updating: measuring code, 3 of 14 commits")
+        see("72.4%")
+        shot("stats-updating")
+        see("Updating: running coverage")
+        see("72.4%")
+        XCTAssertTrue(app.staticTexts["Updating: running coverage"].waitForNonExistence(timeout: 10))
+        see("72.4%")
     }
 
     func testStatsScrub() {

@@ -195,7 +195,7 @@ function tabs(on) {
 function recentRows() {
   const pick = picked();
   return s.recent.map(e => {
-    const said = e.state === "failed" ? `<span class="bad">failed</span> · ${esc(e.why)} · ${ago(e.at)} ago · back on the Shelf` : `landed as ${e.commit} · ${ago(e.at)} ago · tested in ${clock(e.took)}${e.note ? " · passed by the judge" : ""}`;
+    const said = e.state === "failed" ? `<span class="bad">failed</span> · ${esc(e.why)} · ${ago(e.at)} ago · back on the Shelf` : `landed as ${e.commit} · ${ago(e.at)} ago · tested in ${clock(e.took)}`;
     return `<div class="row past${pick.id === e.id ? " sel" : ""}" data-sel="${e.id}"><span class="dot ${e.state}"></span><div class="t"><div class="n">${esc(e.name)}</div><div class="s">${said}</div></div></div>`;
   }).join("");
 }
@@ -220,7 +220,7 @@ function entry(e) {
 <p>The entries behind it wait until one of those.</p></div>` };
   }
   if (at === 0 && s.scene === "judging") {
-    return { id: "term-813", kind: "terminal · the judge", html: `<div class="term"><span class="p">&gt;</span> You judge a merge for main's merge queue: "${esc(e.name)}" (the branch ${esc(e.branch)})
+    return { id: "term-813", kind: "terminal · judging a failure", html: `<div class="term"><span class="p">&gt;</span> You judge a merge for main's merge queue: "${esc(e.name)}" (the branch ${esc(e.branch)})
   merged onto main at 68da99de, as commit 3be1f07a. The queue ran the repo's tests on it
   (\`scripts/merge-test.sh\`) and they failed…
 
@@ -240,7 +240,7 @@ function entry(e) {
 <span class="g">✳ Waiting for Kanna to run it… (esc to interrupt)</span></div>` };
   }
   if (at === 0) {
-    return { id: "term-812", kind: "terminal · merge.test", html: `<div class="term">Running: scripts/merge-test.sh
+    return { id: "term-812", kind: "terminal · testing", html: `<div class="term">Running: scripts/merge-test.sh
 
 <span class="ok">   Compiling</span> kanna-daemon v0.9.0
 <span class="ok">   Compiling</span> kanna v0.9.0
@@ -257,14 +257,14 @@ ${s.typed}<span class="g">▌</span></div>` };
   }
   if (at > 0) return { id: "queue-note", kind: "empty pane", html: `<div class="wait"><div>Waiting. Its tests start once “${esc(s.queue[at - 1].name)}” lands or fails,<br>and their terminal shows here.</div></div>` };
   if (e.state === "failed") return { id: "queue-log", kind: "code · kanna/merge-queue/queue-7f3a.log", html: code([
-    `<span class="g">──────── the judge: fail ────────</span>`,
+    `<span class="g">──────── judging a failure ────────</span>`,
     `<span class="bad">${esc(e.why)}</span>`,
     `- tasks::tests::shelf_row_names_its_machine: <span class="bad">the branch's.</span> It passes on main 5d02c1e and fails here, alone too`,
     `  (left: "mbp" right: "mini", tasks.rs:7120, a line the branch changed).`,
     `- app_link::tests::a_stalled_app_acks: not the branch's. It passes when run again alone: it fails only under load.`,
     `- tasks::tests::a_blocked_task_waits_for_tasks and 3 more: not the branch's. They fail on main too.`,
     ``,
-    `<span class="g">──────── scripts/merge-test.sh · main 5d02c1e + ${esc(e.branch)} (merge 9a41e7c) ────────</span>`,
+    `<span class="g">──────── testing · scripts/merge-test.sh · main 5d02c1e + ${esc(e.branch)} (merge 9a41e7c) ────────</span>`,
     `   Compiling kanna-daemon v0.9.0`,
     `    Finished test profile in 41.2s`,
     `running 1214 tests`,
@@ -276,8 +276,8 @@ ${s.typed}<span class="g">▌</span></div>` };
     ``,
     `<span class="bad">test result: FAILED. 1209 passed; 5 failed; 0 ignored</span>`]) };
   if (e.state === "landed") return { id: "queue-log", kind: `code · kanna/merge-queue/queue-${e.commit.slice(0, 4)}.log`, html: code([
-    ...(e.note ? [`<span class="g">──────── the judge: pass ────────</span>`, `<span class="ok">${esc(e.note)}</span>`, ``] : []),
-    `<span class="g">──────── scripts/merge-test.sh · ${esc(e.branch)} ────────</span>`,
+    ...(e.note ? [`<span class="g">──────── judging a failure ────────</span>`, `<span class="ok">${esc(e.note)}</span>`, ``] : []),
+    `<span class="g">──────── testing · scripts/merge-test.sh · ${esc(e.branch)} ────────</span>`,
     `   Compiling kanna v0.9.0`,
     `    Finished test profile in 12.4s`,
     `running 1214 tests`,
@@ -387,8 +387,8 @@ function logView() {
     `<span class="p">&gt;</span> <span class="g">[message from queue-7f3a]</span> "Shelf rows say which machine" didn't merge: <span class="bad">shelf_row_names_its_machine</span>`,
     `  <span class="bad">fails: the branch reads the machine before the replica writes it</span>. It was tested on main`,
     `  5d02c1e + shelf-machine (merge commit 9a41e7c). main is unchanged and your branch is as you`,
-    `  left it. The tests' log: .kanna/tmp/queue-7f3a/test.log. The queue's judge says it's the`,
-    `  branch's doing:`, ``,
+    `  left it. The log of testing: .kanna/tmp/queue-7f3a/test.log. It stopped at judging a`,
+    `  failure:`, ``,
     `  <span class="bad">shelf_row_names_its_machine fails: the branch reads the machine before the replica writes it</span>`,
     `  - tasks::tests::shelf_row_names_its_machine: <span class="bad">the branch's.</span> It passes on main 5d02c1e and`,
     `    fails here, alone too (left: "mbp" right: "mini", tasks.rs:7120, a line the branch changed).`,

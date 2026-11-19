@@ -45,13 +45,13 @@ kanna task new "Add rate limiting" "Add rate limiting to the login endpoint: ...
 - **Its first message can't change.** Only a Shelf task's name can (`kanna task name TASK NAME`). To change what it says, make a new task and take the old one off with `kanna task done TASK`.
 - **The agent is the user's default** (`tasks.agent`, `claude` unless set). When the user asks for another one for a task ("give that to codex"), add `--agent codex` (or `claude`, `opencode`, `agy`).
 - **It starts by itself.** Shelf tasks run by themselves, unattended, a few at a time across the machine's repos (`shelf.runners`, 3 by default), oldest first, so write a first message an agent can do in one go: settle the open decisions with the user before you make it, name the files and how to test it, and say what to do when stuck. When it needs the user, it asks and ends its turn: Kanna stops it there, and the user resumes it on the Desk.
-- **Say what it waits for.** If it builds on other tasks' work, add `--after TASK,...` (IDs from `kanna task list`, like `task-3f9a`; yours too: your pane works). It's **blocked** until each of them is claimed with `kanna task ready` or done, and its Shelf row shows it. Once they're claimed, it starts on their branches (stacked); see [Ready and stale](#ready-and-stale).
+- **Say what it waits for.** If it builds on other tasks' work, add `--after TASK,...` (IDs from `kanna task list`, like `task-3f9a`; yours too: your pane works). It's **blocked** until each of them is claimed with `kanna task ready`, handed to the merge queue with `kanna task merge` (which claims it too), or done, and its Shelf row shows it. Once they're claimed, it starts on their branches (stacked); see [Ready and stale](#ready-and-stale).
 - **Call a task by its name, never its ID:** Kanna shows no task or pane IDs (`task-1dfb`, `term-5`), so tell the user "Add rate limiting" waits for "Fix login redirect", not for task-1dfb. IDs are only for commands (`--after task-3f9a`), and a command you show may keep them. When two tasks' names are alike, say where each one is (the Desk, the Shelf).
 - **Start or pick one only when the user asks, or pick when there's room.** `kanna task pick` moves it to the Desk if the project has fewer than three tasks there; otherwise leave it on the Shelf, unless the user asks, and then make room by moving a Desk task they're not using to the Shelf (`kanna task shelve`). `kanna task start` runs it on the Shelf instead, with no limit.
 
 ## Ready and stale
 
-- **Run `kanna task ready` only when nothing remains but the merge:** the work is finished and committed at this commit, the tests pass, and there's nothing else to do. If the user still has to check it on a real device, or a question is open, it isn't ready: don't run it. Uncommitted changes are refused. Tasks waiting for yours can then start on your branch.
+- **Claim as soon as you're done:** when the work is finished, committed and its tests pass, run `kanna task ready`, as it is with no arguments, before you present it. Ready is your call: the user reviewing the work or choosing when to merge doesn't hold it up. Don't claim while you're waiting on the user for something only they can give: an answer to a question you asked, or a check only they can make (a real device). Uncommitted changes are refused. Tasks waiting for yours can then start on your branch. Claiming isn't merging: `kanna task merge` still waits for the user to say merge.
 - **Your row says `ready` only while it also merges into main cleanly,** which Kanna checks itself, again whenever main moves. Being behind main is fine. If it says `conflicts` (the command names the files), merge main, fix them, rerun the tests, commit, then run `kanna task ready` again.
 - **Your branch moving drops the claim:** a new commit, a merge, a rebase. There's nothing to clear; run `kanna task ready` again when you're done.
 - **When you're stale,** you get a message from `kanna` saying which task you build on moved. Merge the commit it names into your branch, rerun your tests, commit, then `kanna task ready`. `kanna task ready` is refused until you've merged it.
@@ -59,10 +59,19 @@ kanna task new "Add rate limiting" "Add rate limiting to the login endpoint: ...
 
 ## Merging
 
-- **"Merge" means `kanna task merge -m "SUMMARY"`,** never merging by hand: no `git merge` into main, no merging main into your branch first, no rebuild and rerun of the tests. SUMMARY is one line on what the work does (`find is case-insensitive unless the search has a capital, in every find bar`); the merge commit reads `Merge branch 'BRANCH': SUMMARY`.
+```sh
+kanna task merge -m "SUMMARY"
+kanna task merge --cancel
+```
+
+That's all of it, from your own terminal, with no task ID: there's nothing to look up in `kanna help`.
+
+- **Merge only when the user says "merge":** agents don't queue their own work. `--cancel` takes your task back out of the queue, also only when the user asks.
+- **Never merge by hand:** no `git merge` into main, no merging main into your branch first, no rebuild and rerun of the tests. SUMMARY is one line on what the work does (`find is case-insensitive unless the search has a capital, in every find bar`); the merge commit reads `Merge branch 'BRANCH': SUMMARY`.
 - **It hands your branch to the repo's merge queue** and returns at once: your agent quits at the end of this turn and your tabs close, so say in your chat that it's queued and end your turn. The queue merges your branch onto main, runs the repo's tests on that merge (`merge.test`, or `.kanna/pipelines/merge-queue.kojo`), and moves main to it if they pass, or if an agent judges that no failure is your branch's; then the task is Done.
-- **Refused** when your branch conflicts with main (merge main, fix, rerun your tests, commit, merge again), when it `merges after` another task, or with uncommitted changes: do what the refusal says.
-- **A message from `queue-…`** means your merge failed: it says why and where the log is, and you're back on the Shelf. Merge main into your branch, fix what failed, rerun the tests that failed, commit, then `kanna task merge` again.
+- **A conflict with main isn't a refusal:** the queue merges main in its own worktree, and an agent there resolves the conflicts before the tests run (unless the repo's `merge-queue.kojo` says otherwise). Merge as usual: `kanna task merge` only queues the branch.
+- **Refused** when it `merges after` another task, or with uncommitted changes: do what the refusal says.
+- **A message from `queue-…`** means your merge failed: it says why and where the log is, and you're back on the Shelf. Merge main into your branch, fix what failed, rerun the tests that failed, commit, then the same `kanna task merge -m "SUMMARY"` again. When the queue's resolver couldn't resolve a conflict, its answer says what each side wanted: you know why your changes exist, so resolve it as both sides mean it.
 
 ## Events
 
@@ -77,6 +86,16 @@ Kanna tells you when something your work depends on changes, with a message from
 - **Subscribe to `main-moved`** (`kanna task subscribe main-moved`) when you need every move of main, conflict or not: you're building on code others are changing right now, or the user asks you to keep up with main. Each message lists the commits your branch hasn't merged. Unsubscribe when that part of the work is over.
 - **Leave the others on** unless the user asks: without `base-moved` you still go stale, you just aren't told.
 - **Check with `kanna task events`:** what you hear, and what you were sent.
+
+## Background work on the Shelf
+
+On the Shelf, a turn you end with something still running that you started (a browser, a server, a `run_in_background` command) keeps your runner, and no other Shelf task can have it.
+
+- **Close what you started once you have what you needed:** the browser you drove, the server you served a mockup from, a watcher you no longer read.
+- **A message from `kanna` naming what's still running** means another task is waiting for your runner. Answer with a command, not words:
+  - `kanna task yield` if you aren't waiting on them: you stop at the end of this turn, keeping your conversation, and start again for a message or when the user picks you.
+  - `kanna task wait "WHAT FOR"` if you are (a build, a server the user is looking at): you keep the runner, your row says what for, and you're asked again later.
+- **Not answering** keeps the runner too, and you're asked again.
 
 ## Show it in a tab
 
@@ -117,7 +136,8 @@ Reuse those tabs during review; do not repeat the focus/zoom setup after each re
 3. **Close tabs that don't help** (`kanna close PANE`): scratch shells, finished builds.
 4. **Then focus the tab the user should see first** (`kanna focus PANE`), and zoom it if one pane says it all (`kanna zoom PANE`). Do it last: otherwise the tab you opened last is what shows when the task is made active. It works the same from the Shelf or the Desk.
 5. **Check it with `kanna workspace list`:** your workspace's tabs and panes, the shown tab, what's focused and zoomed, as the user will see it.
-6. **End your turn with a short summary in the chat:** what changed, why, what's in the tabs, and what's left for the user (merge, a decision, a check).
+6. **If the work is done, run `kanna task ready`** after your last commit.
+7. **End your turn with a short summary in the chat:** what changed, why, what's in the tabs, and what's left for the user (a decision, a check, or just the merge if you claimed it).
 
 **Nothing worth a review tab** (a small fix, a question in words)? Leave the current view alone and summarize in the chat.
 
@@ -133,6 +153,7 @@ A repo with pipelines (`.kanna/pipelines/NAME.kojo`, `kanna pipeline list`) can 
 - **An ask** (`[message from run-ID] STAGE asks: QUESTION`): put the question to the user in your chat, as it is, with what they need to decide (the plan, a diff), and end your turn; your task shows needs you. Answer only when the user says: `kanna run answer run-ID yes "NOTE"` or `kanna run answer run-ID no "NOTE"`, with what they said as the note: it goes to the next stage. Kanna records that you answered.
 - **A stage that needs something** (`STAGE needs you: …`) or stopped without reporting: relay it the same way, then carry it on with what the user said: `kanna run resume run-ID "ANSWER"`.
 - **Steering is the user's:** `kanna run pause`, `skip`, `retry` and `stop` only when the user asks for them. Each is recorded as an intervention.
+- **Changing the run's pipeline** (the user asks for a stage or an arrow to be added, dropped or changed, or presses Edit pipeline): `kanna run edit run-ID` writes the run's pipeline as it is now to a file and shows it in a tab; edit that file as the user said, then `kanna run edit run-ID FILE` checks it and applies it from the run's next arrow. If it's refused, the errors name the file's lines: fix them and apply again. The pipeline file in the repo is for the next run, not this one.
 - **Handed back** (`handed back: … run/TASK-N is ready`): look at it (`git log HEAD..run/TASK-N`, `git diff HEAD...run/TASK-N`), take it into your worktree when it's right (`git merge --ff-only run/TASK-N`), and present it as [Present your work](#present-your-work) says: the spec, the diff, the mockup, what the run built and what it cost (`kanna run show`: its visits, sessions and interventions). The change goes to main from your worktree as any task's work.
 - **On the Shelf,** a Shelf runner stops you at your turn's end while the run goes on; the run's next message starts you again.
 
@@ -145,12 +166,14 @@ When the user asks for an agent to be prompted at set times ("remind me every mo
 | Command | Does |
 |---|---|
 | `kanna task name [TASK] NAME` | Rename a task, running or waiting on the Shelf (only when the user asks) |
-| `kanna task new NAME [FIRST-MESSAGE] [--agent CMD] [--after TASK,...]` | Add a task to this repo's Shelf; `--agent`: run this agent (`codex`, …) instead of `tasks.agent`; `--after`: it can't start until those tasks are claimed ready or done |
+| `kanna task new NAME [FIRST-MESSAGE] [--agent CMD] [--after TASK,...]` | Add a task to this repo's Shelf; `--agent`: run this agent (`codex`, …) instead of `tasks.agent`; `--after`: it can't start until those tasks are claimed ready, merged or done |
 | `kanna task edit TASK --after TASK,...\|none` | Change what a Shelf task waits for (only when the user asks to unblock it) |
-| `kanna task ready [TASK]` | Say all that's left is to merge, at your branch's head: finished, tests passing, nothing for the user to check. The tasks waiting for it can start on it |
-| `kanna task merge [TASK] [-m SUMMARY]` | When the user says merge: hand the branch to the merge queue; the agent quits and the queue lands it on main once the tests pass on the merge ([Merging](#merging)) |
-| `kanna task list [QUERY] [--all] [--include-done]` | This repo's tasks, the Desk's, those in the merge queue (Merging: queued, testing, judging, needs you, landing), then the Shelf's: ID, name, state (working, idle, needs you, stopped, merged, replied, merge-failed, ready (claimed and merges into main cleanly), conflicts (claimed but conflicts with main), stale with what it's behind, or blocked with what it waits for; `merges after` a task whose work isn't in main yet), an agent other than the default; `--all`: every repo's; QUERY keeps those where every word starts the task's ID or is its agent's pane ID, or is in its name, first message or branch, and a done task's ID alone says it's done, and when; `--include-done` adds done tasks under Done, newest first: with QUERY every one that matches, without it the 5 done last |
+| `kanna task ready` | Say all that's left is to merge, at your branch's head. Run it yourself when you're done, without being asked ([Ready and stale](#ready-and-stale)) |
+| `kanna task merge -m SUMMARY` · `kanna task merge --cancel` | When the user says merge: hand the branch to the merge queue, which also claims it ready, so the tasks waiting for it start, or take it back out ([Merging](#merging)) |
+| `kanna task list [QUERY] [--all] [--include-done]` | This repo's tasks, the Desk's, those in the merge queue (Merging: queued, merging, resolving, testing, judging, needs you, landing), then the Shelf's: ID, name, state (working, idle, needs you, stopped, merged, replied, merge-failed, ready (claimed and merges into main cleanly), conflicts (claimed but conflicts with main), stale with what it's behind, or blocked with what it waits for; `merges after` a task whose work isn't in main yet), an agent other than the default; `--all`: every repo's; QUERY keeps those where every word starts the task's ID or is its agent's pane ID, or is in its name, first message or branch, and a done task's ID alone says it's done, and when; `--include-done` adds done tasks under Done, newest first: with QUERY every one that matches, without it the 5 done last |
 | `kanna task start TASK` | Run a task where it is: a Shelf task gets its worktree, branch and agent with the first message, and stays on the Shelf; a stopped task resumes its conversation |
+| `kanna task yield` | From your own terminal, when `kanna` asks about your background work: stop at this turn's end so your runner goes to a waiting task |
+| `kanna task wait TEXT` | From your own terminal, when `kanna` asks: keep your runner for what you're waiting on; your row says what for |
 | `kanna task stop [TASK]` | End a task's agent and hang up its terminals, leaving it where it is with its tabs as they are (only when the user asks) |
 | `kanna task pick TASK` | Move a Shelf task to the Desk, starting it if it's stopped (three per project; refused when the Desk is full) |
 | `kanna task activate TASK` | Make a Desk task the active one and show it (only when the user asks) |
@@ -163,6 +186,7 @@ When the user asks for an agent to be prompted at set times ("remind me every mo
 | `kanna run answer [RUN] yes\|no [NOTE]` | Answer the run's ask as the user said; the note goes to the next stage |
 | `kanna run resume [RUN] [TEXT]` | Carry on a paused run, its stage's agent getting TEXT |
 | `kanna run pause\|skip\|retry\|stop [RUN]` | Steer the run (only when the user asks) |
+| `kanna run edit [RUN] [FILE]` | Show the run's pipeline as a file in a tab; with FILE, check the edited file and apply it to the run (only when the user asks) |
 | `kanna task subscribe\|unsubscribe EVENT [TASK]` | Hear an event or stop hearing it ([Events](#events)); from your terminal, your task |
 | `kanna task events [TASK]` | What a task hears, and every event message it was sent |
 | `kanna task done [TASK]` | End a task, or take it off the Shelf; says which blocked tasks can start now |
@@ -172,4 +196,4 @@ When the user asks for an agent to be prompted at set times ("remind me every mo
 | `kanna schedule pause NAME\|ID` / `resume` / `run` | Pause one, resume it (a time missed while paused fires once), or leave its message now |
 | `kanna schedule reply NAME\|ID TEXT` | Leave a result beside the firing you were last delivered |
 
-Run them from your own terminal, in the repo: a new task belongs to the repo you're in.
+Run them from your own terminal, in the repo: a new task belongs to the repo you're in, and a `[TASK]` left out is your own. Each row is the command's whole usage as you need it, so run it without checking `kanna help` first.

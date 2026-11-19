@@ -1,6 +1,6 @@
 # Kojo
 
-**Status:** the language is built (`crates/kanna-pipe`: parse, check, `pick`, `worst`, revisions; `kanna pipeline check` and `list`); runs take every stage and attribute but `emits` and `resume` ([software factory §6](software-factory.md#6-how-its-built), [run fan-out](run-fan-out.md)) · **Part of:** [software factory](software-factory.md) · **Mockup:** [`references/mockups/pipeline.html`](../../references/mockups/pipeline.html) (`#define`) · **Examples:** [`.kanna/pipelines/`](../../.kanna/pipelines/) · **From:** kojo's factory language ([research](../research/software-factory.md#1-kojo))
+**Status:** the language is built (`crates/kanna-pipe`: parse, check, `pick`, `worst`, revisions; `kanna pipeline check` and `list`); runs take every stage and attribute but `resume` ([software factory §6](software-factory.md#6-how-its-built), [run fan-out](run-fan-out.md), [pipeline revisions](pipeline-revisions.md)) · **Part of:** [software factory](software-factory.md) · **Mockup:** [`references/mockups/pipeline.html`](../../references/mockups/pipeline.html) (`#define`) · **Examples:** [`.kanna/pipelines/`](../../.kanna/pipelines/) · **From:** kojo's factory language ([research](../research/software-factory.md#1-kojo))
 
 Kojo is the language software-factory pipelines are written in. A pipeline is a short text file, `.kanna/pipelines/NAME.kojo`, that names its **stages** and joins them with **arrows**. A stage is an agent session, a command, a question for you, or the join of a fan-out. A run never merges to main: it hands its branch back to the task's worktree, where you review it and merge it as any task's work ([software factory](software-factory.md#1-what-a-run-is)). Arrows carry conditions and bounds, so a pipeline always ends and its worst-case cost is known before it runs. The daemon reads, checks and runs it ([software factory](software-factory.md)).
 
@@ -52,19 +52,19 @@ e2e    -> done
 
 | Form | Runs | Verdict | Feedback it leaves |
 |---|---|---|---|
-| `NAME = AGENT[:EFFORT] [attrs]` | a fresh session of that agent (`claude`, `codex`, `opencode`, `agy`; `:low`, `:medium`, `:high` as the agent takes it) in a worker: the run's worktree and a terminal nothing shows unless you watch it, with the stage's prompt as its first message | with `verdict`, the one it reports: `kanna run done pass` or `kanna run done fail` | the answer it reports with `kanna run done` |
+| `NAME = AGENT[:EFFORT] [attrs]` | a fresh session of that agent (`claude`, `codex`, `opencode`, `agy`, or `agent` for the repo's `tasks.agent`, `claude` when that's a command; `:low`, `:medium`, `:high` as the agent takes it) in a worker: the run's worktree and a terminal nothing shows unless you watch it, with the stage's prompt as its first message | with `verdict`, the one it reports: `kanna run done pass` or `kanna run done fail` | the answer it reports with `kanna run done` |
 | `NAME = run COMMAND…` | the command in the run's worker with your login shell, as [task scripts](task-scripts.md) run, with the same variables plus `KANNA_RUN`, `KANNA_STAGE` and `KANNA_FEEDBACK` (a file holding the previous feedback) | exit 0 passes | its output's tail, lines matching the repo's failure pattern first |
 | `NAME = ask "QUESTION"` | nothing: the task's agent is told and asks you in its chat, the Run tab shows a card, and the task shows needs you until one of you answers (`ok = ask "Is the plan right?"` after `plan`) | yes passes, no fails | your note, after either answer |
 | `NAME = merge STAGE` | joins every instance of a fanned-out STAGE into the run's branch | a clean merge passes | the conflicts |
 
 - **Every agent session is fresh:** a new conversation with the stage's prompt, the request and the feedback. `resume STAGE` continues that stage's last session instead, for the rare case where the context is worth more than a clean start.
-- **There's no `merge main`:** the file is an error there (`` `merge main` isn't a stage``). Landing is yours: the run's end hands the change back to the task's worktree, the gate before main.
+- **There's no `merge main`:** the file is an error there (`` `merge main` isn't a stage``). Landing is yours: the run's end hands the change back to the task's worktree, the gate before main. The merge queue's pipeline is the one exception: it merges main with a plain `run git merge` stage, and the queue lands what it finishes on ([default merge-queue pipeline §2](merge-queue-pipeline.md#2-the-merge-stage)).
 - **A stage with a verdict** is one of `run`, `ask`, `merge` or an agent with `verdict`. Only those may have `pass` or `fail` arrows out of them.
 - **An agent's effort and model** are the agent's own flags (`claude --model`, `codex -c model_reasoning_effort`); `model NAME` names a model when the default isn't wanted.
 
 ## 3. Attributes
 
-Any order at the end of a stage line. `on` and `within` apply to every kind; the others to agent stages.
+Any order at the end of a stage line, but `label` last. `on`, `within` and `label` apply to every kind; the others to agent stages.
 
 | Attribute | Does |
 |---|---|
@@ -74,9 +74,10 @@ Any order at the end of a stage line. `on` and `within` apply to every kind; the
 | `xN by STAGE` | N attempts of the stage from the same code (2 to 10), each a worker in its own worktree; the `run` stage named scores each (its output's last line `score: 0.83`, else pass 1 and fail 0) and the best is kept, ties to the first |
 | `guard STAGE` | that `run` stage scores the code before and after; a result that scores lower is discarded and the code before carries on, recorded as a rollback |
 | `emits` | the stage's answer may add stages and arrows to the run ([7](#7-changing-a-pipeline-while-it-runs)) |
-| `on PLACEMENT` | where the stage runs: a machine's name (`mini`), a role your machines declare (`mac`, `linux`, `e2e`), `any` (whichever has a free slot) or `here`, the run's machine, the default. The stage runs there as a worker of the run; its result comes back ([software factory §3](software-factory.md#3-workers-fan-out-join-and-other-machines)). Until machines are built, a run takes only `here` and this machine's name, and refuses anything else with `no such machine` ([run fan-out §6](run-fan-out.md#6-on-placement)) |
+| `on PLACEMENT` | where the stage runs: a machine's name (`mini`), a role your machines declare (`mac`, `linux`, `e2e`), `any` (whichever has a free slot) or `here`, the run's machine, the default. The stage runs there as a worker of the run; its result comes back ([software factory §3](software-factory.md#3-workers-fan-out-join-and-other-machines)). A machine declares roles in its own settings (`machine.roles`), beside `mac` or `linux` from its system; a placement none of your machines answers to refuses the run with `no such machine` ([remote stages](remote-stages.md)) |
 | `within DURATION` | without it a stage of any kind has no time limit. With it, the stage is abandoned after that long: an agent is stopped and its worktree reset to the stage's start, a command killed; the stage's verdict is fail with `timed out` as feedback |
 | `resume STAGE` | continue STAGE's last session rather than starting fresh |
+| `label "TEXT"` | what a surface shows while the stage runs, in place of its name: `label "resolving conflicts"`. The [merge queue](merge-queue.md#32-the-pipeline-interface) shows it for an entry's running stage and in its messages; it goes last, after a `run` stage's command too |
 
 ## 4. Arrows
 
@@ -145,7 +146,7 @@ sequenceDiagram
     else invalid
         D->>D: refused and recorded, the error is plan's feedback
     end
-    U->>D: kanna run edit RUN, saved from a code pane
+    U->>D: kanna run edit RUN FILE, the edited draft
     D->>D: validate, then revision 3, by you
 ```
 
@@ -164,7 +165,7 @@ lint -> build                         ← the rest of the block, appended
 ```
 
 - **Arrow counts carry over** to the new revision: an emitted revision keeps every arrow it didn't add, so each keeps its count; an edit keeps the count of every arrow it left exactly as it was (same ends and options), matched in file order, and an arrow you changed starts at 0.
-- **You** (or the task's agent, when you tell it to) edit the run's current revision in a code pane (`kanna run edit RUN`, or Edit pipeline on the Run tab); saving it makes a revision if it's valid, else the pane shows the errors. Editing the file in the repo changes the next run, not this one.
+- **You** (or the task's agent, when you tell it to) edit the run's current revision, shown in a code pane (`kanna run edit RUN`, or Edit pipeline on the Run tab); applying it makes a revision if it's valid, else the pane shows the errors. The pane can't save a file yet, so the edit is applied from the file ([pipeline revisions §2](pipeline-revisions.md#2-your-edit)). Editing the file in the repo changes the next run, not this one.
 - **Every revision is kept** with who made it and when ([software factory §6](software-factory.md#6-how-its-built)), shown on the Run tab with its diff, and counted as an intervention when it's yours.
 - **Why not child runs or a free-form rewrite:** a child run would be a second task with its own view and metrics for what is one change; a free-form rewrite could drop the gates. Adding stages and arrows under the same validation and budget keeps one graph the user can read, and nothing the file promised can be removed by a stage.
 

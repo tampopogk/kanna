@@ -514,6 +514,25 @@ impl CoreHandle {
         self.launch("end".to_string(), async move { done(core.ended(&id).await) });
     }
 
+    pub fn show_guest(&self, pane: &str, at: Value, done: impl FnOnce(Result<Map, KmuxError>) + 'static) {
+        let core = self.clone();
+        let pane = pane.to_string();
+        self.launch("show guest".to_string(), async move {
+            let placed = core.layout(json!({ "op": "place", "pane": { "id": pane, "type": "term" }, "at": at })).await;
+            core.changed();
+            done(placed)
+        });
+    }
+
+    pub fn drop_guest(&self, pane: &str) {
+        let core = self.clone();
+        let pane = pane.to_string();
+        self.launch("drop guest".to_string(), async move {
+            let _ = core.layout(json!({ "op": "remove", "ids": [pane], "tidy": true })).await;
+            core.changed();
+        });
+    }
+
     pub fn hang_up(&self, task: &str, done: impl FnOnce(Result<Vec<String>, KmuxError>) + 'static) {
         let core = self.clone();
         let task = task.to_string();
@@ -1204,7 +1223,16 @@ impl CoreHandle {
         let (path, first, last) = (comment.path.clone(), comment.first, comment.last);
         let placeless = ["name", "tab", "dock", "split", "size"].iter().all(|key| args.get(*key).is_none());
         let from = string(args, "from");
-        let found = if placeless { self.showing(&path, from, string(args, "window")).await? } else { None };
+        let found = match string(args, "pane") {
+            Some(pane) => {
+                let id = self.state().panes.pane(pane).filter(|p| p.kind == PaneType::Code && p.path.as_deref() == Some(path.as_str())).map(|p| p.id.clone());
+                let id = id.ok_or_else(|| KmuxError::new("not_found", format!("{pane} isn't a code pane showing {path}")))?;
+                let location = self.layout(json!({ "op": "location", "pane": id })).await?;
+                Some((id, location))
+            }
+            None if placeless => self.showing(&path, from, string(args, "window")).await?,
+            None => None,
+        };
         let (id, location, was_open) = match found {
             Some((id, location)) => {
                 {

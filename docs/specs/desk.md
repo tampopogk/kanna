@@ -59,18 +59,20 @@ flowchart LR
 - **Docs are the window's tabs.** Each is an ordinary tab: markdown (with comments), a web page, an image, video or PDF (shown in a web pane), or a terminal (tests, a server), and a tab can hold splits.
   - **What opens a tab:** the agent running `kanna open md|web FILE` from its pane, a markdown link, or **+**.
   - Opening a file that's already open shows its tab.
-- **The title bar** (top) shows only the active task's title (or Desk, in the Desk view).
+- **The title bar** (top) shows the project's name and the active task's title, `kanna — Fix login` (or `kanna — Desk`, in the Desk view) ([window titles](window-titles.md)).
 - **Plain windows stay** exactly as now, so every kmux behaviour is unchanged.
 
 ## 3. The Desk's tasks
 
 - **The strip** (pictured above) holds the Desk's tasks other than the active one, in key order, ⌘1 first ([Desk view](desk-view.md#2--and-pull-back)), so the order changes as you switch tasks. A task's key shows on hover; its time stays current. "⌘. Desk" shows the Desk view when clicked.
+- **Its items arriving, leaving or changing place** move briefly: [task row animation](task-row-animation.md).
 - **A narrower strip gives way in this order**, each title in proportion to its length, down to a short floor:
 
   ![The strip at four widths: everything fits; titles truncate; the Shelf's count goes; the times go. ⌘. Desk stays](strip-narrow.png)
 
 - **Click to make active:** the clicked task becomes active and the one before stays on the Desk. **⌘1** and **⌘2** make the Desk's other tasks active the same way, chosen by recency, not by place: ⌘1 the one left last (a stack), ⌘2 the one left longest ago. So ⌘1 twice goes back where you were, and ⌘2 again cycles through the Desk, whatever its number of tasks: through all three, or back and forth between two (the same task as ⌘1). ⌘3 does nothing. They're in the Task menu (Desk Task 1, 2). No key goes to a task that needs you: its amber dot shows it where it is.
 - **At most three tasks per project on an app's Desk,** active or not, running or stopped; another app has its own three ([each app's Desks](app-desk.md)). Moving a fourth to the Desk is refused ("Desk full") until one goes back to the Shelf or is Done; any number run on the Shelf ([tasks](tasks.md#5-stop-done-or-back-to-the-shelf)).
+- **The refusal speaks the app's language in the app.** Wherever the app moves a task to the Desk (clicking a Shelf row, ↩ on one ([Desk view keys](desk-keys.md)), clicking a Shelf task's [toast](toasts.md#what-a-click-shows)), a full Desk puts this in [the Desk view's note](desk-note.md): "The Desk is full: move a task to the Shelf first (drag it, or ⇧⌘⌫ on its row)." Both ways work on any Desk task ([drag to the Shelf](desk-row-shelve.md), [Desk view keys](desk-keys.md)). No repo path and no command: the app knows the refusal by its code, `task_limit`, and writes its own words. The CLI keeps the daemon's message, which names the repo and the command: "REPO has 3 tasks on the Desk: move one to the Shelf with `kanna task shelve TASK` first". The phone offers a Desk task to move instead ([phone Shelf](mobile-shelf.md)).
 - **Not active means hidden, not stopped.** Its terminals keep running in the daemon, and its tabs, the shown one, focus, [zoom](zoom.md) and scroll positions come back as they were.
 - **The Desk view has its own zoom.** ⇧⌘↩ on it zooms the planner, and it stays zoomed (or not) whatever the tasks do:
 
