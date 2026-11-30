@@ -396,7 +396,7 @@ impl Queue {
             let from = whole.len();
             let visit = if s.visit > 1 { format!(" · visit {}", s.visit) } else { String::new() };
             whole.push_str(&format!("──── {}{visit} · {} ────\n", self.shown(row, &s.stage), said(s)));
-            let text = source(s).and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+            let text = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
             let text = match (text, s.kind.as_str()) {
                 (Some(t), "run") => readable(&t),
                 (Some(t), _) => t,

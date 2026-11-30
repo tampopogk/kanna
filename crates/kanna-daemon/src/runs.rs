@@ -359,8 +359,11 @@ pub fn draft_path(worker: &str) -> PathBuf {
 }
 
 pub fn write_draft(worker: &str, text: &str) -> std::io::Result<()> {
+    write_scratch(worker, DRAFT, text).map(|_| ())
+}
+
+pub fn write_scratch(worker: &str, name: &str, text: &str) -> std::io::Result<PathBuf> {
     use std::io::Write;
-    let draft = draft_path(worker);
     let folder = Path::new(worker).join(SCRATCH);
     let mut part = PathBuf::from(worker);
     for name in Path::new(SCRATCH).components() {
@@ -374,10 +377,12 @@ pub fn write_draft(worker: &str, text: &str) -> std::io::Result<()> {
     if !fs::canonicalize(&folder)?.starts_with(fs::canonicalize(worker)?) {
         return Err(std::io::Error::other(format!("{} is outside the run's worktree", folder.display())));
     }
-    let fresh = folder.join(format!(".{DRAFT}.new"));
+    let fresh = folder.join(format!(".{name}.new"));
     let _ = fs::remove_file(&fresh);
     fs::OpenOptions::new().write(true).create_new(true).open(&fresh)?.write_all(text.as_bytes())?;
-    fs::rename(&fresh, &draft)
+    let to = folder.join(name);
+    fs::rename(&fresh, &to)?;
+    Ok(to)
 }
 
 fn is_plain_file(path: &Path) -> bool {
@@ -2449,16 +2454,17 @@ impl Runs {
 
     fn write_output(&self, id: &str, n: u32, text: &str) {
         let Some(visit) = self.live.borrow().iter().find(|l| l.row.id == id).and_then(|l| l.visit(n).cloned()) else { return };
-        let path = PathBuf::from(visit.worktree()).join(SCRATCH).join(format!("stage-{n}.out"));
-        let before = string(&visit.row.doc, "output").and_then(|p| fs::read_to_string(p).ok()).filter(|b| !b.is_empty());
+        let worker = visit.worktree();
+        let before = string(&visit.row.doc, "output").filter(|p| is_plain_file(Path::new(p))).and_then(|p| fs::read_to_string(p).ok()).filter(|b| !b.is_empty());
         let text = text.trim_end();
         let whole = match before {
             Some(before) => format!("{}\n\n── resumed ──\n\n{text}\n", before.trim_end()),
             None => format!("{text}\n"),
         };
-        if let Err(error) = fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).and_then(|_| fs::write(&path, whole)) {
-            return log!("kanna-daemon: can't keep {id}'s {} output in {}: {error}", visit.label(), path.display());
-        }
+        let path = match write_scratch(&worker, &format!("stage-{n}.out"), &whole) {
+            Ok(path) => path,
+            Err(error) => return log!("kanna-daemon: can't keep {id}'s {} output in {worker}: {error}", visit.label()),
+        };
         let shown = json!(path.to_string_lossy());
         let mut saved = None;
         self.update(id, |live| {
