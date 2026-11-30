@@ -60,7 +60,10 @@ fn an_unpaired_machine_is_a_placement_error() {
 
 #[test]
 fn the_repo_s_own_pipelines_run_on_a_machine_with_no_peers() {
-    let alone = Context { machines: vec![], ..context() };
+    let mut alone = Context { machines: vec![], ..context() };
+    for offered in ["merge-resolve", "merge-judge"] {
+        alone.prompts.entry(offered.into()).or_default();
+    }
     for entry in std::fs::read_dir(repo().join(".kanna/pipelines")).unwrap() {
         let path = entry.unwrap().path();
         let errors = load(&std::fs::read_to_string(&path).unwrap(), &alone).err().unwrap_or_default();
