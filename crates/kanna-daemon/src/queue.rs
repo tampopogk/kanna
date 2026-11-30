@@ -1,4 +1,4 @@
-use crate::db::{Db, QueueRow};
+use crate::db::{Db, QueueRow, StageRow};
 use crate::runs::{self, Runs, Started};
 use crate::tasks::{self, git, Tasks};
 use kanna_mux::json::{json, num, opt, string, Map, Value};
@@ -22,7 +22,7 @@ const FAILURE_LINES: usize = 40;
 
 const KEPT_LOGS: usize = 30;
 
-const LOG_BYTES: u64 = 256 * 1024;
+const PAGE: u64 = 256 * 1024;
 
 pub const WORKER: &str = "merge-queue";
 
@@ -325,35 +325,101 @@ impl Queue {
     }
 
     fn log(&self, args: &Value) -> Result<Map, KmuxError> {
-        let id = string(args, "queue").ok_or_else(|| bad("which entry? give its queue ID"))?;
-        let row = self.db.queued(false).map_err(failed)?.into_iter().find(|q| q.id == id).ok_or_else(|| KmuxError::new("not_found", format!("no merge queue entry {id}")))?;
-        let path = ["kept", "log"].iter().filter_map(|key| string(&row.doc, key)).find(|p| Path::new(p).is_file()).map(String::from);
-        let text = path.as_deref().and_then(|p| tail(Path::new(p), LOG_BYTES));
-        let answers = row.doc.get("answers").and_then(Value::as_array).map(|a| a.iter().map(|a| format!("{}:\n\n{}", a["label"].as_str().or(a["stage"].as_str()).unwrap_or("?"), a["answer"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n\n")).filter(|n| !n.is_empty());
-        let note = row.doc.get("result").and_then(|r| r["note"].as_str()).map(String::from).or(answers).filter(|n| !n.is_empty());
+        let rows = self.db.queued(false).map_err(failed)?;
+        let asked = match string(args, "queue") {
+            Some(queue) => queue.to_string(),
+            None => self.task_named(args).map_err(|_| bad("which entry? give its queue ID or its task"))?,
+        };
+        let asked = asked.as_str();
+        let row = match rows.iter().find(|q| q.id == asked) {
+            Some(row) => row.clone(),
+            None => {
+                let task = self.tasks()?.resolve(asked)?.ok_or_else(|| KmuxError::new("not_found", format!("no merge queue entry or task {asked}")))?;
+                rows.into_iter().filter(|q| q.task == task).max_by(|a, b| a.queued_at.total_cmp(&b.queued_at)).ok_or_else(|| KmuxError::new("not_found", format!("{asked} hasn't been in the merge queue")))?
+            }
+        };
+        let path = string(&row.doc, "kept").filter(|p| Path::new(p).is_file()).map(String::from);
+        let size = path.as_deref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len());
+        let sections = row.doc.get("sections").filter(|s| s.is_array()).cloned().unwrap_or_else(|| match size {
+            0 => json!([]),
+            _ => json!([{ "stage": opt(string(&row.doc, "logOf")), "label": opt(string(&row.doc, "logOf")), "kind": "run", "from": 0, "to": size }]),
+        });
+        let picked: Vec<&Value> = match string(args, "stage") {
+            Some(stage) => sections.as_array().into_iter().flatten().filter(|s| s["stage"].as_str() == Some(stage) || s["label"].as_str() == Some(stage)).collect(),
+            None => vec![],
+        };
+        if string(args, "stage").is_some() && picked.is_empty() {
+            return Err(KmuxError::new("not_found", format!("{} has no stage {} with output: {}", row.id, string(args, "stage").unwrap_or(""), sections.as_array().into_iter().flatten().filter_map(|s| s["stage"].as_str()).collect::<Vec<_>>().join(", "))));
+        }
+        let limit = args.get("to").and_then(Value::as_u64).or_else(|| picked.first().and_then(|s| s["to"].as_u64())).unwrap_or(size).min(size);
+        let from = args.get("from").and_then(Value::as_u64).or_else(|| picked.first().and_then(|s| s["from"].as_u64())).unwrap_or(0).min(limit);
+        let most = args.get("bytes").and_then(Value::as_u64).unwrap_or(PAGE).max(1);
+        let (text, to) = path.as_deref().map_or((String::new(), from), |p| page(Path::new(p), from, limit, most));
         Ok(Map::from_iter([
             ("queue".to_string(), json!(row.id)),
+            ("task".to_string(), json!(row.task)),
             ("state".to_string(), json!(row.state)),
-            ("note".to_string(), opt(note.as_deref())),
             ("path".to_string(), opt(path.as_deref())),
-            ("text".to_string(), opt(text.as_deref())),
+            ("size".to_string(), json!(size)),
+            ("sections".to_string(), sections),
+            ("from".to_string(), json!(from)),
+            ("to".to_string(), json!(to)),
+            ("more".to_string(), json!(to < limit)),
+            ("text".to_string(), json!(text)),
         ]))
     }
 
-    fn keep_copy(&self, row: &mut QueueRow, path: &str) {
-        let Ok(common) = git(Path::new(&row.repo), &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return };
+    fn write_output(&self, row: &mut QueueRow) -> bool {
+        let Some(run) = row.run.clone() else { return false };
+        let stages = self.db.stages(&run).unwrap_or_default();
+        let done = |s: &&StageRow| matches!(s.kind.as_str(), "run" | "agent") && (s.ended_at.is_some() || s.doc.get("paused").is_some_and(Value::is_object));
+        let ended: Vec<&StageRow> = stages.iter().filter(done).collect();
+        let source = |s: &StageRow| string(&s.doc, if s.kind == "agent" { "output" } else { "log" }).map(String::from);
+        let of = |s: &&StageRow| format!("{}:{}:{}:{}", s.id, s.verdict.as_deref().unwrap_or("paused"), s.doc.get("answer").map_or(0, |a| a.to_string().len()), source(s).and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len()));
+        let signature = ended.iter().map(of).collect::<Vec<_>>().join(" ");
+        if ended.is_empty() || string(&row.doc, "outputOf") == Some(signature.as_str()) {
+            return false;
+        }
+        let Ok(common) = git(Path::new(&row.repo), &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return false };
         let dir = Path::new(&common).join("kanna/merge-queue");
         let to = dir.join(format!("{}.log", row.id));
-        if fs::create_dir_all(&dir).is_err() || copy_readable(path, &to).is_err() {
-            return;
+        let mut whole = String::new();
+        let mut sections: Vec<Value> = Vec::new();
+        let answered: Vec<(&StageRow, String)> = ended.iter().filter(|s| s.kind == "agent").filter_map(|s| Some((*s, string(&s.doc, "answer").map(str::trim).filter(|a| !a.is_empty())?.to_string()))).collect();
+        if !answered.is_empty() {
+            for (s, answer) in &answered {
+                whole.push_str(&format!("{} · {}\n{answer}\n\n", self.shown(row, &s.stage), said(s)));
+            }
+            sections.push(json!({ "stage": null, "label": "answers", "kind": "answers", "from": 0, "to": whole.len() }));
         }
-        patch(&mut row.doc, json!({ "kept": to.to_string_lossy() }));
-        self.save(row);
-        let mut logs: Vec<(SystemTime, PathBuf)> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
-        logs.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, old) in logs.into_iter().skip(KEPT_LOGS) {
-            let _ = fs::remove_file(old);
+        for s in &ended {
+            let from = whole.len();
+            let visit = if s.visit > 1 { format!(" · visit {}", s.visit) } else { String::new() };
+            whole.push_str(&format!("──── {}{visit} · {} ────\n", self.shown(row, &s.stage), said(s)));
+            let text = source(s).and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+            let text = match (text, s.kind.as_str()) {
+                (Some(t), "run") => readable(&t),
+                (Some(t), _) => t,
+                (None, _) => "It kept no output.\n".to_string(),
+            };
+            whole.push_str(text.trim_end_matches('\n'));
+            whole.push_str("\n\n");
+            sections.push(json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()), "from": from, "to": whole.len() }));
         }
+        let fresh = !to.exists();
+        if let Err(error) = fs::create_dir_all(&dir).and_then(|_| fs::write(&to, &whole)) {
+            log!("kanna-daemon: can't keep {}'s output in {}: {error}", row.id, to.display());
+            return false;
+        }
+        patch(&mut row.doc, json!({ "kept": to.to_string_lossy(), "sections": sections, "outputOf": signature }));
+        if fresh {
+            let mut logs: Vec<(SystemTime, PathBuf)> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+            logs.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, old) in logs.into_iter().skip(KEPT_LOGS) {
+                let _ = fs::remove_file(old);
+            }
+        }
+        true
     }
 
     fn save(&self, row: &QueueRow) {
@@ -501,7 +567,11 @@ impl Queue {
         let Some(place) = self.runs.upgrade().and_then(|runs| runs.place_of(run)) else { return };
         let needs = place.why.filter(|_| matches!(place.state.as_str(), "paused" | "waiting"));
         let stage = place.stage.or_else(|| string(&row.doc, "stage").map(String::from));
+        let wrote = self.write_output(&mut row);
         if string(&row.doc, "stage") == stage.as_deref() && string(&row.doc, "needs") == needs.as_deref() {
+            if wrote {
+                self.save(&row);
+            }
             return;
         }
         let told = needs.as_ref().and_then(|_| string(&row.doc, "told").map(String::from));
@@ -515,6 +585,7 @@ impl Queue {
         let why = self.runs.upgrade().and_then(|runs| runs.place_of(run)).and_then(|p| p.why).unwrap_or_else(|| said.lines().next().unwrap_or("").to_string());
         log!("kanna-daemon: {} waits for you: {why}", row.id);
         patch(&mut row.doc, json!({ "needs": why, "told": said }));
+        self.write_output(&mut row);
         self.save(&row);
         let name = text(&row.doc, "name");
         if let Some(tasks) = self.tasks.upgrade() {
@@ -536,9 +607,9 @@ impl Queue {
         let logged = stages.iter().rev().filter(|s| s.kind == "run" && ended(s)).find_map(|s| string(&s.doc, "log").filter(|l| Path::new(l).is_file()).map(|l| (s.stage.clone(), l.to_string())));
         if let Some((stage, log)) = logged {
             self.keep_log(&mut row, &stage, &log);
-            self.keep_copy(&mut row, &log);
             patch(&mut row.doc, json!({ "logOf": stage }));
         }
+        self.write_output(&mut row);
         let worker = text(&row.doc, "worker");
         let conflicted = (!worker.is_empty()).then(|| conflicted(Path::new(&worker))).unwrap_or_default();
         if let Ok(tested) = &outcome {
@@ -844,15 +915,32 @@ fn same_folder(path: &str) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
 }
 
-fn tail(path: &Path, most: u64) -> Option<String> {
+fn said(stage: &StageRow) -> &'static str {
+    match stage.verdict.as_deref() {
+        Some("pass") => "passed",
+        Some("fail") => "failed",
+        Some("interrupted") => "interrupted",
+        Some("skipped") => "skipped",
+        Some(_) => "ended",
+        None => "paused",
+    }
+}
+
+fn page(path: &Path, from: u64, limit: u64, most: u64) -> (String, u64) {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(most))).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    Some(if size > most { text.split_once('\n').map_or(text.clone(), |(_, rest)| rest.to_string()) } else { text })
+    let Ok(mut file) = fs::File::open(path) else { return (String::new(), from) };
+    let end = limit.min(from.saturating_add(most));
+    let mut bytes = vec![0; (end - from) as usize];
+    if file.seek(SeekFrom::Start(from)).is_err() || file.read_exact(&mut bytes).is_err() {
+        return (String::new(), from);
+    }
+    if end < limit {
+        if let Some(cut) = bytes.iter().rposition(|b| *b == b'\n') {
+            bytes.truncate(cut + 1);
+        }
+    }
+    let to = from + bytes.len() as u64;
+    (String::from_utf8_lossy(&bytes).into_owned(), to)
 }
 
 fn row_value(row: &QueueRow) -> Value {
@@ -1121,6 +1209,63 @@ mod tests {
 
     fn state(queue: &Queue) -> QueueRow {
         queue.db.queued(false).unwrap().into_iter().find(|q| q.id == "queue-1").unwrap()
+    }
+
+    #[test]
+    fn an_ended_entry_keeps_every_stage_s_whole_output_in_order_with_the_answers_first_paged() {
+        let (queue, dir) = judging("whole-output", false);
+        let repo = PathBuf::from(&state(&queue).repo);
+        git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        let tests: String = std::iter::once("running tests\n".to_string()).chain((0..12_000).map(|n| format!("test noise_{n} ... ok\n"))).chain(std::iter::once("test broken_thing ... FAILED\n".to_string())).collect();
+        let (merged, tested, judged) = (dir.join("stage-1.log"), dir.join("stage-2.log"), dir.join("stage-3.out"));
+        fs::write(&merged, "Merge made by the 'ort' strategy.\r\n").unwrap();
+        fs::write(&tested, &tests).unwrap();
+        fs::write(&judged, "judge: reading the log\njudge: broken_thing fails alone\n").unwrap();
+        visited(&queue, "merge", "run", "pass", json!({ "log": merged }));
+        visited(&queue, "test", "run", "fail", json!({ "log": tested, "feedback": "test broken_thing ... FAILED" }));
+        visited(&queue, "judge", "agent", "fail", json!({ "answer": "broken_thing fails: the branch broke it", "output": judged }));
+        queue.run_ended("run-1", Err("judge failed".into()));
+        let first = queue.log(&json!({ "queue": "queue-1" })).unwrap();
+        let sections: Vec<String> = first["sections"].as_array().unwrap().iter().map(|s| format!("{}:{}", s["label"].as_str().unwrap_or("-"), s["verdict"].as_str().unwrap_or("-"))).collect();
+        assert_eq!(sections, ["answers:-", "merging:pass", "testing:fail", "judging a failure:fail"]);
+        assert!(first["text"].as_str().unwrap().starts_with("judging a failure · failed\nbroken_thing fails: the branch broke it\n\n──── merging · passed ────\nMerge made by the 'ort' strategy.\n\n──── testing · failed ────\nrunning tests\ntest noise_0 ... ok\n"), "{}", &first["text"].as_str().unwrap()[..300]);
+        assert_eq!(first["more"], true);
+        let size = first["size"].as_u64().unwrap();
+        assert!(size > PAGE, "{size}");
+        let mut whole = String::new();
+        let mut at = 0;
+        while at < size {
+            let page = queue.log(&json!({ "queue": "queue-1", "from": at })).unwrap();
+            let text = page["text"].as_str().unwrap();
+            assert!(text.ends_with('\n'));
+            whole.push_str(text);
+            at = page["to"].as_u64().unwrap();
+        }
+        assert_eq!(whole, fs::read_to_string(state(&queue).doc["kept"].as_str().unwrap()).unwrap());
+        assert!(whole.contains(&tests), "the tests' log whole, from its first line");
+        let judge = queue.log(&json!({ "queue": "queue-1", "stage": "judge" })).unwrap();
+        assert_eq!(judge["text"], "──── judging a failure · failed ────\njudge: reading the log\njudge: broken_thing fails alone\n\n");
+        assert_eq!(judge["more"], false);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_running_entry_keeps_the_stages_that_ended_and_not_the_one_at_work() {
+        let (queue, dir) = judging("running-output", false);
+        let repo = PathBuf::from(&state(&queue).repo);
+        git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        let tested = dir.join("stage-1.log");
+        fs::write(&tested, "running tests\ntest broken_thing ... FAILED\n").unwrap();
+        visited(&queue, "test", "run", "fail", json!({ "log": tested }));
+        let judging = crate::db::StageRow { id: 0, run: "run-1".into(), stage: "judge".into(), visit: 1, instance: None, kind: "agent".into(), agent: Some("claude".into()), machine: "here".into(), started_at: 3.0, ended_at: None, verdict: None, session: None, terminal: Some("term-9".into()), worktree: None, branch: None, doc: json!({}) };
+        queue.db.put_stage(&judging).unwrap();
+        let mut row = state(&queue);
+        assert!(queue.write_output(&mut row));
+        assert!(!queue.write_output(&mut row), "nothing new ended");
+        queue.save(&row);
+        let log = queue.log(&json!({ "queue": "queue-1" })).unwrap();
+        assert_eq!(log["text"], "──── testing · failed ────\nrunning tests\ntest broken_thing ... FAILED\n\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -30,6 +30,8 @@ const SETTLE: f64 = 10.0;
 
 const SCREEN_LINES: usize = 20;
 
+const OUTPUT_LINES: usize = 10_000_000;
+
 const CARRY_ON: &str = "Carry on.";
 
 const DRAFT: &str = "pipeline.kojo";
@@ -1977,7 +1979,7 @@ impl Runs {
             return;
         }
         let by_task = visit.needs.is_none() && self.live.borrow().iter().any(|l| l.row.id == id && l.doc.held);
-        let (this, id) = (Rc::downgrade(self), id.to_string());
+        let (this, id, run) = (Rc::downgrade(self), id.to_string(), id.to_string());
         let closing = pane.clone();
         let finish = move |said: Option<String>| {
             let Some(this) = this.upgrade() else { return };
@@ -2001,6 +2003,9 @@ impl Runs {
                 let mut saved = row.clone();
                 saved.doc = json!({ "paused": row.doc["paused"].clone(), "needs": null });
                 let _ = this.db.put_stage(&saved);
+                if let Some(on_moved) = this.on_moved.borrow().as_ref() {
+                    on_moved(&id);
+                }
                 this.soon.set(true);
             }
             if by_task && started {
@@ -2008,10 +2013,13 @@ impl Runs {
                 this.soon.set(true);
             }
         };
-        match self.tasks.upgrade() {
-            Some(tasks) => tasks.end_agent(&pane, &agent, finish),
-            None => finish(None),
-        }
+        self.keep_output(&run, n, &pane.clone(), move |kept| {
+            let Some(kept) = kept.upgrade() else { return };
+            match kept.tasks.upgrade() {
+                Some(tasks) => tasks.end_agent(&pane, &agent, finish),
+                None => finish(None),
+            }
+        });
     }
 
     fn live_of(&self, row: &RunRow) -> Result<(String, Doc, Vec<Visit>, Pipeline), KmuxError> {
@@ -2412,15 +2420,57 @@ impl Runs {
     }
 
     fn quit_then(self: &Rc<Self>, id: &str, n: u32, pane: &str, agent: &str, ended: Ended) {
-        let (this, id, closing) = (Rc::downgrade(self), id.to_string(), pane.to_string());
-        let finish = move |said: Option<String>| {
-            let Some(this) = this.upgrade() else { return };
-            this.retire(&id, &closing);
-            this.finished(&id, n, ended, said);
+        let (this, id, closing, agent) = (Rc::downgrade(self), id.to_string(), pane.to_string(), agent.to_string());
+        self.keep_output(&id.clone(), n, pane, move |kept| {
+            let Some(kept) = kept.upgrade() else { return };
+            let quitting = closing.clone();
+            let finish = move |said: Option<String>| {
+                let Some(this) = this.upgrade() else { return };
+                this.retire(&id, &closing);
+                this.finished(&id, n, ended, said);
+            };
+            match kept.tasks.upgrade() {
+                Some(tasks) => tasks.end_agent(&quitting, &agent, finish),
+                None => finish(None),
+            }
+        });
+    }
+
+    fn keep_output(self: &Rc<Self>, id: &str, n: u32, pane: &str, then: impl FnOnce(Weak<Self>) + 'static) {
+        let Some(core) = self.core.upgrade() else { return then(Rc::downgrade(self)) };
+        let (this, id) = (Rc::downgrade(self), id.to_string());
+        core.handle(json!({ "cmd": "read", "args": { "pane": pane, "lines": OUTPUT_LINES } }), move |reply| {
+            if let (Some(me), Some(text)) = (this.upgrade(), reply.get("text").and_then(Value::as_str)) {
+                me.write_output(&id, n, text);
+            }
+            then(this);
+        });
+    }
+
+    fn write_output(&self, id: &str, n: u32, text: &str) {
+        let Some(visit) = self.live.borrow().iter().find(|l| l.row.id == id).and_then(|l| l.visit(n).cloned()) else { return };
+        let path = PathBuf::from(visit.worktree()).join(SCRATCH).join(format!("stage-{n}.out"));
+        let before = string(&visit.row.doc, "output").and_then(|p| fs::read_to_string(p).ok()).filter(|b| !b.is_empty());
+        let text = text.trim_end();
+        let whole = match before {
+            Some(before) => format!("{}\n\n── resumed ──\n\n{text}\n", before.trim_end()),
+            None => format!("{text}\n"),
         };
-        match self.tasks.upgrade() {
-            Some(tasks) => tasks.end_agent(pane, agent, finish),
-            None => finish(None),
+        if let Err(error) = fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).and_then(|_| fs::write(&path, whole)) {
+            return log!("kanna-daemon: can't keep {id}'s {} output in {}: {error}", visit.label(), path.display());
+        }
+        let shown = json!(path.to_string_lossy());
+        let mut saved = None;
+        self.update(id, |live| {
+            if let Some(visit) = live.visit_mut(n) {
+                visit.row.doc["output"] = shown.clone();
+                saved = Some(visit.row.clone());
+            }
+            None
+        });
+        if let Some(mut row) = saved.filter(|r| r.id != 0) {
+            row.doc = json!({ "output": shown });
+            let _ = self.db.put_stage(&row);
         }
     }
 
@@ -2879,7 +2929,7 @@ impl Runs {
         let failed_verdict = ended.verdict == Some(Verdict::Fail);
         let failing = ended.failures.as_ref().filter(|_| failed_verdict).map(|lines| failing_tests(lines));
         let mut kept = json!({ "answer": answer, "feedback": ended.feedback, "failures": ended.failures, "note": opt(ended.note.as_deref()), "end": end, "commits": commits, "score": score, "by": opt(ended.by.as_deref()), "feedbackSize": ended.feedback.len(), "failing": failing, "findings": findings(&ended.answer) });
-        for key in ["question", "replies", "waited", "log"] {
+        for key in ["question", "replies", "waited", "log", "output"] {
             if let Some(value) = row.doc.get(key) {
                 kept[key] = value.clone();
             }
