@@ -519,7 +519,7 @@ extension AppController {
         for item in NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? [] {
             switch item.action {
             case #selector(deferTask)?:
-                item.keyEquivalent = keyed ? "\u{7f}" : ""
+                item.keyEquivalent = keyed ? "\u{08}" : ""
                 item.keyEquivalentModifierMask = keyed ? [.command, .shift] : []
             case #selector(deskEnter)?:
                 item.keyEquivalent = keyed ? "\r" : ""
