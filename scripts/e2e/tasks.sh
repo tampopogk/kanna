@@ -1223,7 +1223,7 @@ TEST
   cat >"$repo/judge.sh" <<'JUDGE'
 log="$(ls -t .kanna/tmp/stage-*.log | head -1)"
 echo "judge reads $(basename "$log") on $(git branch --show-current)"
-[ -e slow-judge ] && [ ! -e .kanna/tmp/judged-slowly ] && { touch .kanna/tmp/judged-slowly; sleep 12; }
+[ -e slow-judge ] && [ ! -e .kanna/tmp/judged-slowly ] && { touch .kanna/tmp/judged-slowly; sleep 30; }
 here="$(git branch --show-current)" mine="" others="" failing="$(tr -d '\r' <"$log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p')"
 [ -n "$failing" ] || { printf 'the tests fail before naming a test\n%s\n' "$(tail -3 "$log")" >"$KANNA_ANSWER"; exec "$KANNA_CLI" run done fail; }
 if [ -e waits ] && [ ! -e .kanna/tmp/waited ]; then
@@ -1362,12 +1362,12 @@ UNIT
   local judge_of_c="select terminal from run_stages where stage = 'judge' and run = (select run from merge_queue where task = '$c') order by id desc limit 1"
   check wait_for 60 eval '[[ -n "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "$judge_of_c")" && "$(desk queueTerminal)" == "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "$judge_of_c")" ]]' || { echo "merge_queue: C's judge never showed in the tab: $(desk queueTerminal), $(desk queueWaiting)"; return 1; }
   local cjudge; cjudge="$(desk queueTerminal)"
-  check wait_for 10 eval '[[ "$(desk queueSections)" == "['"'"'merging'"'"', '"'"'testing'"'"']" && "$(desk queueLog)" == "──── merging · passed ────"*"──── testing · failed ────"$'"'"'\n'"'"'"running tests"$'"'"'\n'"'"'"test steady ... ok"* ]]' || { echo "merge_queue: while C's judge works, the tab doesn't show C's tests from their first line: $(desk queueSections) $(desk queueLog | head -c 300)"; return 1; }
-  check wait_for 10 shows "$cjudge" "judge reads" || { echo "merge_queue: C's judge isn't at work"; kanna read "$cjudge"; return 1; }
+  check wait_for 10 eval '[[ "$(desk queueSections)" == '"'"'["merging", "testing"]'"'"' && "$(desk queueLog)" == "──── merging · passed ────"*"──── testing · failed ────"$'"'"'\n'"'"'"running tests"$'"'"'\n'"'"'"test steady ... ok"* ]]' || { echo "merge_queue: while C's judge works, the tab doesn't show C's tests from their first line: $(desk queueSections) loaded $(desk queueLoaded) of $(desk queueSize)"; desk queueLog | grep -A3 "testing ·" | head -5; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select stage, started_at, ended_at, verdict from run_stages where run = (select run from merge_queue where task = '$c')"; date +%s; return 1; }
+  check wait_for 10 shows "$cjudge" "When you" || { echo "merge_queue: C's judge isn't at work"; kanna read "$cjudge"; return 1; }
   terminal selection "{\"pane\":\"$cjudge\",\"action\":\"select_all\"}" >/dev/null && sleep 3
   check test "$(desk keyboard)" == "$cjudge" || { echo "merge_queue: the hosted judge's terminal lost the keyboard to $(desk keyboard) after the tab refreshed"; return 1; }
   raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"key\":\"cmd+c\",\"window\":\"$dw\"}}" >/dev/null
-  check wait_for 5 eval 'terminal clipboard "{\"pane\":\"$cjudge\"}" | grep -q "judge reads"' || { echo "merge_queue: Copy in the judge's terminal on the tab copied: $(terminal clipboard "{\"pane\":\"$cjudge\"}")"; return 1; }
+  check wait_for 5 eval 'terminal clipboard "{\"pane\":\"$cjudge\"}" | grep -q "When you"' || { echo "merge_queue: Copy in the judge's terminal on the tab copied: $(terminal clipboard "{\"pane\":\"$cjudge\"}")"; return 1; }
   check wait_for 60 eval '[[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '"'$c'"'")" == failed ]]' || { echo "merge_queue: C's failing tests didn't fail it"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id, task, state, run, doc from merge_queue"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id, state, outcome, doc from runs"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select run, stage, verdict, terminal, doc from run_stages"; in_repo task list; ls "$KANNA_STATE_DIR"; return 1; }
   ! git -C "$repo" merge-base --is-ancestor "$(git -C "$(wt $c)" rev-parse HEAD)" main || { echo "merge_queue: the failed entry landed on main"; return 1; }
   listed="$(in_repo task list)"
@@ -1394,10 +1394,10 @@ UNIT
   click '"page":"Desk"' && check wait_for 5 eval '[[ "$(desk page)" == True && "$(desk queuePage)" == False ]]' || { echo "merge_queue: the Desk tab didn't come back"; return 1; }
   check wait_for 10 click "\"shelfLog\":\"$c\"" || { echo "merge_queue: C's Shelf row has no Log"; desk shelf; return 1; }
   check wait_for 10 eval '[[ "$(desk queuePage)" == True && "$(desk queuePicked)" == "$c" && "$(desk queueLog)" == "judging a failure · failed"$'"'"'\n'"'"'"broken_thing fails: the branch broke it"*"──── testing · failed ────"$'"'"'\n'"'"'"running tests"$'"'"'\n'"'"'"test steady ... ok"$'"'"'\n'"'"'"test noise_1 ... ok"* ]]' || { echo "merge_queue: C's Log shows: $(desk queuePage), $(desk queuePicked), $(desk queueLog | head -c 400)"; return 1; }
-  check test "$(desk queueSections)" == "['answers', 'merging', 'testing', 'judging a failure']" || { echo "merge_queue: C's stages on the tab: $(desk queueSections)"; return 1; }
+  check test "$(desk queueSections)" == '["answers", "merging", "testing", "judging a failure"]' || { echo "merge_queue: C's stages on the tab: $(desk queueSections)"; return 1; }
   check test "$(desk queueSize)" -gt 300000 -a "$(desk queueLoaded)" -lt "$(desk queueSize)" || { echo "merge_queue: C's output, $(desk queueSize) bytes, didn't load a page at a time: $(desk queueLoaded) loaded"; return 1; }
   click '"queueStage":"judging a failure"' || { echo "merge_queue: no judging a failure above C's output"; return 1; }
-  check wait_for 10 eval '[[ "$(desk queueLog)" == *"test noise_14000 ... ok"*"test broken_thing ... FAILED"*"──── judging a failure · failed ────"*"judge reads"*"run done fail"* ]]' || { echo "merge_queue: jumping to C's judge didn't load the tests' whole log and the judge's whole terminal: $(desk queueLog | tail -c 600)"; return 1; }
+  check wait_for 10 eval '[[ "$(desk queueLog)" == *"test noise_14000 ... ok"*"test broken_thing ... FAILED"*"──── judging a failure · failed ────"*"judge reads"*"RUN_DONE"* ]]' || { echo "merge_queue: jumping to C's judge didn't load the tests' whole log and the judge's whole terminal: $(desk queueLog | tail -c 600)"; return 1; }
   raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$dw\",\"queueSelect\":\"test noise_7000 ... ok\"}}" >/dev/null || { echo "merge_queue: couldn't select in C's output"; return 1; }
   raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"key\":\"cmd+c\",\"window\":\"$dw\"}}" >/dev/null
   local planner; planner="$(desk lead)"

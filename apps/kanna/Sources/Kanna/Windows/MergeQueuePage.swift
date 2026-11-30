@@ -288,7 +288,7 @@ final class MergeQueuePage: NSView {
                 stages = entry.sectioned
                 if entry.terminal == nil {
                     let said = entry.state == "landing" ? (entry.why.map { "Its pipeline is done. It waits to land: \($0)" } ?? "Its pipeline is done. It's landing.") : "Its terminal shows here once \(entry.doing) starts, or when it runs a command it asked for."
-                    if stages { lead = said } else { wait = said }
+                    if !stages { wait = said } else if entry.state == "landing" { lead = said }
                 }
             case "queued":
                 left = named
@@ -320,7 +320,7 @@ final class MergeQueuePage: NSView {
         output.isHidden = !stages
         split.isHidden = !(stages && terminal != nil)
         if stages, let entry {
-            output.show(entry: entry.id, version: [entry.output, entry.needs, entry.state].compactMap { $0 }.joined(separator: "|"), top: lead)
+            output.show(entry: entry.id, version: [entry.output, entry.needs, entry.state, lead].compactMap { $0 }.joined(separator: "|"), top: lead)
             let share: CGFloat = terminal == nil ? 1 : 0.4
             let upper = (body.height * share).rounded()
             output.frame = NSRect(x: body.minX, y: body.minY, width: body.width, height: upper)
