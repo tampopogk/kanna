@@ -163,7 +163,7 @@ sequenceDiagram
     R->>J: the session carries on with your words
 ```
 
-- **What it shows:** the entry stays first in line as `needs you` with the reason (`judge stopped without reporting`), on the [Merge queue tab](merge-queue-tab.md#2-a-picked-entry) and in `kanna task list`. Picked on the tab, it shows what the run said: what happened, the last lines of the judge's screen, and how to carry it on.
+- **What it shows:** the entry stays first in line as `needs you` with the reason (`judge stopped without reporting`), on the [Merge queue tab](merge-queue-tab.md#2-a-picked-entry) and in `kanna task list`. Picked on the tab, it shows what the run said: what happened, the last lines of the judge's screen, and how to carry it on, then every stage's output ([merge queue output](merge-queue-output.md)).
 - **Who is told:** the app raises a toast (`“NAME” waits in the merge queue`, with the reason), and the repo's planning agent gets a message from the queue with the same text and both ways out. No task's agent is told: the entry's task has none running.
 - **Ways out:** Resume on the tab, or `kanna run resume RUN "WORDS"`, starts the agent's session again with your words (`Carry on.` from the button). `kanna task merge --cancel` takes the entry out.
 - **The queue waits:** the entries behind it wait until one of those, since the paused run holds the queue's worktree.
@@ -191,7 +191,7 @@ A run's doc has an `owner`, which is empty for a task's run and `queue` for the 
 
 A queued task has `Entry.queued` set to the queue's id. It's held on the Shelf in the database, stopped, and listed under Merging, and runners, `start` and `pick` skip it. `Entry.merge_failed` holds a failure until the next `kanna task merge` or Done. The planner gets `merged` and `merge_failed` Desk news.
 
-The `queue` command's `list` action gives a repo's entries, and with `recent: N` the live ones in order, then the last N that landed or failed, the testing one with its run's terminal. When a run ends, the queue also copies that log to `kanna/merge-queue/QUEUE.log` in the repo's git folder and keeps the newest 30, so the log outlasts the task's worktree, which Done removes. The `log` action returns an entry's kept answer and the last 256 KB of that copy. The [Merge queue tab](merge-queue-tab.md#4-how-its-built) reads both.
+The `queue` command's `list` action gives a repo's entries, and with `recent: N` the live ones in order, then the last N that landed or failed, the testing one with its run's terminal. The queue keeps every stage's whole output in `kanna/merge-queue/QUEUE.log` in the repo's git folder, the newest 30 entries' files, so it outlasts the task's worktree, which Done removes; the `log` action pages it ([merge queue output](merge-queue-output.md#4-how-its-built)). The [Merge queue tab](merge-queue-tab.md#4-how-its-built) reads both.
 
 The `kanna-tasks` skill tells agents that merging means `kanna task merge` with `-m`, never a merge by hand, and what to do when the queue's message comes. The `kanna-planning` skill says that "merge X" means `kanna task merge X` and that queued tasks aren't finished.
 
@@ -203,6 +203,7 @@ The `kanna-tasks` skill tells agents that merging means `kanna task merge` with 
 | `kanna task merge --cancel [TASK]` | takes it out of the queue and back to the Shelf, stopped; a running entry's run is stopped and main isn't touched. The ready claim the merge made drops; one its agent made before stays |
 | `kanna task list` | has the `Merging` section and the `merge-failed` state |
 | `kanna task done TASK` on a queued task | takes it out of the queue, then Done, keeping its unmerged worktree |
+| `kanna queue list` · `kanna queue log [QUEUE\|TASK] [--stage STAGE]` | the repo's entries; an entry's whole output, or one stage's ([merge queue output §3](merge-queue-output.md#3-kanna-queue)) |
 
 An entry's run takes the `kanna run` commands any run does ([software factory §7](software-factory.md#7-cli)): its agent stages report with `kanna run done pass|fail`, ask with `kanna run need`, and run long commands with `kanna run command` ([run commands](run-commands.md)); you carry a paused entry on with `kanna run resume RUN [WORDS]` ([4.1](#41-an-entry-that-needs-you)). The settings an entry's run reads are its pipeline's: the default one's are in [default pipeline §1](merge-queue-pipeline.md#1-the-pipeline).
 

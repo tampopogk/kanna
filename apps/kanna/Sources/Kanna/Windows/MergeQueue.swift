@@ -23,11 +23,11 @@ extension AppController {
         }
     }
 
-    func loadQueueLog(_ controller: WindowController, _ entry: String) {
+    func loadQueueLog(_ controller: WindowController, _ entry: String, from: Int) {
         guard let root = controller.projectRoot else { return }
         let (machine, _) = MachineIDs.split(location: root)
-        request("queue", ["action": "log", "queue": .string(entry)], on: .some(machine)) { [weak controller] reply in
-            controller?.queuePage.show(log: QueueLog(id: entry, note: reply["note"]?.string, text: reply["text"]?.string))
+        request("queue", ["action": "log", "queue": .string(entry), "from": .number(Double(from)), "bytes": .number(Double(QueueOutputView.page))], on: .some(machine)) { [weak controller] reply in
+            controller?.queuePage.show(page: QueuePage(id: entry, reply))
         }
     }
 

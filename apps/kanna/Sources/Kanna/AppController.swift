@@ -811,10 +811,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             refresh()
             redraw(controller)
         }
-        controller.queuePage.onLog = { [weak self, weak controller] entry in
+        controller.queuePage.onLog = { [weak self, weak controller] entry, from in
             guard let self, let controller else { return }
-            loadQueueLog(controller, entry)
+            loadQueueLog(controller, entry, from: from)
         }
+        controller.queuePage.output.text.pasteboard = { GhosttyRuntime.shared?.effects.general ?? .general }
         controller.deskView.onLeaveSearch = { [weak self, weak controller] in
             guard let self, let controller, let lead = controller.leadShown, let view = panes.keyView(lead) else { return }
             controller.window.makeFirstResponder(view)

@@ -217,6 +217,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         let responder = window.firstResponder
         if responder === target { return .target }
         if responder == nil || responder === window { return .nothing }
+        if queuePage.holds(responder) { return .text }
         if panes.isKeyView(responder) { return .pane }
         return responder is NSText ? .text : .other
     }
