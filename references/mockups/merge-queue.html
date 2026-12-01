@@ -108,7 +108,7 @@ body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 10
 <main>
   <div class="intro">
     <h1>Merge queue: “merge” hands the branch over, and main moves only to what was tested</h1>
-    <p>You tell a ready task's agent to merge. It runs <code>kanna task merge</code>: its agent quits, its tabs close, and the task leaves the Desk for the repo's merge queue, shown on the window's Merge queue tab, beside Desk, Machines, Builds, Stats and Schedules: the entries in queue order, then the ones that landed or failed lately. The queue runs one entry at a time: the branch merged onto main as it is now, in the queue's one worktree, whose build stays warm. The daemon runs the repo's tests there itself, in a terminal the tab shows. If they pass, main fast-forwards to that merge, with no agent started, and the next entry is merged on top of it. If they fail, an agent, the queue's judge, reads the log and decides whether what fails is the branch's doing: a test that fails on main too, or passes when run again alone, doesn't keep the entry out, and one the branch breaks sends the task back to the Shelf, red, with the judge's reasons and the log. A judge whose turn ends with no verdict leaves the entry needing you: it says why, and has Resume beside Take out. The tab is two panes, as any tab's split: the entries above, the picked entry below, with a divider you drag. The picked entry's pane is the tests' or the judge's terminal while it runs, the code viewer on its log (the judge's answer first) once it has ended, and a doc when it needs you. Click a pane or press ⌘] and ⌘[ to focus it (the planner, the entries, the entry), ⇧⌘↩ to zoom the focused one, ↑ and ↓ in the entries to pick, and type in a focused terminal. The Desk tab has no merging group.</p>
+    <p>You tell a ready task's agent to merge. It runs <code>kanna task merge</code>: its agent quits, its tabs close, and the task leaves the Desk for the repo's merge queue, shown on the window's Merge queue tab, beside Desk, Machines, Builds, Stats and Schedules: the entries in queue order, then the ones that landed or failed lately. The queue runs one entry at a time: the branch merged onto main as it is now, in the queue's one worktree, whose build stays warm. The daemon runs the repo's tests there itself, in a terminal the tab shows. If they pass, main fast-forwards to that merge, with no agent started, and the next entry is merged on top of it. If they fail, an agent, the queue's judge, reads the log and decides whether what fails is the branch's doing: a test that fails on main too, or passes when run again alone, doesn't keep the entry out, and one the branch breaks sends the task back to the Shelf, red, with the judge's reasons and the log. A judge whose turn ends with no verdict leaves the entry needing you: it says why, and has Resume beside Take out. The tab is two panes, as any tab's split: the entries above, the picked entry below, with a divider you drag. The picked entry's pane is the tests' or the judge's terminal while it runs, the code viewer on its log (the judge's answer first) once it has ended, and a doc when it needs you. Click a pane or press ⌘] and ⌘[ to focus it (the planner, the entries, the entry), ⇧⌘↩ to zoom the focused one and ↑ and ↓ in the entries to pick. A stage's terminal is read-only here: you scroll, search and copy, and keys don't reach it. The Desk tab has no merging group.</p>
     <div class="controls">
       <button id="theme">Light / dark</button>
       <button data-scene="queue" class="on">Merge queue tab</button>
@@ -138,7 +138,6 @@ const initial = () => ({
   sel: null,
   focus: "planner",
   zoom: false,
-  typed: "",
   share: +(localStorage.getItem("merge-queue-share") || 0.45),
   main: "68da99de",
   desk: [
@@ -253,7 +252,7 @@ test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
 test tasks::tests::a_stale_task_says_what_it_s_behind ... <span class="ok">ok</span>
 test tasks::tests::a_blocked_task_waits_for_tasks ... <span class="ok">ok</span>
 test queue::tests::tests_that_pass_land_it_with_no_judge_and_no_note ... <span class="ok">ok</span>
-${s.typed}<span class="g">▌</span></div>` };
+<span class="g">▌</span></div>` };
   }
   if (at > 0) return { id: "queue-note", kind: "empty pane", html: `<div class="wait"><div>Waiting. Its tests start once “${esc(s.queue[at - 1].name)}” lands or fails,<br>and their terminal shows here.</div></div>` };
   if (e.state === "failed") return { id: "queue-log", kind: "code · kanna/merge-queue/queue-7f3a.log", html: code([
@@ -459,11 +458,6 @@ document.addEventListener("keydown", e => {
   if (e.metaKey && (e.key === "]" || e.key === "[")) { e.preventDefault(); cycle(e.key === "]" ? 1 : -1); }
   else if (e.metaKey && e.shiftKey && e.key === "Enter") { e.preventDefault(); s.zoom = !s.zoom; render(); }
   else if (s.focus === "entries" && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); move(e.key === "ArrowDown" ? 1 : -1); }
-  else if (s.focus === "entry" && s.queue.indexOf(picked()) === 0 && s.scene !== "paused" && !e.metaKey && !e.ctrlKey) {
-    if (e.key.length === 1) s.typed += e.key; else if (e.key === "Backspace") s.typed = s.typed.slice(0, -1); else if (e.key === "Enter") s.typed += "\n"; else return;
-    e.preventDefault();
-    render();
-  }
 });
 document.addEventListener("mousedown", e => {
   const bar = e.target.closest(".divider");

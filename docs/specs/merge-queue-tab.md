@@ -38,7 +38,7 @@ Clicking an entry picks it, and so do ↑ and ↓ while the entries' pane has fo
 | failed or landed | a code pane on the entry's log: the answers of its agent stages, if any answered, then the log of its last `run` stage |
 | waiting, landing, or about to start | an empty pane that says what it waits for |
 
-A terminal there is the view a task's terminal tab uses, with its scrollback, search, copy and keys, and you can type in it. The markdown and code panes are the ones `kanna open md` and `kanna open code` show.
+A terminal there is the view a task's terminal tab uses, with its scrollback, search and copy, and it is read-only: keys, paste, drops and mouse reports don't reach the stage's program. A run that needs an answer pauses and says so ([1](#1-the-tab)). The markdown and code panes are the ones `kanna open md` and `kanna open code` show.
 
 ![The Merge queue tab with an entry whose tests failed: the judge at work in its terminal, waiting on a command it asked Kanna to run](merge-queue-judging.png)
 
@@ -111,13 +111,15 @@ The e2e scenario `merge_queue` ([merge queue §8](merge-queue.md#8-tests)) opens
 
 1. The window's tabs end with Merge queue, counting 2 in line while A tests and B waits. The Desk tab has only the Desk and Shelf groups, and A and B aren't on its Shelf.
 2. The Merge queue tab lists A testing, then B waiting, and `debug.desk`'s window has the tab's two panes: the entries and the terminal of A's tests. Clicking B makes the lower pane the empty one that says it waits for A, and clicking A the terminal again.
-3. ⌘] from the planning terminal focuses the entries, then A's terminal, then the planner again; text typed while A's terminal has focus reaches the tests' program. ⇧⌘↩ there fills the window with it under the tab bar, and again brings the panes back.
+3. ⌘] from the planning terminal focuses the entries, then A's terminal, then the planner again; text typed while A's terminal has focus doesn't reach the tests' program, and its scrollback and copy still work. ⇧⌘↩ there fills the window with it under the tab bar, and again brings the panes back.
 4. The divider dragged to 1/3 is at 1/3 after the app relaunches.
 5. After C fails, the tab lists it under the entries that ended, the Log on C's Shelf row opens the tab with C picked, and the lower pane is a code pane whose text has the judge's answer and `test broken_thing ... FAILED`.
 6. While F's run is paused, the tab says `needs you · judge stopped without reporting` on its row, and picking it shows a markdown pane with what the run said and how to resume.
 7. After E lands, the tab lists E, F, C, B and A, newest first, with no count, and clicking E shows its code pane, the judge's answer above its log, kept after E's worktree is gone.
 
 ## 7. Rejected
+
+Typing into a stage's terminal from the tab, as the tab first allowed: a key pressed with the pane focused could answer a prompt of the tests or steer an agent stage of a merge nobody is attending. The tab watches; `kanna run resume` and Take out steer.
 
 A Merging group in the Desk view, between the Desk and the Shelf, was how the queue first showed. The queue is the repo's machinery, where the Desk and Shelf hold work waiting for you, and a row there had nowhere to show its terminal.
 
