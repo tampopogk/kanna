@@ -112,7 +112,7 @@ The e2e scenario `merge_queue` ([merge queue §8](merge-queue.md#8-tests)) opens
 
 1. The window's tabs end with Merge queue, counting 2 in line while A tests and B waits. The Desk tab has only the Desk and Shelf groups, and A and B aren't on its Shelf.
 2. The Merge queue tab lists A testing, then B waiting, and `debug.desk`'s window has the tab's two panes: the entries and the terminal of A's tests. Clicking B makes the lower pane the empty one that says it waits for A, and clicking A the terminal again.
-3. Clicking a row focuses the entries' pane, and ⌘] from it A's terminal, which is read-only: text typed there doesn't show on the tests' screen. ⇧⌘↩ there makes it the window's one pane, ⌘] then shows the planner zoomed, ⇧⌘↩ again brings the split back, and ⌘[ from the planner focuses A's terminal.
+3. Clicking a row focuses the entries' pane, where ↓ picks B and ↑ A again, and ⌘] from it focuses A's terminal, which is read-only: text typed there doesn't show on the tests' screen. ⇧⌘↩ there makes it the window's one pane, ⌘] then shows the planner zoomed, ⇧⌘↩ again brings the split back, and ⌘[ from the planner focuses A's terminal.
 4. The divider dragged to 1/3 is at 1/3 after the app relaunches, on the Merge queue tab again with its entries listed (checked last, once the queue is empty).
 5. After C fails, the tab lists it under the entries that ended, the Log on C's Shelf row opens the tab with C picked, and the lower pane is a code pane whose text has the judge's answer under `judging a failure`, then `testing · test.log` and `test broken_thing ... FAILED`.
 6. While F's run is paused, the tab says `needs you · judge stopped without reporting` on its row, and picking it shows a markdown pane with what the run said and how to resume.

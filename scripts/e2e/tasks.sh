@@ -1336,6 +1336,8 @@ UNIT
   check wait_for 5 eval '[[ "$(desk queuePanes.panes)" == "[\"queue-$dw\", \"$tester\"]" && "$(split)" == "column queue-$dw:queue $tester:term" ]]' || { echo "merge_queue: the tab's two panes aren't the window's split: $(desk queuePanes), $(desk window.root)"; return 1; }
   lit() { [[ "$(desk key)" == True ]] && echo "[\"$1\"]" || echo "[]"; }
   check test "$(desk window.focused) $(desk highlighted) $(desk keyboard)" == "queue-$dw $(lit "queue-$dw") queue-$dw" || { echo "merge_queue: clicking a row didn't focus the entries' pane: $(desk window.focused) $(desk highlighted) $(desk keyboard)"; return 1; }
+  key down; check test "$(desk queuePicked) $(desk queueTerminal) $(desk keyboard)" == "$b None queue-$dw" || { echo "merge_queue: the down arrow in the entries' pane didn't pick B: $(desk queuePicked), $(desk queueTerminal), $(desk keyboard)"; return 1; }
+  key up; check wait_for 5 eval '[[ "$(desk queuePicked) $(desk queueTerminal)" == "$a $tester" ]]' || { echo "merge_queue: the up arrow didn't pick A again: $(desk queuePicked), $(desk queueTerminal)"; return 1; }
   key "cmd+]"; check test "$(desk window.focused) $(desk highlighted) $(desk keyboard) $(desk queueReadOnly)" == "$tester $(lit "$tester") $tester True" || { echo "merge_queue: Next Pane from the entries didn't focus A's terminal: $(desk window.focused) $(desk highlighted) $(desk keyboard) $(desk queueReadOnly)"; return 1; }
   raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"zzqueuetyped"}}' >/dev/null; sleep 0.5
   ! shows "$tester" zzqueuetyped || { echo "merge_queue: typing in the tab reached A's tests"; kanna read "$tester"; return 1; }
