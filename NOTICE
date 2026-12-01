@@ -261,6 +261,8 @@ Derived from Ghostty:
 Kanna.app links GhosttyKit and the daemon links libghostty-vt, both built
 from a fork of Ghostty: the kanna4 branch (Kanna v3's kanna3 branch, on upstream
 a806905, plus Kanna v4's commits) at the commit scripts/env.sh pins.
+Kanna's fixes to Ghostty's own code on that branch are listed in
+docs/specs/ghostty-fork.md (section 4).
 
 Kanna.app includes, unmodified, from the same Ghostty build: its compiled
 terminfo (Contents/Resources/terminfo) and shell integration scripts
