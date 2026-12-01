@@ -437,6 +437,33 @@ print(len(m)); print(m[0]["repo"] if m else ""); print(m[0]["text"] if m else ""
   rm -f "$record" ${ips:+"$ips"}
 }
 
+scenario crash_app_abort M4
+crash_app_abort() {
+  start_daemon && start_app || { echo "crash_app_abort line $LINENO"; return 1; }
+  local crashed="$app_pid"
+  check test "$(raw '{"id":1,"cmd":"debug.crash","args":{"abort":true}}' | field crashing)" == True || return 1
+  local record=""
+  check wait_for 20 eval 'record="$(ls "$KANNA_STATE_DIR"/crashes/*-app.json 2>/dev/null | head -1)"; [[ -n "$record" ]]' || { echo "crash_app_abort: no crash record"; tail -5 "$out/app.log"; return 1; }
+  python3 - "$record" "$crashed" <<'PY' || { echo "crash_app_abort: the record"; cat "$record"; return 1; }
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert (r["process"], r["kind"], r["reason"], r["pid"]) == ("app", "signal", "SIGABRT", int(sys.argv[2])), r
+symbols = [f["symbol"] for f in r["stack"]]
+assert symbols[:3] == ["__pthread_kill", "pthread_kill", "abort"], symbols[:6]
+assert "CrashOnAThread.abortHere" in symbols[3], symbols[:6]
+assert not any("CrashHandlers" in s for s in symbols), symbols
+PY
+  check wait_for 30 eval '! kill -0 '"$crashed"' 2>/dev/null || [[ "$(ps -o stat= -p '"$crashed"')" == Z* ]]' || { echo "crash_app_abort: the app didn't die"; return 1; }
+  wait "$crashed" 2>/dev/null
+  check wait_for 40 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" =~ ^[0-9]+$ && "$(raw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" != "$crashed" ]]' || { echo "crash_app_abort: the app wasn't relaunched"; return 1; }
+  local listed; listed="$(kanna crashes)"
+  [[ "$listed" == *"  app (pid $crashed, dev "*")  SIGABRT"* && "$listed" == *"CrashOnAThread.abortHere"* ]] || { echo "crash_app_abort: kanna crashes: $listed"; return 1; }
+  local ips=""
+  wait_for 60 eval 'listed="$(kanna crashes)"; [[ "$listed" == *"  report  "*".ips"* ]]' && { ips="$(sed -n 's/^  report  //p' <<<"$listed" | head -1)"; ips="${ips/#\~/$HOME}"; }
+  stop_pid "$(raw '{"id":1,"cmd":"debug.app"}' | field pid)"
+  rm -f "$record" ${ips:+"$ips"}
+}
+
 scenario crash_daemon_panic M4
 crash_daemon_panic() {
   start_daemon && start_app || { echo "crash_daemon_panic line $LINENO"; return 1; }

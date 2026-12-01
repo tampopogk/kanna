@@ -23,21 +23,58 @@ const MACHINERY: &[&str] = &[
     "abort",
     "__abort",
     "__assert_rtn",
+    "process.abort",
+    "posix.abort",
+    "debug.defaultPanic",
+    "debug.panic",
+    "debug.FullPanic(",
+    "debug.simple_panic",
+    "debug.no_panic",
+    "builtin.default_panic",
     "Swift._assertionFailure",
+    "Swift._preconditionFailure",
+    "Swift._fatalErrorMessage",
     "Swift.fatalError",
+    "Swift.preconditionFailure",
+    "Swift.assertionFailure",
+    "swift_unexpectedError",
+    "swift_errorInMain",
+    "swift::fatalError",
+    "swift_reportError",
     "std::panicking",
     "std::panic",
+    "std::process::abort",
+    "std::sys::pal::unix::abort_internal",
     "core::panicking",
     "core::panic",
+    "core::result::unwrap_failed",
+    "core::option::unwrap_failed",
+    "core::option::expect_failed",
     "rust_begin_unwind",
     "__rustc::rust_begin_unwind",
+    "rust_panic",
+    "__rustc::rust_panic",
+    "__rust_start_panic",
+    "__rust_abort",
+    "panic_unwind::",
+    "panic_abort::",
+    "_Unwind_",
     "std::backtrace",
     "std::sys::backtrace",
     "kanna_crash::install",
     "kanna_ffi::crash",
 ];
 
-const MACHINERY_IMAGES: &[&str] = &["CoreFoundation", "libobjc.A.dylib", "libsystem_kernel.dylib", "libsystem_platform.dylib", "libsystem_c.dylib"];
+const MACHINERY_IMAGES: &[&str] = &[
+    "CoreFoundation",
+    "libobjc.A.dylib",
+    "libsystem_kernel.dylib",
+    "libsystem_platform.dylib",
+    "libsystem_pthread.dylib",
+    "libsystem_c.dylib",
+    "libc++abi.dylib",
+    "libunwind.dylib",
+];
 
 pub struct Crash {
     pub process: String,
@@ -404,6 +441,81 @@ mod tests {
         assert_eq!(site(&preprocessed)[0]["symbol"], "Kanna.CrashView.draw(__C.CGRect) -> ()");
         let all_machinery = frames(&["abort", "__pthread_kill"]);
         assert_eq!(site(&all_machinery).len(), 2);
+    }
+
+    fn stack(frames: &[(&str, &str)]) -> Vec<Value> {
+        frames.iter().map(|(image, symbol)| json!({ "image": image, "symbol": symbol, "offset": 8 })).collect()
+    }
+
+    const ABORTED: [(&str, &str); 4] =
+        [("libsystem_kernel.dylib", "__pthread_kill"), ("libsystem_pthread.dylib", "pthread_kill"), ("libsystem_c.dylib", "abort"), ("Kanna", "process.abort")];
+
+    #[test]
+    fn zig_panics_on_two_threads_are_two_signatures() {
+        let clicked = stack(
+            &[
+                &ABORTED[..],
+                &[
+                    ("Kanna", "debug.defaultPanic"),
+                    ("Kanna", "debug.FullPanic((function 'defaultPanic')).reachedUnreachable"),
+                    ("Kanna", "Surface.mouseButtonCallback"),
+                    ("Kanna", "apprt.embedded.Surface.mouseButtonCallback"),
+                    ("Kanna", "ghostty_surface_mouse_button"),
+                    ("Kanna", "@objc TerminalSurfaceView.keyDown(with:)"),
+                    ("AppKit", "-[NSWindow(NSEventRouting) _handleMouseDownEvent:isDelayedEvent:]"),
+                    ("AppKit", "-[NSApplication run]"),
+                    ("Kanna", "Kanna_main"),
+                    ("dyld", "start"),
+                ],
+            ]
+            .concat(),
+        );
+        let typed = stack(
+            &[
+                &ABORTED[..],
+                &[
+                    ("Kanna", "debug.defaultPanic"),
+                    ("Kanna", "debug.panicExtra__func_31"),
+                    ("Kanna", "debug.FullPanic((function 'defaultPanic')).outOfBounds"),
+                    ("Kanna", "renderer.generic.Renderer(renderer.Metal).rebuildRow"),
+                    ("Kanna", "renderer.generic.Renderer(renderer.Metal).rebuildCells"),
+                    ("Kanna", "renderer.generic.Renderer(renderer.Metal).updateFrame"),
+                    ("Kanna", "renderer.Thread.renderCallback"),
+                    ("Kanna", "renderer.Thread.wakeupCallback"),
+                    ("Kanna", "backend.kqueue.Loop.tick"),
+                    ("libsystem_pthread.dylib", "_pthread_start"),
+                    ("libsystem_pthread.dylib", "thread_start"),
+                ],
+            ]
+            .concat(),
+        );
+        assert_eq!(site(&clicked)[0]["symbol"], "Surface.mouseButtonCallback");
+        assert_eq!(site(&typed)[0]["symbol"], "renderer.generic.Renderer(renderer.Metal).rebuildRow");
+        assert_ne!(signature("app", &clicked), signature("app", &typed));
+        assert_eq!(signature("app", &typed), signature("app", &typed[7..]));
+        assert_eq!(signature("app", &clicked), signature("app", &[stack(&ABORTED), clicked[6..].to_vec()].concat()));
+    }
+
+    #[test]
+    fn rust_and_swift_failures_skip_their_runtime() {
+        let rust = stack(&[
+            ("kanna-daemon", "std::backtrace::Backtrace::force_capture"),
+            ("kanna-daemon", "kanna_crash::install::{{closure}}"),
+            ("kanna-daemon", "std::panicking::rust_panic_with_hook"),
+            ("kanna-daemon", "std::panicking::begin_panic_handler::{{closure}}"),
+            ("kanna-daemon", "__rustc::rust_begin_unwind"),
+            ("kanna-daemon", "core::panicking::panic_fmt"),
+            ("kanna-daemon", "core::result::unwrap_failed"),
+            ("kanna-daemon", "kanna_daemon::db::Db::open"),
+        ]);
+        assert_eq!(site(&rust)[0]["symbol"], "kanna_daemon::db::Db::open");
+        let swift = stack(&[
+            ("libswiftCore.dylib", "Swift._assertionFailure(_: Swift.StaticString, _: Swift.String, file: Swift.StaticString, line: Swift.UInt, flags: Swift.UInt32) -> Swift.Never"),
+            ("Kanna", "Kanna.PaneTree.split(Kanna.Pane) -> ()"),
+        ]);
+        assert_eq!(site(&swift)[0]["symbol"], "Kanna.PaneTree.split(Kanna.Pane) -> ()");
+        let unwound = stack(&[("libunwind.dylib", "_Unwind_RaiseException"), ("libc++abi.dylib", "std::terminate()"), ("Kanna", "kanna_ffi::layout::apply")]);
+        assert_eq!(site(&unwound)[0]["symbol"], "kanna_ffi::layout::apply");
     }
 
     #[test]
