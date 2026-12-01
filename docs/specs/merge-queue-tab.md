@@ -1,6 +1,6 @@
 # Merge queue tab
 
-**Status:** built; the two panes ([3](#3-the-two-panes)) are designed and mocked up, waiting for approval, and the tab still draws its own list, rule and log · **Tested:** e2e `merge_queue` · **Mockup:** [`references/mockups/merge-queue.html`](../../references/mockups/merge-queue.html) · **Builds on:** [merge queue](merge-queue.md), [Desk view](desk-view.md), [machine links](machine-links.md#5-paths-the-machines-tab-and-offline), [zoom](zoom.md), [presentation layers](presentation-layers.md)
+**Status:** built · **Tested:** e2e `merge_queue` · **Mockup:** [`references/mockups/merge-queue.html`](../../references/mockups/merge-queue.html) · **Builds on:** [merge queue](merge-queue.md), [Desk view](desk-view.md), [machine links](machine-links.md#5-paths-the-machines-tab-and-offline), [zoom](zoom.md), [presentation layers](presentation-layers.md)
 
 **The window's sixth fixed tab shows the repo's merge queue and each entry's tests or judge at work.** The queue is the repo's machinery, so it has a tab of its own beside Desk, Machines, [Builds](build-queue.md#3-the-builds-tab), Stats and [Schedules](schedules-tab.md). It is two panes: the entries in line and those that ended lately, and the picked entry: its stage's terminal while one runs, its log once it has ended, a doc when it needs you. How the queue itself works is in [merge queue](merge-queue.md).
 
@@ -35,10 +35,10 @@ Clicking an entry picks it, and so do ↑ and ↓ while the entries' pane has fo
 |---|---|
 | running a stage | the stage's terminal: the tests' with `merge.test` running, say. While an agent stage waits on a command it asked Kanna for with its turn ended, that command's terminal |
 | needs you | a markdown pane on the entry's doc: what the run said, the last lines of the stage's screen, and how to resume it or take it out |
-| failed or landed | a code pane on the entry's log: the answers of its agent stages, if any answered, then the log of its last `run` stage |
+| failed or landed | a code pane on the entry's log: the answers of its agent stages, if any answered, then the log of its last `run` stage. One that kept neither has the empty pane, with why it failed |
 | waiting, landing, or about to start | an empty pane that says what it waits for |
 
-A terminal there is the view a task's terminal tab uses, with its scrollback, search and copy, and it is read-only: keys, paste, drops and mouse reports don't reach the stage's program. A run that needs an answer pauses and says so ([1](#1-the-tab)). The markdown and code panes are the ones `kanna open md` and `kanna open code` show.
+A terminal there is the view a task's terminal tab uses, with its scrollback, search and copy, and it is read-only: nothing typed, pasted, dropped or clicked there reaches the stage's program. A run that needs an answer pauses and says so ([1](#1-the-tab)). The markdown and code panes are the ones `kanna open md` and `kanna open code` show.
 
 ![The Merge queue tab with an entry whose tests failed: the judge at work in its terminal, waiting on a command it asked Kanna to run](merge-queue-judging.png)
 
@@ -71,7 +71,7 @@ flowchart LR
     R -->|"zoom, focus on the planner"| D
 ```
 
-- **Why the app's:** the tab is the app's, as the other four fixed tabs are, and so is the picked entry. What the lower pane shows follows from that pick and the queue's state, so no client has anything to open, close or arrange there. A stage's terminal is a background member of the queued task's workspace, and the layout keeps a pane in one workspace: putting it in the planner's would take it out of the task's, and Done would no longer close it with the task.
+- **Why the app's:** the tab is the app's, as the other five fixed tabs are, and so is the picked entry. What the lower pane shows follows from that pick and the queue's state, so no client has anything to open, close or arrange there. A stage's terminal is a background member of the queued task's workspace, and the layout keeps a pane in one workspace: putting it in the planner's would take it out of the task's, and Done would no longer close it with the task.
 - **One renderer:** while the tab shows, the app adds the tab's `root`, a column of the two panes with the divider's share, to the Desk's view where it composes it, and the window draws it with the code that draws every tab: `place()`, `DividerView` and `PaneView`. Next Pane reads the same view.
 - **Focus** inside the tab is the app's. The daemon's focus stays on the planning terminal, and focusing that clears the app's.
 - **Zoom** is the daemon's flag for the Desk view. ⇧⌘↩ in one of the tab's panes toggles it with `zoom` on the planning terminal, and the app then shows its own focused pane filling the window.
@@ -89,9 +89,8 @@ The Desk tab shows no queued task: one shows only on the Merge queue tab, even w
 ```mermaid
 flowchart LR
     P["MergeQueuePage<br/>(the Merge queue tab)"] -->|"queue list, recent: 8<br/>on showing, on a Shelf change, every 2s"| Q["queue.rs"]
-    P -->|"queue log, for an ended entry"| Q
-    Q -->|"the entries, the running one's terminal, stage and needs"| P
-    Q -->|"the agent stages' answers, the log's last 256 KB"| P
+    Q -->|"the entries: the running one's terminal, stage and needs,<br/>an ended one's log, a paused one's doc"| P
+    F["files.rs<br/>(file panes)"] -->|"the log and the doc, as any file pane's"| P
     P -->|"run resume, from Resume"| R["runs.rs"]
     K["keeper: the running stage's terminal"] -->|"the same pane view any tab uses"| P
     T["tasks message: the queued tasks"] -->|"the count on the tab"| P
@@ -100,9 +99,11 @@ flowchart LR
 - **Entries:** `MergeQueuePage.swift` asks the daemon for the repo's queue ([merge queue §6](merge-queue.md#6-how-its-built)) when the tab is shown, when the Shelf changes, and every 2 seconds while the tab shows.
 - **Count:** from the task list's queued tasks, so it's right while another tab shows.
 - **Terminal:** a stage's terminal is a background terminal of the task's workspace, which no window shows. The entry's pane is that terminal's `PaneView`, and it changes when the run goes from one stage to the next. When the entry ends, the terminal closes and the pane is the log's.
-- **Log:** the queue's kept copy, `kanna/merge-queue/QUEUE.log` in the repo's git folder, written with its agent stages' answers above the output of its last `run` stage. The pane is a code pane the app makes itself, subscribed to that path as any file pane is ([file panes](file-panes.md)), so it reads through the daemon on whichever machine the repo is on.
-- **Needs you:** the queue writes `kanna/merge-queue/QUEUE.md` when the run pauses, from `doc.needs` and `doc.told`, and the pane is a markdown pane on it. A paused entry has no terminal: its agent is quit until it's resumed.
-- **`queue list`** gives each entry the path of its log and of its doc.
+- **Read-only:** the app drops what the terminal's view would write to the stage's program (`ExternalIOBackend`), so keys, paste, drops and mouse reports all stop in one place. The daemon answers the program's own queries, as it does with no app.
+- **Log:** `kanna/merge-queue/QUEUE.log` in the repo's git folder, which the queue writes when the entry's run ends: its agent stages' answers, each under its stage's label, then the output of its last `run` stage as the terminal showed it. The newest 30 are kept. The pane is a code pane the app makes itself, subscribed to that path as any file pane is ([file panes](file-panes.md)), so it reads through the daemon on whichever machine the repo is on.
+- **Needs you:** the queue writes `kanna/merge-queue/QUEUE.md` when the run pauses, from what the run told it, with the screen's last lines as a code block, and removes it when the run ends. The pane is a markdown pane on it. A paused entry has no terminal: its agent is quit until it's resumed.
+- **`queue list`** gives each entry the path of its log (`doc.kept`) and of its doc (`doc.asks`). `queue log`, which the tab's own text view read, is gone.
+- **Debug:** `debug.desk`'s `window` is the view the window draws, the tab's `root`, `focused` and `zoomed` in it, and `queuePanes`, `queueTerminal`, `queueLog`, `queueDoc`, `queueWaiting`, `queueShare` and `queueReadOnly` say what the two panes hold.
 - **Not built:** the mockup's progress bar and usual time.
 
 ## 6. Tests
@@ -111,9 +112,9 @@ The e2e scenario `merge_queue` ([merge queue §8](merge-queue.md#8-tests)) opens
 
 1. The window's tabs end with Merge queue, counting 2 in line while A tests and B waits. The Desk tab has only the Desk and Shelf groups, and A and B aren't on its Shelf.
 2. The Merge queue tab lists A testing, then B waiting, and `debug.desk`'s window has the tab's two panes: the entries and the terminal of A's tests. Clicking B makes the lower pane the empty one that says it waits for A, and clicking A the terminal again.
-3. ⌘] from the planning terminal focuses the entries, then A's terminal, then the planner again; text typed while A's terminal has focus doesn't reach the tests' program, and its scrollback and copy still work. ⇧⌘↩ there fills the window with it under the tab bar, and again brings the panes back.
-4. The divider dragged to 1/3 is at 1/3 after the app relaunches.
-5. After C fails, the tab lists it under the entries that ended, the Log on C's Shelf row opens the tab with C picked, and the lower pane is a code pane whose text has the judge's answer and `test broken_thing ... FAILED`.
+3. Clicking a row focuses the entries' pane, and ⌘] from it A's terminal, which is read-only: text typed there doesn't show on the tests' screen. ⇧⌘↩ there makes it the window's one pane, ⌘] then shows the planner zoomed, ⇧⌘↩ again brings the split back, and ⌘[ from the planner focuses A's terminal.
+4. The divider dragged to 1/3 is at 1/3 after the app relaunches, on the Merge queue tab again with its entries listed (checked last, once the queue is empty).
+5. After C fails, the tab lists it under the entries that ended, the Log on C's Shelf row opens the tab with C picked, and the lower pane is a code pane whose text has the judge's answer under `judging a failure`, then `testing · test.log` and `test broken_thing ... FAILED`.
 6. While F's run is paused, the tab says `needs you · judge stopped without reporting` on its row, and picking it shows a markdown pane with what the run said and how to resume.
 7. After E lands, the tab lists E, F, C, B and A, newest first, with no count, and clicking E shows its code pane, the judge's answer above its log, kept after E's worktree is gone.
 
