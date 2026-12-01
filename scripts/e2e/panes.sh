@@ -818,3 +818,37 @@ serial_pane() {
   check wait_for 5 eval 'kanna serial list | grep -q "serial-" && false || true' || return 1
   unset KANNA_SERIAL_PORTS
 }
+
+scenario code_text_edge M4
+code_text_edge() {
+  start_daemon && start_app || return 1
+  local plain="$KANNA_STATE_DIR/judge.log" wide="$KANNA_STATE_DIR/wide.rs"
+  printf '%s\n' '-------- judging a failure --------' 'broken_thing fails: the branch broke it' 'it passes on main and fails here, alone too.' '' 'running tests' 'test ready ... ok' >"$plain"
+  { printf 'let wide = "%s";\n' "$(printf 'x%.0s' $(seq 400))"; for i in $(seq 20); do echo "let line_$i = $i;"; done; } >"$wide"
+  code() { raw "{\"id\":1,\"cmd\":\"debug.code\",\"args\":{\"pane\":\"$1\"}}" | field "$2"; }
+  edge() { echo "$1: offset_x $(code "$1" offset_x), inset $(code "$1" inset_left), gutter $(code "$1" gutter), text $(code "$1" text_width) in $(code "$1" clip_width)"; }
+  at_gutter() { [[ "$(code "$1" offset_x)" == 0* && "$(code "$1" inset_left)" == "$(code "$1" gutter)" ]]; }
+  wheel() { raw "{\"id\":1,\"cmd\":\"debug.wheel\",\"args\":{\"pane\":\"wide\",\"delta_x\":$1,\"count\":$2}}" >/dev/null; sleep 0.5; }
+  kanna open --window new code "$plain" --name judge --tab >/dev/null || return 1
+  check wait_for 5 eval '[[ "$(code judge lines)" == 6 ]]' || return 1
+  check wait_for 5 at_gutter judge || { edge judge; return 1; }
+  raw '{"id":1,"cmd":"debug.snapshot","args":{"path":"code_text_edge.png"}}' >/dev/null; cp "$KANNA_STATE_DIR/code_text_edge.png" "$out/" 2>/dev/null
+  check eval '(( $(code judge text_width | cut -d. -f1) <= $(code judge clip_width | cut -d. -f1) ))' || { echo "a short file scrolls sideways: $(edge judge)"; return 1; }
+  kanna open --window win-1 code "$wide" --name wide --tab >/dev/null || return 1
+  check wait_for 5 eval '[[ "$(code wide lines)" == 21 ]]' || return 1
+  check wait_for 5 at_gutter wide || { edge wide; return 1; }
+  wheel -40 5
+  check wait_for 5 eval '[[ "$(code wide offset_x)" == 40* ]]' || { echo "a sideways scroll: $(edge wide)"; return 1; }
+  for i in $(seq 21 1200); do echo "let line_$i = $i;"; done >>"$wide"
+  check wait_for 10 eval '[[ "$(code wide lines)" == 1201 ]]' || return 1
+  check wait_for 5 eval '(( $(code wide gutter | cut -d. -f1) > 52 ))' || { echo "the gutter didn't widen: $(edge wide)"; return 1; }
+  check eval '[[ "$(code wide offset_x)" == 40 || "$(code wide offset_x)" == 40.0 ]]' || { echo "a wider gutter moved the scroll: $(edge wide)"; return 1; }
+  raw '{"id":1,"cmd":"debug.code","args":{"pane":"wide","offset_x":100000}}' >/dev/null
+  check eval '(( $(code wide offset_x | cut -d. -f1) > 40 && $(code wide offset_x | cut -d. -f1) + $(code wide clip_width | cut -d. -f1) - $(code wide inset_left | cut -d. -f1) <= $(code wide text_width | cut -d. -f1) + 1 ))' || { echo "the far right: $(edge wide)"; return 1; }
+  check test "$(code wide text_width | cut -d. -f1)" -lt 10000 || { echo "the text is wider than its longest line: $(edge wide)"; return 1; }
+  kanna focus judge >/dev/null
+  key() { raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"key\":\"$1\"}}" >/dev/null; }
+  key cmd+shift+=; key cmd+shift+=
+  check wait_for 5 eval '(( $(code judge gutter | cut -d. -f1) > 52 ))' || { echo "the zoom didn't widen the gutter: $(edge judge)"; return 1; }
+  check wait_for 5 at_gutter judge || { echo "after a zoom: $(edge judge)"; return 1; }
+}
