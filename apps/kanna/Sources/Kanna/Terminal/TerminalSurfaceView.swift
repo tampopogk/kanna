@@ -15,6 +15,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
     var isHandlingInputEvent = false
     private var dropped: String?
     var focused: (() -> Void)?
+    var readOnly = false
     var scrolled: (() -> Void)?
     var grid: (cols: UInt16, rows: UInt16)?
     var contextMenu: (() -> NSMenu?)?
