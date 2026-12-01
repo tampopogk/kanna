@@ -48,7 +48,7 @@ A terminal there is the view a task's terminal tab uses, with its scrollback, se
 
 ## 3. The two panes
 
-The tab behaves as a tab split in two, one pane above the other, beside the docked planning terminal.
+The tab is a split of two panes, one above the other, beside the docked planning terminal.
 
 - **Divider:** drag it to resize, as any split's, with the same snapping and the same shares shown while dragging. Each Desk keeps its place, across a relaunch.
 - **Focus:** clicking a pane focuses it. Next and Previous Pane (⌘] and ⌘[) go through the planning terminal, the entries and the entry, taking the keyboard with them. The focused pane has the outline any focused pane has.
