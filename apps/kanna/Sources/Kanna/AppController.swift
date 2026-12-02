@@ -155,6 +155,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             links.onGone = { [weak self] machine in self?.machineGone(machine) }
             links.onPeers = { [weak self] in self?.peersChanged() }
             wire(daemon)
+            daemon.onRefused = { message in DispatchQueue.main.async { KannaBuild.refuse("kanna: \(message)") } }
             daemon.onQuit = {
                 FileHandle.standardError.write(Data("kanna: the daemon is shutting down; quitting\n".utf8))
                 NSApp.terminate(nil)

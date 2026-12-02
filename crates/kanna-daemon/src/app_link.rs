@@ -13,7 +13,7 @@ use base64::Engine;
 use kanna_mux::json::{encode, json, string, Map, Value};
 use kanna_mux::{pane_record, pane_table, write_all, KmuxError, Pane, PaneState, PaneType, Responder, Takeover, WeakCore};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -130,6 +130,17 @@ pub const RELAY_TOKEN: &str = "machine.relay_token";
 pub const PROTOCOL: u64 = kanna_build::PROTOCOL as u64;
 
 static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+
+fn refusal(args: &Value) -> Option<(&'static str, String)> {
+    let ours = kanna_build::Build::current();
+    let text = |key: &str| args.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let theirs = text("name").or(text("bundle")).unwrap_or("a build that doesn't say which Kanna it is");
+    if text("bundle") != Some(ours.bundle_id().as_str()) {
+        return Some(("other_kanna", format!("this is {}'s daemon, and the app is {theirs}: another Kanna doesn't use or replace it", ours.app_name())));
+    }
+    let version = text("version").filter(|v| kanna_build::older(v, kanna_build::VERSION))?;
+    Some(("older_build", format!("this is {} {}'s daemon, and the app is an older build of it ({version}): only a newer build takes it over", ours.app_name(), kanna_build::VERSION)))
+}
 
 pub fn takeover(events: crate::runtime::Events, wire: Arc<Wire>) -> Takeover {
     Arc::new(move |hello: Value, reader: BufReader<UnixStream>, stream: UnixStream| serve(events.clone(), wire.clone(), hello, reader, stream, None))
@@ -264,6 +275,7 @@ pub struct AppLink {
     run: String,
     listener: Option<OwnedFd>,
     handed: Cell<bool>,
+    refused: RefCell<HashSet<String>>,
     pub machine: RefCell<Option<Box<dyn Fn() -> Value>>>,
     pub logs: RefCell<Option<Rc<crate::logs::Logs>>>,
 }
@@ -278,6 +290,7 @@ impl AppLink {
             run: format!("{:x}-{:x}", std::process::id(), started.as_nanos()),
             listener,
             handed: Cell::new(false),
+            refused: RefCell::default(),
             core,
             terminals,
             diffs,
@@ -386,6 +399,15 @@ impl AppLink {
         let listener = self.listener.as_ref().filter(|_| keeps);
         if let (Some(app_build), Some(build)) = (app_build, self.build.as_deref()) {
             if app_build != build {
+                if let Some((code, message)) = refusal(&args) {
+                    let pid = args.get("pid").map_or("?".to_string(), Value::to_string);
+                    if self.refused.borrow_mut().insert(format!("{pid} {code}")) {
+                        log!("kanna-daemon: refused an app (pid {pid}): {message}");
+                    }
+                    answer(json!({ "id": id, "ok": false, "error": { "code": code, "message": message } }));
+                    let _ = stream.shutdown(Shutdown::Read);
+                    return false;
+                }
                 log!("kanna-daemon: the app is from another build ({app_build}, this daemon is {build}); stopping so it starts its own");
                 let reply = json!({ "id": id, "ok": false, "listener": listener.is_some(), "error": { "code": "other_build", "message": format!("this daemon is from another build ({build}); it is stopping so the app can start its own") } });
                 self.handed.set(write_with(&stream, &reply, listener) && listener.is_some());

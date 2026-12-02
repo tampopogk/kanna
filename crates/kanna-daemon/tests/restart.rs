@@ -288,11 +288,40 @@ fn a_task_keeps_the_folder_it_opened_in_across_a_restart() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+fn ours() -> String {
+    kanna_build::Build::current().bundle_id()
+}
+
+#[test]
+fn an_app_of_another_kanna_or_an_older_build_is_refused_and_the_daemon_runs_on() {
+    let mut instance = Instance::start();
+    let pane = instance.open("shell", None);
+    let older = "0.0.1";
+    let cases = [
+        (json!({"bundle": "dev.kanna.app.staging", "name": "Kanna Staging", "version": "99.0.0"}), "other_kanna", "the app is Kanna Staging"),
+        (json!({}), "other_kanna", "the app is a build that doesn't say which Kanna it is"),
+        (json!({"bundle": ours(), "version": older}), "older_build", "older build"),
+    ];
+    for (who, code, says) in cases {
+        let mut args = json!({"pid": 68500, "build": "0000", "protocol": kanna_build::PROTOCOL, "panes": []});
+        args.as_object_mut().unwrap().extend(who.as_object().unwrap().clone());
+        let mut app = App::raw(&instance.socket());
+        app.send(json!({"id": 0, "cmd": "app.hello", "args": args}));
+        let reply = app.next().unwrap();
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        assert!(reply["error"]["message"].as_str().unwrap().contains(says), "{reply}");
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(instance.daemon.try_wait().unwrap().is_none(), "a refused app stopped the daemon: {}", instance.log());
+    assert_eq!(instance.pane("shell")["terminal"].as_str(), Some(pane.as_str()));
+    assert_eq!(instance.log().matches("refused an app (pid 68500)").count(), 2, "{}", instance.log());
+}
+
 #[test]
 fn an_app_of_another_build_and_another_protocol_replaces_this_macs_daemon() {
     let instance = Instance::start();
     let mut app = App::raw(&instance.socket());
-    app.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "protocol": kanna_build::PROTOCOL + 1, "panes": []}}));
+    app.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "bundle": ours(), "version": kanna_build::VERSION, "protocol": kanna_build::PROTOCOL + 1, "panes": []}}));
     let reply = app.next().unwrap();
     assert_eq!(reply["error"]["code"], "other_build", "{reply}");
 }
@@ -313,7 +342,7 @@ fn an_app_from_another_build_stops_the_daemon_and_the_next_keeps_its_terminals()
 
     let mut other = App::raw(&instance.socket());
     wait_for("the first app to go", || {
-        other.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "protocol": kanna_build::PROTOCOL, "panes": []}}));
+        other.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "bundle": ours(), "version": kanna_build::VERSION, "protocol": kanna_build::PROTOCOL, "panes": []}}));
         let reply = other.next().unwrap();
         if reply["error"]["code"] == "app_attached" {
             other = App::raw(&instance.socket());
@@ -358,7 +387,7 @@ fn hello_keeping_the_socket(instance: &Instance, build: &str) -> (Value, Option<
     use std::os::fd::AsRawFd;
     let stream = UnixStream::connect(instance.socket()).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let hello = json!({"id": 0, "cmd": "app.hello", "args": {"pid": 1, "build": build, "panes": [], "protocol": kanna_build::PROTOCOL, "keepsSocket": true}});
+    let hello = json!({"id": 0, "cmd": "app.hello", "args": {"pid": 1, "build": build, "bundle": ours(), "version": kanna_build::VERSION, "panes": [], "protocol": kanna_build::PROTOCOL, "keepsSocket": true}});
     (&stream).write_all(format!("{hello}\n").as_bytes()).unwrap();
     let (mut line, mut listener) = (Vec::new(), None);
     while !line.contains(&b'\n') {
