@@ -51,7 +51,9 @@ extension AppController {
         if queueTimer == nil { loadQueue(controller) }
         controller.queuePage.show(controller.queue)
         let entry = controller.queueEntry
-        guard let path = entry.path, !contents.shows(entry.id) else { return }
+        guard let path = entry.path else { return }
+        if entry.type == "term" { return shows(Replay.id(path, on: controller.queueMachine), in: entry.id) }
+        guard !contents.shows(entry.id) else { return }
         contents.start(["id": .string(entry.id), "type": .string(entry.type), "path": .string(path)])
     }
 

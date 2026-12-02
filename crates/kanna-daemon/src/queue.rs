@@ -777,10 +777,9 @@ fn copy_readable(from: &str, to: &Path) -> std::io::Result<()> {
 const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
 
 pub fn kept_text(answers: &[Value], output: Option<(&str, &str, &str)>) -> Option<String> {
-    let mut parts: Vec<String> = answers.iter().map(|a| format!("{RULE} {} {RULE}\n{}\n", a["label"].as_str().or(a["stage"].as_str()).unwrap_or("?"), a["answer"].as_str().unwrap_or("").trim())).collect();
-    if let Some((label, file, text)) = output {
-        parts.push(format!("{RULE} {label} \u{b7} {file} {RULE}\n{}", readable(text)));
-    }
+    let shown = output.map(|(label, file, text)| format!("{RULE} {label} \u{b7} {file} {RULE}\n{}\n\u{1b}[0m", text.trim_end_matches(['\r', '\n'])));
+    let answered = answers.iter().map(|a| format!("{RULE} {} {RULE}\n{}\n", a["label"].as_str().or(a["stage"].as_str()).unwrap_or("?"), a["answer"].as_str().unwrap_or("").trim()));
+    let parts: Vec<String> = shown.into_iter().chain(answered).collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
@@ -1047,12 +1046,12 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_log_starts_with_the_agent_stages_answers() {
+    fn a_kept_log_is_the_output_as_it_came_then_the_agent_stages_answers() {
         let answers = [json!({ "stage": "judge", "label": "judging a failure", "answer": "2 tests fail, neither the branch's.\n" }), json!({ "stage": "resolve", "answer": "kept both lines" })];
         let rule = "\u{2500}".repeat(8);
         let kept = kept_text(&answers, Some(("testing", "test.log", "test a ... \x1b[31mFAILED\x1b[0m\r\n"))).unwrap();
-        assert_eq!(kept, format!("{rule} judging a failure {rule}\n2 tests fail, neither the branch's.\n\n{rule} resolve {rule}\nkept both lines\n\n{rule} testing \u{b7} test.log {rule}\ntest a ... FAILED\n"));
-        assert_eq!(kept_text(&[], Some(("testing", "test.log", "ok\n"))).unwrap(), format!("{rule} testing \u{b7} test.log {rule}\nok\n"));
+        assert_eq!(kept, format!("{rule} testing \u{b7} test.log {rule}\ntest a ... \x1b[31mFAILED\x1b[0m\n\x1b[0m\n{rule} judging a failure {rule}\n2 tests fail, neither the branch's.\n\n{rule} resolve {rule}\nkept both lines\n"));
+        assert_eq!(kept_text(&[], Some(("testing", "test.log", "ok\n"))).unwrap(), format!("{rule} testing \u{b7} test.log {rule}\nok\n\x1b[0m"));
         assert_eq!(kept_text(&[], None), None);
     }
 

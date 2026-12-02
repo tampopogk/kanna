@@ -170,6 +170,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return reply(["ok": false, "error": ["message": "not connected to the daemon"]]) }
                 route(cmd, args) { answer in DispatchQueue.main.async { reply(answer) } }
             }
+            links.replay.read = { [weak self] path, machine, done in
+                self?.route("file.read", ["path": .string(path), "data": true], on: .some(machine)) { answer in
+                    DispatchQueue.main.async { done(answer["data"]?.string.flatMap { Data(base64Encoded: $0) }) }
+                }
+            }
             terminals = ExternalIOBackend(runtime: runtime, link: links)
             self.daemon = daemon
             self.links = links
@@ -567,6 +572,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         link.request(cmd, args, reply: reply, sent: sent)
     }
+
+    func shows(_ terminal: String, in pane: String) { terminalIDs[pane] = terminal }
 
     func userFocused(_ pane: String) {
         guard !rendering else { return }

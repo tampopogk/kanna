@@ -108,7 +108,7 @@ body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 10
 <main>
   <div class="intro">
     <h1>Merge queue: “merge” hands the branch over, and main moves only to what was tested</h1>
-    <p>You tell a ready task's agent to merge. It runs <code>kanna task merge</code>: its agent quits, its tabs close, and the task leaves the Desk for the repo's merge queue, shown on the window's Merge queue tab, beside Desk, Machines, Builds, Stats and Schedules: the entries in queue order, then the ones that landed or failed lately. The queue runs one entry at a time: the branch merged onto main as it is now, in the queue's one worktree, whose build stays warm. The daemon runs the repo's tests there itself, in a terminal the tab shows. If they pass, main fast-forwards to that merge, with no agent started, and the next entry is merged on top of it. If they fail, an agent, the queue's judge, reads the log and decides whether what fails is the branch's doing: a test that fails on main too, or passes when run again alone, doesn't keep the entry out, and one the branch breaks sends the task back to the Shelf, red, with the judge's reasons and the log. A judge whose turn ends with no verdict leaves the entry needing you: it says why, and has Resume beside Take out. The tab is two panes, as any tab's split: the entries above, the picked entry below, with a divider you drag. The picked entry's pane is the tests' or the judge's terminal while it runs, the code viewer on its log (the judge's answer first) once it has ended, and a doc when it needs you. Click a pane or press ⌘] and ⌘[ to focus it (the planner, the entries, the entry), ⇧⌘↩ to zoom the focused one and ↑ and ↓ in the entries to pick. A stage's terminal is read-only here: you scroll, search and copy, and keys don't reach it. The Desk tab has no merging group.</p>
+    <p>You tell a ready task's agent to merge. It runs <code>kanna task merge</code>: its agent quits, its tabs close, and the task leaves the Desk for the repo's merge queue, shown on the window's Merge queue tab, beside Desk, Machines, Builds, Stats and Schedules: the entries in queue order, then the ones that landed or failed lately. The queue runs one entry at a time: the branch merged onto main as it is now, in the queue's one worktree, whose build stays warm. The daemon runs the repo's tests there itself, in a terminal the tab shows. If they pass, main fast-forwards to that merge, with no agent started, and the next entry is merged on top of it. If they fail, an agent, the queue's judge, reads the log and decides whether what fails is the branch's doing: a test that fails on main too, or passes when run again alone, doesn't keep the entry out, and one the branch breaks sends the task back to the Shelf, red, with the judge's reasons and the log. A judge whose turn ends with no verdict leaves the entry needing you: it says why, and has Resume beside Take out. The tab is two panes, as any tab's split: the entries above, the picked entry below, with a divider you drag. The picked entry's pane is the tests' or the judge's terminal while it runs, the same terminal view on its kept output once it has ended (the tests' output as it came, then the judge's answer), and a doc when it needs you. Click a pane or press ⌘] and ⌘[ to focus it (the planner, the entries, the entry), ⇧⌘↩ to zoom the focused one and ↑ and ↓ in the entries to pick. A stage's terminal is read-only here: you scroll, search and copy, and keys don't reach it. The Desk tab has no merging group.</p>
     <div class="controls">
       <button id="theme">Light / dark</button>
       <button data-scene="queue" class="on">Merge queue tab</button>
@@ -255,35 +255,39 @@ test queue::tests::tests_that_pass_land_it_with_no_judge_and_no_note ... <span c
 <span class="g">▌</span></div>` };
   }
   if (at > 0) return { id: "queue-note", kind: "empty pane", html: `<div class="wait"><div>Waiting. Its tests start once “${esc(s.queue[at - 1].name)}” lands or fails,<br>and their terminal shows here.</div></div>` };
-  if (e.state === "failed") return { id: "queue-log", kind: "code · kanna/merge-queue/queue-7f3a.log", html: code([
-    `<span class="g">──────── judging a failure ────────</span>`,
-    `<span class="bad">${esc(e.why)}</span>`,
-    `- tasks::tests::shelf_row_names_its_machine: <span class="bad">the branch's.</span> It passes on main 5d02c1e and fails here, alone too`,
-    `  (left: "mbp" right: "mini", tasks.rs:7120, a line the branch changed).`,
-    `- app_link::tests::a_stalled_app_acks: not the branch's. It passes when run again alone: it fails only under load.`,
-    `- tasks::tests::a_blocked_task_waits_for_tasks and 3 more: not the branch's. They fail on main too.`,
-    ``,
-    `<span class="g">──────── testing · scripts/merge-test.sh · main 5d02c1e + ${esc(e.branch)} (merge 9a41e7c) ────────</span>`,
-    `   Compiling kanna-daemon v0.9.0`,
-    `    Finished test profile in 41.2s`,
-    `running 1214 tests`,
-    `test app_link::tests::a_link_reconnects ... ok`,
-    `test app_link::tests::a_stalled_app_acks ... <span class="bad">FAILED</span>`,
-    `test tasks::tests::a_blocked_task_waits_for_tasks ... <span class="bad">FAILED</span>`,
-    `test tasks::tests::a_shelved_task_keeps_its_tabs ... ok`,
-    `test tasks::tests::shelf_row_names_its_machine ... <span class="bad">FAILED</span>`,
-    ``,
-    `<span class="bad">test result: FAILED. 1209 passed; 5 failed; 0 ignored</span>`]) };
-  if (e.state === "landed") return { id: "queue-log", kind: `code · kanna/merge-queue/queue-${e.commit.slice(0, 4)}.log`, html: code([
-    ...(e.note ? [`<span class="g">──────── judging a failure ────────</span>`, `<span class="ok">${esc(e.note)}</span>`, ``] : []),
-    `<span class="g">──────── testing · scripts/merge-test.sh · ${esc(e.branch)} ────────</span>`,
-    `   Compiling kanna v0.9.0`,
-    `    Finished test profile in 12.4s`,
-    `running 1214 tests`,
-    `test app_link::tests::a_link_reconnects ... ok`,
-    `test tasks::tests::a_shelved_task_keeps_its_tabs ... ok`,
-    ``,
-    `test result: ${e.note ? `<span class="bad">FAILED. 1212 passed; 2 failed; 0 ignored</span>` : `<span class="ok">ok. 1214 passed; 0 failed</span>`}`]) };
+  if (e.state === "failed") return { id: "term-mq7f3a", kind: "terminal · kanna/merge-queue/queue-7f3a.log, replayed", html: `<div class="term"><span class="g">──────── testing · test.log ────────</span>
+Running: scripts/merge-test.sh
+
+<span class="ok">   Compiling</span> kanna-daemon v0.9.0
+<span class="ok">    Finished</span> \`test\` profile in 41.2s
+running 1214 tests
+test app_link::tests::a_link_reconnects ... <span class="ok">ok</span>
+test app_link::tests::a_stalled_app_acks ... <span class="bad">FAILED</span>
+test tasks::tests::a_blocked_task_waits_for_tasks ... <span class="bad">FAILED</span>
+test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
+test tasks::tests::shelf_row_names_its_machine ... <span class="bad">FAILED</span>
+
+test result: <span class="bad">FAILED</span>. 1209 passed; 5 failed; 0 ignored
+
+<span class="g">──────── judging a failure ────────</span>
+${esc(e.why)}
+- tasks::tests::shelf_row_names_its_machine: the branch's. It passes on main 5d02c1e and fails here, alone too
+  (left: "mbp" right: "mini", tasks.rs:7120, a line the branch changed).
+- app_link::tests::a_stalled_app_acks: not the branch's. It passes when run again alone: it fails only under load.
+- tasks::tests::a_blocked_task_waits_for_tasks and 3 more: not the branch's. They fail on main too.</div>` };
+  if (e.state === "landed") return { id: `term-mq${e.commit.slice(0, 4)}`, kind: `terminal · kanna/merge-queue/queue-${e.commit.slice(0, 4)}.log, replayed`, html: `<div class="term"><span class="g">──────── testing · test.log ────────</span>
+Running: scripts/merge-test.sh
+
+<span class="ok">   Compiling</span> kanna v0.9.0
+<span class="ok">    Finished</span> \`test\` profile in 12.4s
+running 1214 tests
+test app_link::tests::a_link_reconnects ... <span class="ok">ok</span>
+test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
+
+test result: ${e.note ? `<span class="bad">FAILED</span>. 1212 passed; 2 failed; 0 ignored` : `<span class="ok">ok</span>. 1214 passed; 0 failed`}${e.note ? `
+
+<span class="g">──────── judging a failure ────────</span>
+${esc(e.note)}` : ""}</div>` };
   return { id: "queue-note", kind: "empty pane", html: `<div class="wait"><div>Nothing is merging. Tell a ready task's agent to merge and it shows here.</div></div>` };
 }
 

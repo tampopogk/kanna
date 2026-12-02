@@ -239,7 +239,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         let file = { [queueMachine] (kind: String, entry: String) in "file-\(kind)\(entry.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })" + (queueMachine.map { "@\($0)" } ?? "") }
         switch queuePage.entryShown {
         case .terminal(let id): return (id, "term", nil)
-        case .log(let entry, let path): return (file("mq", entry), "code", path)
+        case .log(let entry, let path): return ("term-mq\(entry.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })", "term", path)
         case .doc(let entry, let path): return (file("mqd", entry), "md", path)
         case .note: return ("queue-note-\(id)", "note", nil)
         }
