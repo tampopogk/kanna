@@ -108,7 +108,7 @@ body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 10
 <main>
   <div class="intro">
     <h1>Merge queue: “merge” hands the branch over, and main moves only to what was tested</h1>
-    <p>You tell a ready task's agent to merge. It runs <code>kanna task merge</code>: its agent quits, its tabs close, and the task leaves the Desk for the repo's merge queue, shown on the window's Merge queue tab, beside Desk, Machines, Builds, Stats and Schedules: the entries in queue order, then the ones that landed or failed lately. The queue runs one entry at a time: the branch merged onto main as it is now, in the queue's one worktree, whose build stays warm. The daemon runs the repo's tests there itself, in a terminal the tab shows. If they pass, main fast-forwards to that merge, with no agent started, and the next entry is merged on top of it. If they fail, an agent, the queue's judge, reads the log and decides whether what fails is the branch's doing: a test that fails on main too, or passes when run again alone, doesn't keep the entry out, and one the branch breaks sends the task back to the Shelf, red, with the judge's reasons and the log. A judge whose turn ends with no verdict leaves the entry needing you: it says why, and has Resume beside Take out. The tab is two panes, as any tab's split: the entries above, the picked entry below, with a divider you drag. The picked entry's pane is the tests' or the judge's terminal while it runs, the same terminal view on its kept output once it has ended (the tests' output as it came, then the judge's answer), and a doc when it needs you. Click a pane or press ⌘] and ⌘[ to focus it (the planner, the entries, the entry), ⇧⌘↩ to zoom the focused one and ↑ and ↓ in the entries to pick. A stage's terminal is read-only here: you scroll, search and copy, and keys don't reach it. The Desk tab has no merging group.</p>
+    <p>You tell a ready task's agent to merge. It runs <code>kanna task merge</code>: its agent quits, its tabs close, and the task leaves the Desk for the repo's merge queue, shown on the window's Merge queue tab, beside Desk, Machines, Builds, Stats and Schedules: the entries in queue order, then the ones that landed or failed lately. The queue runs one entry at a time: the branch merged onto main as it is now, in the queue's one worktree, whose build stays warm. The daemon runs the repo's tests there itself, in a terminal the tab shows. If they pass, main fast-forwards to that merge, with no agent started, and the next entry is merged on top of it. If they fail, an agent, the queue's judge, reads the log and decides whether what fails is the branch's doing: a test that fails on main too, or passes when run again alone, doesn't keep the entry out, and one the branch breaks sends the task back to the Shelf, red, with the judge's reasons and the log. A judge whose turn ends with no verdict leaves the entry needing you: it says why, and has Resume beside Take out. The tab is two panes, as any tab's split: the entries above, the picked entry below, with a divider you drag. The picked entry's pane is the tests' or the judge's terminal while it runs, the same terminal view on its whole kept output once it has ended (the judge's answer first, then every stage's output as it came, each under its label), and a doc when it needs you. Once a live entry's first stage has ended, a third pane above its own shows the stages that ended, so the tests' output stays while the judge works. Click a pane or press ⌘] and ⌘[ to focus it (the planner, the entries, the stages that ended, the entry), ⇧⌘↩ to zoom the focused one and ↑ and ↓ in the entries to pick. A stage's terminal is read-only here: you scroll, search and copy, and keys don't reach it. The Desk tab has no merging group.</p>
     <div class="controls">
       <button id="theme">Light / dark</button>
       <button data-scene="queue" class="on">Merge queue tab</button>
@@ -203,6 +203,34 @@ function code(lines) {
   return `<div class="code">${lines.map(l => `<div>${l.replace(/<\/?span[^>]*>/g, "")}</div>`).join("")}</div>`;
 }
 
+const head = (label, verdict) => `<span class="g">──────── ${label} · ${verdict} ────────</span>`;
+const merged = `${head("merging", "passed")}
+Merging feat/shelf-machine onto main 68da99de… merged as 3be1f07a.`;
+const tested = (lines, result) => `${head("testing", result.includes("FAILED") ? "failed" : "passed")}
+Running: scripts/merge-test.sh
+
+<span class="ok">   Compiling</span> kanna-daemon v0.9.0
+<span class="ok">    Finished</span> \`test\` profile in 41.2s
+running 1214 tests
+${lines}
+
+test result: ${result}`;
+const failedTests = tested(`test app_link::tests::a_link_reconnects ... <span class="ok">ok</span>
+test app_link::tests::a_stalled_app_acks ... <span class="bad">FAILED</span>
+test tasks::tests::a_blocked_task_waits_for_tasks ... <span class="bad">FAILED</span>
+test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
+test tasks::tests::shelf_row_names_its_machine ... <span class="bad">FAILED</span>`, `<span class="bad">FAILED</span>. 1209 passed; 5 failed; 0 ignored`);
+const judgeWork = `<span class="p">&gt;</span> You judge a merge for main's merge queue…
+
+<span class="m">●</span> Two tests fail. Running each on its own.
+
+<span class="m">●</span> Bash(cargo test -p kanna-daemon a_stalled_app_acks)
+  <span class="g">⎿</span>  test app_link::tests::a_stalled_app_acks ... <span class="ok">ok</span>
+
+<span class="m">●</span> Bash(cargo test -p kanna-daemon shelf_row_names_its_machine)
+  <span class="g">⎿</span>  test tasks::tests::shelf_row_names_its_machine ... <span class="bad">FAILED</span>`;
+const endedPane = html => ({ id: "term-mqe7f3a", kind: "terminal · the stages that ended, replayed", html: `<div class="term">${html}</div>` });
+
 function entry(e) {
   const at = s.queue.indexOf(e);
   if (at === 0 && s.scene === "paused") {
@@ -216,7 +244,15 @@ function entry(e) {
 <h2>Carrying on</h2>
 <ul><li><b>Resume</b> carries it on as it is. To answer it in words, run <code>kanna run resume run-c3c690fb "…"</code>.</li>
 <li><b>Take out</b> sends the task back to the Shelf.</li></ul>
-<p>The entries behind it wait until one of those.</p></div>` };
+<p>The entries behind it wait until one of those.</p></div>`, ended: endedPane(`${merged}
+
+${failedTests}
+
+${head("judging a failure", "paused")}
+${judgeWork}
+
+<span class="m">●</span> The whole suite on main will take a while. I've started it in the background;
+  I'll judge the failures when it finishes.`) };
   }
   if (at === 0 && s.scene === "judging") {
     return { id: "term-813", kind: "terminal · judging a failure", html: `<div class="term"><span class="p">&gt;</span> You judge a merge for main's merge queue: "${esc(e.name)}" (the branch ${esc(e.branch)})
@@ -236,7 +272,9 @@ function entry(e) {
 <span class="m">●</span> Bash(git checkout -q --detach 68da99de &amp;&amp; "$KANNA_CLI" run command 'scripts/merge-test.sh find_is_case')
   <span class="g">⎿  Running… (4m12s)</span>
 
-<span class="g">✳ Waiting for Kanna to run it… (esc to interrupt)</span></div>` };
+<span class="g">✳ Waiting for Kanna to run it… (esc to interrupt)</span></div>`, ended: endedPane(`${merged}
+
+${failedTests}`) };
   }
   if (at === 0) {
     return { id: "term-812", kind: "terminal · testing", html: `<div class="term">Running: scripts/merge-test.sh
@@ -252,42 +290,29 @@ test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
 test tasks::tests::a_stale_task_says_what_it_s_behind ... <span class="ok">ok</span>
 test tasks::tests::a_blocked_task_waits_for_tasks ... <span class="ok">ok</span>
 test queue::tests::tests_that_pass_land_it_with_no_judge_and_no_note ... <span class="ok">ok</span>
-<span class="g">▌</span></div>` };
+<span class="g">▌</span></div>`, ended: endedPane(merged) };
   }
   if (at > 0) return { id: "queue-note", kind: "empty pane", html: `<div class="wait"><div>Waiting. Its tests start once “${esc(s.queue[at - 1].name)}” lands or fails,<br>and their terminal shows here.</div></div>` };
-  if (e.state === "failed") return { id: "term-mq7f3a", kind: "terminal · kanna/merge-queue/queue-7f3a.log, replayed", html: `<div class="term"><span class="g">──────── testing · test.log ────────</span>
-Running: scripts/merge-test.sh
-
-<span class="ok">   Compiling</span> kanna-daemon v0.9.0
-<span class="ok">    Finished</span> \`test\` profile in 41.2s
-running 1214 tests
-test app_link::tests::a_link_reconnects ... <span class="ok">ok</span>
-test app_link::tests::a_stalled_app_acks ... <span class="bad">FAILED</span>
-test tasks::tests::a_blocked_task_waits_for_tasks ... <span class="bad">FAILED</span>
-test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
-test tasks::tests::shelf_row_names_its_machine ... <span class="bad">FAILED</span>
-
-test result: <span class="bad">FAILED</span>. 1209 passed; 5 failed; 0 ignored
-
-<span class="g">──────── judging a failure ────────</span>
+  if (e.state === "failed") return { id: "term-mq7f3a", kind: "terminal · kanna/merge-queue/queue-7f3a.log, replayed", html: `<div class="term">${head("judging a failure", "failed")}
 ${esc(e.why)}
 - tasks::tests::shelf_row_names_its_machine: the branch's. It passes on main 5d02c1e and fails here, alone too
   (left: "mbp" right: "mini", tasks.rs:7120, a line the branch changed).
 - app_link::tests::a_stalled_app_acks: not the branch's. It passes when run again alone: it fails only under load.
-- tasks::tests::a_blocked_task_waits_for_tasks and 3 more: not the branch's. They fail on main too.</div>` };
-  if (e.state === "landed") return { id: `term-mq${e.commit.slice(0, 4)}`, kind: `terminal · kanna/merge-queue/queue-${e.commit.slice(0, 4)}.log, replayed`, html: `<div class="term"><span class="g">──────── testing · test.log ────────</span>
-Running: scripts/merge-test.sh
+- tasks::tests::a_blocked_task_waits_for_tasks and 3 more: not the branch's. They fail on main too.
 
-<span class="ok">   Compiling</span> kanna v0.9.0
-<span class="ok">    Finished</span> \`test\` profile in 12.4s
-running 1214 tests
-test app_link::tests::a_link_reconnects ... <span class="ok">ok</span>
-test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
+${merged}
 
-test result: ${e.note ? `<span class="bad">FAILED</span>. 1212 passed; 2 failed; 0 ignored` : `<span class="ok">ok</span>. 1214 passed; 0 failed`}${e.note ? `
+${failedTests}
 
-<span class="g">──────── judging a failure ────────</span>
-${esc(e.note)}` : ""}</div>` };
+${head("judging a failure", "failed")}
+${judgeWork}</div>` };
+  if (e.state === "landed") return { id: `term-mq${e.commit.slice(0, 4)}`, kind: `terminal · kanna/merge-queue/queue-${e.commit.slice(0, 4)}.log, replayed`, html: `<div class="term">${e.note ? `${head("judging a failure", "passed")}
+${esc(e.note)}
+
+` : ""}${merged}
+
+${tested(`test app_link::tests::a_link_reconnects ... <span class="ok">ok</span>
+test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>`, e.note ? `<span class="bad">FAILED</span>. 1212 passed; 2 failed; 0 ignored` : `<span class="ok">ok</span>. 1214 passed; 0 failed`)}</div>` };
   return { id: "queue-note", kind: "empty pane", html: `<div class="wait"><div>Nothing is merging. Tell a ready task's agent to merge and it shows here.</div></div>` };
 }
 
@@ -299,15 +324,17 @@ function queueView() {
       <div class="group"><div class="gh"><span><b>Merging</b> into main ${s.main}</span><span>${s.queue.length ? `${s.queue.length} in line` : ""}</span></div>${queueRows()}</div>
       ${s.recent.length ? `<div class="group"><div class="gh"><span><b>Recent</b></span><span>landed or failed</span></div>${recentRows()}</div>` : ""}
     </div></div>`;
-  const side = `<div class="pane${ring("entry")}" data-pane="entry" style="flex:1">${shown.html}</div>`;
-  const names = [["planner", "term-2 (terminal · the planning agent)"], ["entries", "queue (the entries)"], ["entry", `${shown.id} (${shown.kind})`]];
+  const ended = shown.ended && (!zoom || zoom === "ended") ? `<div class="pane${ring("ended")}" data-pane="ended" style="flex:${zoom ? "1" : "0 0 calc((100% - 1px) * 0.4)"}">${shown.ended.html}</div>${zoom ? "" : `<div class="divider"></div>`}` : "";
+  const own = zoom === "ended" ? "" : `<div class="pane${ring("entry")}" data-pane="entry" style="flex:1">${shown.html}</div>`;
+  const side = `<div class="pane" style="flex:1;flex-direction:column">${ended}${own}</div>`;
+  const names = [["planner", "term-2 (terminal · the planning agent)"], ["entries", "queue (the entries)"], ...(shown.ended ? [["ended", `${shown.ended.id} (${shown.ended.kind})`]] : []), ["entry", `${shown.id} (${shown.kind})`]];
   document.getElementById("panes").innerHTML = "panes: " + names.map(([k, n]) => s.focus === k ? `<b>${n}${s.zoom ? ", zoomed" : ", focused"}</b>` : n).join(" · ") + ` · divider ${(+s.share).toFixed(2)} / ${(1 - s.share).toFixed(2)}`;
   const planner = plannerLog([
     `<span class="p">&gt;</span> You are the Kanna planning agent.`, ``,
     `<span class="m">●</span> In kanna-v4: ${s.desk.length} on the Desk, ${s.queue.length} in the merge queue, ${s.shelf.length} on the Shelf.`,
   ]).replace('class="agent"', `class="agent${ring("planner")}" data-pane="planner"${zoom === "planner" ? ' style="flex:1"' : ""}`);
   return `<div class="content">${zoom && zoom !== "planner" ? "" : planner}
-    ${zoom === "planner" ? "" : `<div class="docs"${zoom ? ' style="border-left:0"' : ""}>${tabs("Merge queue")}<div class="qpage">${zoom === "entry" ? "" : list}${zoom ? "" : `<div class="divider"></div>`}${zoom === "entries" ? "" : side}</div></div>`}</div>`;
+    ${zoom === "planner" ? "" : `<div class="docs"${zoom ? ' style="border-left:0"' : ""}>${tabs("Merge queue")}<div class="qpage">${zoom === "entry" || zoom === "ended" ? "" : list}${zoom ? "" : `<div class="divider"></div>`}${zoom === "entries" ? "" : side}</div></div>`}</div>`;
 }
 
 function queueRows() {
@@ -447,8 +474,8 @@ document.addEventListener("click", e => {
 });
 const tabScene = () => ["queue", "judging", "paused", "failed"].includes(s.scene);
 function cycle(step) {
-  const order = ["planner", "entries", "entry"];
-  s.focus = order[(order.indexOf(s.focus) + step + 3) % 3];
+  const order = ["planner", "entries", ...(entry(picked()).ended ? ["ended"] : []), "entry"];
+  s.focus = order[(Math.max(0, order.indexOf(s.focus)) + step + order.length) % order.length];
   render();
 }
 function move(step) {
@@ -507,7 +534,7 @@ const hash = location.hash;
 if (hash.includes("picture")) document.body.classList.add("picture");
 if (hash.includes("light")) document.documentElement.dataset.theme = "light";
 for (const scene of ["desk", "failed", "judging", "paused", "list", "merge", "log"]) if (hash.includes(scene)) s.scene = scene;
-for (const pane of ["planner", "entries", "entry"]) if (hash.includes("at=" + pane)) s.focus = pane;
+for (const pane of ["planner", "entries", "ended", "entry"]) if (hash.includes("at=" + pane)) s.focus = pane;
 if (hash.includes("zoom")) s.zoom = true;
 if (hash.includes("picture")) s.share = 0.45;
 const sel = hash.match(/sel=([\w-]+)/);

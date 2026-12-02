@@ -1,4 +1,4 @@
-use crate::db::{Db, QueueRow};
+use crate::db::{Db, QueueRow, StageRow};
 use crate::runs::{self, Runs, Started};
 use crate::tasks::{self, git, Tasks};
 use kanna_mux::json::{json, num, opt, string, Map, Value};
@@ -21,6 +21,8 @@ const LIVE: &[&str] = &["queued", "testing", "landing"];
 const FAILURE_LINES: usize = 40;
 
 const KEPT_LOGS: usize = 30;
+
+const PAGE: u64 = 256 * 1024;
 
 pub const WORKER: &str = "merge-queue";
 
@@ -180,7 +182,8 @@ impl Queue {
             Some("add" | "merge") => self.add(args),
             Some("cancel") => self.cancel(args),
             Some("list") => self.list(args),
-            other => Err(bad(format!("unknown queue action {other:?} (add, cancel or list)"))),
+            Some("log") => self.log(args),
+            other => Err(bad(format!("unknown queue action {other:?} (add, cancel, list or log)"))),
         }
     }
 
@@ -322,6 +325,51 @@ impl Queue {
         Ok(Map::from_iter([("queue".to_string(), Value::Array(rows))]))
     }
 
+    fn log(&self, args: &Value) -> Result<Map, KmuxError> {
+        let rows = self.db.queued(false).map_err(failed)?;
+        let asked = match string(args, "queue") {
+            Some(queue) => queue.to_string(),
+            None => self.task_named(args).map_err(|_| bad("which entry? give its queue ID or its task"))?,
+        };
+        let asked = asked.as_str();
+        let row = match rows.iter().find(|q| q.id == asked) {
+            Some(row) => row.clone(),
+            None => {
+                let task = self.tasks()?.resolve(asked)?.ok_or_else(|| KmuxError::new("not_found", format!("no merge queue entry or task {asked}")))?;
+                rows.into_iter().filter(|q| q.task == task).max_by(|a, b| a.queued_at.total_cmp(&b.queued_at)).ok_or_else(|| KmuxError::new("not_found", format!("{asked} hasn't been in the merge queue")))?
+            }
+        };
+        let path = string(&row.doc, "kept").filter(|p| Path::new(p).is_file()).map(String::from);
+        let size = path.as_deref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len());
+        let sections = row.doc.get("sections").filter(|s| s.is_array()).cloned().unwrap_or_else(|| match size {
+            0 => json!([]),
+            _ => json!([{ "stage": opt(string(&row.doc, "logOf")), "label": opt(string(&row.doc, "logOf")), "kind": "run", "from": 0, "to": size }]),
+        });
+        let picked: Vec<&Value> = match string(args, "stage") {
+            Some(stage) => sections.as_array().into_iter().flatten().filter(|s| s["stage"].as_str() == Some(stage) || s["label"].as_str() == Some(stage)).collect(),
+            None => vec![],
+        };
+        if string(args, "stage").is_some() && picked.is_empty() {
+            return Err(KmuxError::new("not_found", format!("{} has no stage {} with output: {}", row.id, string(args, "stage").unwrap_or(""), sections.as_array().into_iter().flatten().filter_map(|s| s["stage"].as_str()).collect::<Vec<_>>().join(", "))));
+        }
+        let limit = args.get("to").and_then(Value::as_u64).or_else(|| picked.first().and_then(|s| s["to"].as_u64())).unwrap_or(size).min(size);
+        let from = args.get("from").and_then(Value::as_u64).or_else(|| picked.first().and_then(|s| s["from"].as_u64())).unwrap_or(0).min(limit);
+        let most = args.get("bytes").and_then(Value::as_u64).unwrap_or(PAGE).max(1);
+        let (text, to) = path.as_deref().map_or((String::new(), from), |p| page(Path::new(p), from, limit, most));
+        Ok(Map::from_iter([
+            ("queue".to_string(), json!(row.id)),
+            ("task".to_string(), json!(row.task)),
+            ("state".to_string(), json!(row.state)),
+            ("path".to_string(), opt(path.as_deref())),
+            ("size".to_string(), json!(size)),
+            ("sections".to_string(), sections),
+            ("from".to_string(), json!(from)),
+            ("to".to_string(), json!(to)),
+            ("more".to_string(), json!(to < limit)),
+            ("text".to_string(), json!(text)),
+        ]))
+    }
+
     fn kept_folder(&self, row: &QueueRow) -> Option<PathBuf> {
         let common = git(Path::new(&row.repo), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
         let dir = Path::new(&common).join("kanna/merge-queue");
@@ -329,23 +377,43 @@ impl Queue {
         Some(dir)
     }
 
-    fn keep_copy(&self, row: &mut QueueRow, log: Option<(&str, &str)>) {
-        let answers = row.doc.get("answers").and_then(Value::as_array).cloned().unwrap_or_default();
-        let output = log.and_then(|(stage, path)| Some((self.shown(row, stage), format!("{stage}.log"), fs::read(path).ok()?)));
-        let output = output.as_ref().map(|(label, file, bytes)| (label.as_str(), file.as_str(), String::from_utf8_lossy(bytes)));
-        let Some(text) = kept_text(&answers, output.as_ref().map(|(label, file, text)| (*label, *file, text.as_ref()))) else { return };
-        let Some(dir) = self.kept_folder(row) else { return };
+    fn write_output(&self, row: &mut QueueRow) -> bool {
+        let Some(run) = row.run.clone() else { return false };
+        let stages = self.db.stages(&run).unwrap_or_default();
+        let done = |s: &&StageRow| matches!(s.kind.as_str(), "run" | "agent") && (s.ended_at.is_some() || s.doc.get("paused").is_some_and(Value::is_object));
+        let ended: Vec<&StageRow> = stages.iter().filter(done).collect();
+        let source = |s: &StageRow| string(&s.doc, if s.kind == "agent" { "output" } else { "log" }).map(String::from);
+        let of = |s: &&StageRow| format!("{}:{}:{}:{}", s.id, s.verdict.as_deref().unwrap_or("paused"), s.doc.get("answer").map_or(0, |a| a.to_string().len()), source(s).and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len()));
+        let signature = ended.iter().map(of).collect::<Vec<_>>().join(" ");
+        if ended.is_empty() || string(&row.doc, "outputOf") == Some(signature.as_str()) {
+            return false;
+        }
+        let answers: Vec<(String, String)> = ended.iter().filter(|s| s.kind == "agent").filter_map(|s| Some((format!("{} \u{b7} {}", self.shown(row, &s.stage), said(s)), string(&s.doc, "answer").map(str::trim).filter(|a| !a.is_empty())?.to_string()))).collect();
+        let outputs: Vec<(Value, String, Vec<u8>)> = ended
+            .iter()
+            .map(|s| {
+                let visit = if s.visit > 1 { format!(" \u{b7} visit {}", s.visit) } else { String::new() };
+                let bytes = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
+                (json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()) }), format!("{}{visit} \u{b7} {}", self.shown(row, &s.stage), said(s)), bytes)
+            })
+            .collect();
+        let (whole, sections) = kept_output(&answers, &outputs);
+        let Some(dir) = self.kept_folder(row) else { return false };
         let to = dir.join(format!("{}.log", row.id));
-        if fs::write(&to, text).is_err() {
-            return;
+        let fresh = !to.exists();
+        if let Err(error) = fs::write(&to, &whole) {
+            log!("kanna-daemon: can't keep {}'s output in {}: {error}", row.id, to.display());
+            return false;
         }
-        patch(&mut row.doc, json!({ "kept": to.to_string_lossy() }));
-        self.save(row);
-        let mut logs: Vec<(SystemTime, PathBuf)> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "log")).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
-        logs.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, old) in logs.into_iter().skip(KEPT_LOGS) {
-            let _ = fs::remove_file(old);
+        patch(&mut row.doc, json!({ "kept": to.to_string_lossy(), "sections": sections, "outputOf": signature }));
+        if fresh {
+            let mut logs: Vec<(SystemTime, PathBuf)> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "log")).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+            logs.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, old) in logs.into_iter().skip(KEPT_LOGS) {
+                let _ = fs::remove_file(old);
+            }
         }
+        true
     }
 
     fn keep_asks(&self, row: &mut QueueRow, said: &str) {
@@ -509,7 +577,11 @@ impl Queue {
         let Some(place) = self.runs.upgrade().and_then(|runs| runs.place_of(run)) else { return };
         let needs = place.why.filter(|_| matches!(place.state.as_str(), "paused" | "waiting"));
         let stage = place.stage.or_else(|| string(&row.doc, "stage").map(String::from));
+        let wrote = self.write_output(&mut row);
         if string(&row.doc, "stage") == stage.as_deref() && string(&row.doc, "needs") == needs.as_deref() {
+            if wrote {
+                self.save(&row);
+            }
             return;
         }
         let told = needs.as_ref().and_then(|_| string(&row.doc, "told").map(String::from));
@@ -523,6 +595,7 @@ impl Queue {
         let why = self.runs.upgrade().and_then(|runs| runs.place_of(run)).and_then(|p| p.why).unwrap_or_else(|| said.lines().next().unwrap_or("").to_string());
         log!("kanna-daemon: {} waits for you: {why}", row.id);
         patch(&mut row.doc, json!({ "needs": why, "told": said }));
+        self.write_output(&mut row);
         self.keep_asks(&mut row, said);
         self.save(&row);
         let name = text(&row.doc, "name");
@@ -547,6 +620,7 @@ impl Queue {
             self.keep_log(&mut row, stage, log);
             patch(&mut row.doc, json!({ "logOf": stage }));
         }
+        self.write_output(&mut row);
         let worker = text(&row.doc, "worker");
         let conflicted = (!worker.is_empty()).then(|| conflicted(Path::new(&worker))).unwrap_or_default();
         if let Ok(tested) = &outcome {
@@ -570,7 +644,6 @@ impl Queue {
         let refused = last.as_ref().filter(|s| failed && s.kind == "agent").map(|s| (s.stage.clone(), answer_of(s))).filter(|(_, a)| !a.is_empty());
         patch(&mut row.doc, json!({ "needs": null, "told": null, "label": null, "answers": answers, "conflicts": conflicts }));
         self.drop_asks(&mut row);
-        self.keep_copy(&mut row, logged.as_ref().map(|(stage, log)| (stage.as_str(), log.as_str())));
         self.save(&row);
         let lines: Vec<String> = string(&doc, "feedback").unwrap_or("").lines().map(String::from).collect();
         let timed_out = string(&doc, "note") == Some("timed out");
@@ -776,11 +849,30 @@ fn copy_readable(from: &str, to: &Path) -> std::io::Result<()> {
 
 const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
 
-pub fn kept_text(answers: &[Value], output: Option<(&str, &str, &str)>) -> Option<String> {
-    let shown = output.map(|(label, file, text)| format!("{RULE} {label} \u{b7} {file} {RULE}\n{}\n\u{1b}[0m", text.trim_end_matches(['\r', '\n'])));
-    let answered = answers.iter().map(|a| format!("{RULE} {} {RULE}\n{}\n", a["label"].as_str().or(a["stage"].as_str()).unwrap_or("?"), a["answer"].as_str().unwrap_or("").trim()));
-    let parts: Vec<String> = shown.into_iter().chain(answered).collect();
-    (!parts.is_empty()).then(|| parts.join("\n"))
+pub fn kept_output(answers: &[(String, String)], outputs: &[(Value, String, Vec<u8>)]) -> (Vec<u8>, Vec<Value>) {
+    let mut whole: Vec<u8> = Vec::new();
+    let mut sections: Vec<Value> = Vec::new();
+    if !answers.is_empty() {
+        for (head, answer) in answers {
+            whole.extend_from_slice(format!("{RULE} {head} {RULE}\n{answer}\n\n").as_bytes());
+        }
+        sections.push(json!({ "stage": null, "label": "answers", "kind": "answers", "from": 0, "to": whole.len() }));
+    }
+    for (about, head, bytes) in outputs {
+        let from = whole.len();
+        let body = match bytes.iter().rposition(|b| !matches!(b, b'\r' | b'\n')) {
+            Some(end) => &bytes[..=end],
+            None => &bytes[..0],
+        };
+        whole.extend_from_slice(format!("{RULE} {head} {RULE}\n").as_bytes());
+        whole.extend_from_slice(body);
+        whole.extend_from_slice(b"\x1b[0m\n\n");
+        let mut section = about.clone();
+        section["from"] = json!(from);
+        section["to"] = json!(whole.len());
+        sections.push(section);
+    }
+    (whole, sections)
 }
 
 pub fn asks_text(name: &str, said: &str, run: &str, task: &str) -> String {
@@ -866,6 +958,34 @@ fn patch(doc: &mut Value, with: Value) {
 
 fn same_folder(path: &str) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
+}
+
+fn said(stage: &StageRow) -> &'static str {
+    match stage.verdict.as_deref() {
+        Some("pass") => "passed",
+        Some("fail") => "failed",
+        Some("interrupted") => "interrupted",
+        Some("skipped") => "skipped",
+        Some(_) => "ended",
+        None => "paused",
+    }
+}
+
+fn page(path: &Path, from: u64, limit: u64, most: u64) -> (String, u64) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else { return (String::new(), from) };
+    let end = limit.min(from.saturating_add(most));
+    let mut bytes = vec![0; (end - from) as usize];
+    if file.seek(SeekFrom::Start(from)).is_err() || file.read_exact(&mut bytes).is_err() {
+        return (String::new(), from);
+    }
+    if end < limit {
+        if let Some(cut) = bytes.iter().rposition(|b| *b == b'\n') {
+            bytes.truncate(cut + 1);
+        }
+    }
+    let to = from + bytes.len() as u64;
+    (String::from_utf8_lossy(&bytes).into_owned(), to)
 }
 
 fn row_value(row: &QueueRow) -> Value {
@@ -1046,13 +1166,18 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_log_is_the_output_as_it_came_then_the_agent_stages_answers() {
-        let answers = [json!({ "stage": "judge", "label": "judging a failure", "answer": "2 tests fail, neither the branch's.\n" }), json!({ "stage": "resolve", "answer": "kept both lines" })];
+    fn a_kept_output_is_the_answers_then_each_stage_as_it_came() {
         let rule = "\u{2500}".repeat(8);
-        let kept = kept_text(&answers, Some(("testing", "test.log", "test a ... \x1b[31mFAILED\x1b[0m\r\n"))).unwrap();
-        assert_eq!(kept, format!("{rule} testing \u{b7} test.log {rule}\ntest a ... \x1b[31mFAILED\x1b[0m\n\x1b[0m\n{rule} judging a failure {rule}\n2 tests fail, neither the branch's.\n\n{rule} resolve {rule}\nkept both lines\n"));
-        assert_eq!(kept_text(&[], Some(("testing", "test.log", "ok\n"))).unwrap(), format!("{rule} testing \u{b7} test.log {rule}\nok\n\x1b[0m"));
-        assert_eq!(kept_text(&[], None), None);
+        let answers = [("judging a failure \u{b7} failed".to_string(), "2 tests fail, one the branch's.".to_string())];
+        let outputs = [(json!({ "stage": "test" }), "testing \u{b7} failed".to_string(), b"test a ... \x1b[31mFAILED\x1b[0m\r\n".to_vec()), (json!({ "stage": "judge" }), "judging a failure \u{b7} failed".to_string(), b"judge reads\n\n".to_vec())];
+        let (kept, sections) = kept_output(&answers, &outputs);
+        let kept = String::from_utf8(kept).unwrap();
+        assert_eq!(kept, format!("{rule} judging a failure \u{b7} failed {rule}\n2 tests fail, one the branch's.\n\n{rule} testing \u{b7} failed {rule}\ntest a ... \x1b[31mFAILED\x1b[0m\x1b[0m\n\n{rule} judging a failure \u{b7} failed {rule}\njudge reads\x1b[0m\n\n"));
+        let at = |n: usize, key: &str| sections[n][key].as_u64().unwrap() as usize;
+        assert_eq!(sections[0]["kind"], "answers");
+        assert!(kept[at(1, "from")..at(1, "to")].starts_with(&format!("{rule} testing")));
+        assert_eq!(&kept[at(2, "from")..at(2, "to")], format!("{rule} judging a failure \u{b7} failed {rule}\njudge reads\x1b[0m\n\n"));
+        assert_eq!(at(2, "to"), kept.len());
     }
 
     #[test]
@@ -1151,6 +1276,65 @@ mod tests {
 
     fn state(queue: &Queue) -> QueueRow {
         queue.db.queued(false).unwrap().into_iter().find(|q| q.id == "queue-1").unwrap()
+    }
+
+    #[test]
+    fn an_ended_entry_keeps_every_stage_s_whole_output_in_order_with_the_answers_first_paged() {
+        let (queue, dir) = judging("whole-output", false);
+        let repo = PathBuf::from(&state(&queue).repo);
+        git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        let tests: String = std::iter::once("running tests\n".to_string()).chain((0..12_000).map(|n| format!("test noise_{n} ... ok\n"))).chain(std::iter::once("test broken_thing ... FAILED\n".to_string())).collect();
+        let (merged, tested, judged) = (dir.join("stage-1.log"), dir.join("stage-2.log"), dir.join("stage-3.out"));
+        fs::write(&merged, "Merge made by the 'ort' strategy.\r\n").unwrap();
+        fs::write(&tested, &tests).unwrap();
+        fs::write(&judged, "judge: reading the log\njudge: broken_thing fails alone\n").unwrap();
+        visited(&queue, "merge", "run", "pass", json!({ "log": merged }));
+        visited(&queue, "test", "run", "fail", json!({ "log": tested, "feedback": "test broken_thing ... FAILED" }));
+        visited(&queue, "judge", "agent", "fail", json!({ "answer": "broken_thing fails: the branch broke it", "output": judged }));
+        queue.run_ended("run-1", Err("judge failed".into()));
+        let first = queue.log(&json!({ "queue": "queue-1" })).unwrap();
+        let sections: Vec<String> = first["sections"].as_array().unwrap().iter().map(|s| format!("{}:{}", s["label"].as_str().unwrap_or("-"), s["verdict"].as_str().unwrap_or("-"))).collect();
+        assert_eq!(sections, ["answers:-", "merging:pass", "testing:fail", "judging a failure:fail"]);
+        let rule = "\u{2500}".repeat(8);
+        assert!(first["text"].as_str().unwrap().starts_with(&format!("{rule} judging a failure \u{b7} failed {rule}\nbroken_thing fails: the branch broke it\n\n{rule} merging \u{b7} passed {rule}\nMerge made by the 'ort' strategy.\x1b[0m\n\n{rule} testing \u{b7} failed {rule}\nrunning tests\ntest noise_0 ... ok\n")), "{}", &first["text"].as_str().unwrap()[..300]);
+        assert_eq!(first["more"], true);
+        let size = first["size"].as_u64().unwrap();
+        assert!(size > PAGE, "{size}");
+        let mut whole = String::new();
+        let mut at = 0;
+        while at < size {
+            let page = queue.log(&json!({ "queue": "queue-1", "from": at })).unwrap();
+            let text = page["text"].as_str().unwrap();
+            assert!(text.ends_with('\n'));
+            whole.push_str(text);
+            at = page["to"].as_u64().unwrap();
+        }
+        assert_eq!(whole, fs::read_to_string(state(&queue).doc["kept"].as_str().unwrap()).unwrap());
+        assert!(whole.contains(tests.trim_end()), "the tests' log whole, from its first line");
+        let judge = queue.log(&json!({ "queue": "queue-1", "stage": "judge" })).unwrap();
+        assert_eq!(judge["text"].as_str().unwrap(), format!("{rule} judging a failure \u{b7} failed {rule}\njudge: reading the log\njudge: broken_thing fails alone\x1b[0m\n\n"));
+        assert_eq!(judge["more"], false);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_running_entry_keeps_the_stages_that_ended_and_not_the_one_at_work() {
+        let (queue, dir) = judging("running-output", false);
+        let repo = PathBuf::from(&state(&queue).repo);
+        git(&repo, &["init", "-q", "-b", "main"]).unwrap();
+        let tested = dir.join("stage-1.log");
+        fs::write(&tested, "running tests\ntest broken_thing ... FAILED\n").unwrap();
+        visited(&queue, "test", "run", "fail", json!({ "log": tested }));
+        let judging = crate::db::StageRow { id: 0, run: "run-1".into(), stage: "judge".into(), visit: 1, instance: None, kind: "agent".into(), agent: Some("claude".into()), machine: "here".into(), started_at: 3.0, ended_at: None, verdict: None, session: None, terminal: Some("term-9".into()), worktree: None, branch: None, doc: json!({}) };
+        queue.db.put_stage(&judging).unwrap();
+        let mut row = state(&queue);
+        assert!(queue.write_output(&mut row));
+        assert!(!queue.write_output(&mut row), "nothing new ended");
+        queue.save(&row);
+        let log = queue.log(&json!({ "queue": "queue-1" })).unwrap();
+        let rule = "\u{2500}".repeat(8);
+        assert_eq!(log["text"].as_str().unwrap(), format!("{rule} testing \u{b7} failed {rule}\nrunning tests\ntest broken_thing ... FAILED\x1b[0m\n\n"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

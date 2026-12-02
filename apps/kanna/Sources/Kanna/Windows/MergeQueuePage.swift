@@ -22,6 +22,8 @@ struct QueueEntry: Equatable {
     let told: String?
     let kept: String?
     let asks: String?
+    let outputOf: String?
+    let sectioned: Bool
     let resolved: Bool
     var after: String?
 
@@ -47,6 +49,8 @@ struct QueueEntry: Equatable {
         told = doc?["told"]?.string
         kept = doc?["kept"]?.string
         asks = doc?["asks"]?.string
+        outputOf = doc?["outputOf"]?.string
+        sectioned = !(doc?["sections"]?.array?.isEmpty ?? true)
         resolved = doc?["resolved"]?.bool == true
     }
 
@@ -90,10 +94,11 @@ struct QueuePanes: Equatable {
     let entries: String
     let entry: String
     let type: String
+    var ended: String?
 
-    var ids: [String] { [entries, entry] }
+    var ids: [String] { [entries] + (ended.map { [$0] } ?? []) + [entry] }
 
-    var mark: JSON { ["tab": .string(tab), "panes": [.string(entries), .string(entry)], "type": .string(type)] }
+    var mark: JSON { ["tab": .string(tab), "panes": .array(ids.map { .string($0) }), "entry": .string(entry), "type": .string(type)] }
 }
 
 @MainActor
@@ -189,6 +194,12 @@ final class MergeQueuePage: NSView {
 
     var entries: [QueueEntry] { shown ?? [] }
     var selected: QueueEntry? { entries.first { $0.id == picked } ?? entries.first }
+
+    var endedShown: (entry: String, path: String, version: String)? {
+        guard let entry = selected, entry.live, entry.sectioned, let kept = entry.kept else { return nil }
+        if case .log = entryShown { return nil }
+        return (entry.id, kept, entry.outputOf ?? "")
+    }
 
     var entryShown: QueueShown {
         guard let entry = selected else { return .note(shown == nil ? "" : "Nothing is merging. Tell a ready task's agent to merge and it shows here.") }

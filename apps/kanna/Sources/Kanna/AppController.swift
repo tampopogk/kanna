@@ -170,9 +170,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return reply(["ok": false, "error": ["message": "not connected to the daemon"]]) }
                 route(cmd, args) { answer in DispatchQueue.main.async { reply(answer) } }
             }
-            links.replay.read = { [weak self] path, machine, done in
-                self?.route("file.read", ["path": .string(path), "data": true], on: .some(machine)) { answer in
-                    DispatchQueue.main.async { done(answer["data"]?.string.flatMap { Data(base64Encoded: $0) }) }
+            links.replay.read = { [weak self] path, machine, from, done in
+                self?.route("file.read", ["path": .string(path), "data": true, "from": .number(Double(from)), "bytes": .number(Double(Replay.page))], on: .some(machine)) { answer in
+                    DispatchQueue.main.async { done(answer["data"]?.string.flatMap { Data(base64Encoded: $0) }, Int(answer["size"]?.number ?? 0)) }
                 }
             }
             terminals = ExternalIOBackend(runtime: runtime, link: links)
@@ -756,9 +756,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let controller else { return }
             redraw(controller)
         }
-        controller.onDivider = { [weak self] divider, share in
+        controller.onDivider = { [weak self, weak controller] divider, share in
             if let self, divider.tab.hasPrefix("queue-tab-") {
-                physical.setQueueShare(id, share)
+                if divider.path.isEmpty { physical.setQueueShare(id, share) } else { controller?.queueEndedShare = share }
                 restate()
                 return refresh()
             }

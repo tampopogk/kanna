@@ -23,9 +23,18 @@ extension AppController {
             guard case .object(var shown) = window, let id = shown["id"]?.string, shown["dock"]?["pane"]?.string == nil, let controller = controllers[id], let panes = controller.queuePanes else { return window }
             let share = physical.queueShare(id)
             let top: JSON = ["pane": .string(panes.entries), "type": "queue", "size": .number(share)]
-            let bottom: JSON = ["pane": .string(panes.entry), "type": .string(panes.type), "size": .number(1 - share)]
+            let below = controller.queueEndedShare
+            let ended: JSON? = panes.ended.map { ["pane": .string($0), "type": "term", "size": .number(below)] }
+            let entry: JSON = ["pane": .string(panes.entry), "type": .string(panes.type), "size": .number(ended == nil ? 1 - share : 1 - below)]
+            let bottom: JSON = ended.map { ["split": "column", "children": [$0, entry], "size": .number(1 - share)] } ?? entry
             let lead = shown["lead"]?["pane"] ?? .null
-            let focus = controller.queueFocus.map { $0 == .entries ? top : bottom }
+            let focus: JSON? = controller.queueFocus.map { role in
+                switch role {
+                case .entries: top
+                case .entry: entry
+                case .ended: ended ?? entry
+                }
+            }
             let zoom = shown["zoomed"]?.string != nil
             shown["queue"] = panes.mark
             shown["focused"] = focus?["pane"] ?? lead
@@ -51,6 +60,7 @@ extension AppController {
         if queueTimer == nil { loadQueue(controller) }
         controller.queuePage.show(controller.queue)
         let entry = controller.queueEntry
+        if let ended = controller.queueEnded { shows(Replay.id(ended.path, on: controller.queueMachine, version: ended.stamp), in: ended.id) }
         guard let path = entry.path else { return }
         if entry.type == "term" { return shows(Replay.id(path, on: controller.queueMachine), in: entry.id) }
         guard !contents.shows(entry.id) else { return }
@@ -60,7 +70,7 @@ extension AppController {
     func queuePanes(holding pane: String) -> (controller: WindowController, role: WindowController.QueueRole)? {
         for controller in controllers.values {
             guard let panes = controller.queuePanes, panes.ids.contains(pane) else { continue }
-            return (controller, pane == panes.entries ? .entries : .entry)
+            return (controller, pane == panes.entries ? .entries : pane == panes.ended ? .ended : .entry)
         }
         return nil
     }

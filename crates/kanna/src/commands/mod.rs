@@ -24,6 +24,7 @@ pub mod pipeline;
 pub mod project;
 pub mod projects;
 pub mod phone;
+pub mod queue;
 pub mod quiz;
 pub mod raw;
 pub mod read;
@@ -133,6 +134,7 @@ pub static COMMANDS: &[Command] = &[
     diagrams::COMMAND,
     pipeline::COMMAND,
     run::COMMAND,
+    queue::COMMAND,
     status::COMMAND,
     toast::COMMAND,
     serial::COMMAND,

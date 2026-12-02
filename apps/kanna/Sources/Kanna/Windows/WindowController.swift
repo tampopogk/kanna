@@ -23,7 +23,8 @@ final class WindowController: NSObject, NSWindowDelegate {
     let schedulesPage = SchedulesPage()
     let queuePage = MergeQueuePage()
     let queueNote = QueueNote()
-    enum QueueRole { case entries, entry }
+    enum QueueRole { case entries, entry, ended }
+    var queueEndedShare = 0.4
     var queueFocus: QueueRole?
     var queueMachine: String?
     private var splitTab: String?
@@ -173,11 +174,11 @@ final class WindowController: NSObject, NSWindowDelegate {
         let queued = state["queue"]
         let fixed = queued?["panes"]?.array?.compactMap(\.string) ?? []
         splitTab = queued?["tab"]?.string ?? tab
-        if fixed.count == 2 {
+        if fixed.count >= 2 {
             _ = panes.view(fixed[0], type: "queue", holding: queuePage)
             if queued?["type"]?.string == "note" {
                 if case .note(let text) = queuePage.entryShown { queueNote.text = text }
-                _ = panes.view(fixed[1], type: "note", holding: queueNote)
+                _ = panes.view(queued?["entry"]?.string ?? fixed[fixed.count - 1], type: "note", holding: queueNote)
             }
         }
         tabBar.show(state, pages: pages, page: pageShown, counts: merging.isEmpty ? [:] : [MergeQueuePage.title: merging.count])
@@ -245,10 +246,16 @@ final class WindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    var queueEnded: (id: String, path: String, stamp: String)? {
+        guard let ended = queuePage.endedShown else { return nil }
+        let stamp = String(ended.version.utf8.reduce(UInt32(5381)) { ($0 &* 33) &+ UInt32($1) }, radix: 36)
+        return ("term-mqe\(ended.entry.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })\(stamp)", ended.path, stamp)
+    }
+
     var queuePanes: QueuePanes? {
         guard pageShown == MergeQueuePage.title else { return nil }
         let entry = queueEntry
-        return QueuePanes(tab: "queue-tab-\(id)", entries: "queue-\(id)", entry: entry.id, type: entry.type)
+        return QueuePanes(tab: "queue-tab-\(id)", entries: "queue-\(id)", entry: entry.id, type: entry.type, ended: queueEnded?.id)
     }
 
     private func arrange(_ dock: JSON?, zoomed: Zoom?) {
