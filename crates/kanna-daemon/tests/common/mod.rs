@@ -83,6 +83,15 @@ impl Instance {
         wait_for("the daemon's socket", || UnixStream::connect(self.socket()).is_ok());
     }
 
+    pub fn start_again_within(&mut self, wait: Duration) {
+        self.daemon = spawn_daemon(&self.dir, &self.env);
+        let deadline = Instant::now() + wait;
+        while UnixStream::connect(self.socket()).is_err() {
+            assert!(Instant::now() < deadline, "timed out waiting for the daemon's socket: {}", self.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     pub fn start_on(&mut self, listener: std::os::fd::OwnedFd) {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;

@@ -12,6 +12,7 @@ mod builds;
 mod build_queue;
 mod cli;
 mod guests;
+mod holder;
 mod instance_move;
 mod ios_apps;
 mod tasks;
@@ -74,7 +75,7 @@ use kanna_mux::json::{Map, Value};
 use host::Host;
 use kanna_build::Build;
 use kanna_mux::json::json;
-use kanna_mux::{Brand, Core, Instance, SocketServer, DEFAULT_NAME};
+use kanna_mux::{Brand, Core, Hold, Instance, SocketServer, DEFAULT_NAME};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -103,6 +104,16 @@ serves on that listening socket, which the app keeps, instead of binding one.
 const APP_TIMEOUT: Duration = Duration::from_secs(10);
 
 const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+const HOLDER_PROBE_WAIT: Duration = Duration::from_secs(2);
+
+const HOLDER_GRACE: Duration = Duration::from_secs(15);
+
+const STEP_DOWN_WAIT: Duration = Duration::from_secs(10);
+
+const KILL_WAIT: Duration = Duration::from_secs(3);
+
+const SOCKET_CHECK: Duration = Duration::from_secs(2);
 const LISTEN_FD: &str = "KANNA_LISTEN_FD";
 
 const STOP_GRACE: libc::c_uint = 5;
@@ -263,7 +274,7 @@ fn run() -> Result<(), String> {
         tasks::serve_codex_remotely(&helper, &state_dir);
     }
     std::fs::create_dir_all(&state_dir).map_err(|e| format!("can't make {}: {e}", state_dir.display()))?;
-    let (_lock, waited) = lock(&state_dir)?;
+    let (_lock, waited) = lock(&state_dir, &socket)?;
     let marker = state_dir.join(SHUTDOWN_MARKER);
     if marker.exists() && (waited || started_before(&marker)) {
         log!("kanna-daemon: the daemon before it shut this Kanna down while it waited; not starting");
@@ -884,6 +895,7 @@ fn run() -> Result<(), String> {
 
     let mut failure = None;
     let mut shutdown: Option<Shutdown> = None;
+    let mut socket_check = Instant::now() + SOCKET_CHECK;
     let begin = |why: &str, shutdown: &mut Option<Shutdown>| {
         if shutdown.is_some() {
             return;
@@ -900,6 +912,12 @@ fn run() -> Result<(), String> {
         if signal != 0 {
             log!("kanna-daemon: stopping (signal {signal})");
             break;
+        }
+        if shutdown.is_none() && Instant::now() >= socket_check {
+            socket_check = Instant::now() + SOCKET_CHECK;
+            if !check_socket(&server, &app) {
+                break;
+            }
         }
         if let Some(Shutdown::App(by)) = shutdown {
             if !app.attached_here() || Instant::now() >= by {
@@ -939,7 +957,7 @@ fn run() -> Result<(), String> {
         } else {
             Some(Instant::now() + Duration::from_millis(100))
         };
-        let deadline = [app.next_deadline(), ticks, layout.next_deadline(), crashes.next_deadline()].into_iter().flatten().min();
+        let deadline = [app.next_deadline(), ticks, layout.next_deadline(), crashes.next_deadline(), Some(socket_check)].into_iter().flatten().min();
         perf::since("loop.chores", chores);
         runtime::check("the loop's chores", chores.elapsed());
         let event = match deadline {
@@ -1186,6 +1204,27 @@ fn run() -> Result<(), String> {
     }
 }
 
+fn check_socket(server: &SocketServer, app: &AppLink) -> bool {
+    match server.check() {
+        Hold::Ours | Hold::Unsure => true,
+        Hold::Gone => match server.rebind() {
+            Ok(()) => {
+                log!("kanna-daemon: {} wasn't this daemon's socket any more (removed, or left by a daemon that's gone); bound it again", server.path);
+                app.socket_rebound(server.listener());
+                true
+            }
+            Err(error) => {
+                log!("kanna-daemon: {} isn't this daemon's socket any more and it can't bind it again ({}); stepping down, leaving the terminals in the keeper for the next daemon", server.path, error.message);
+                false
+            }
+        },
+        Hold::Taken => {
+            log!("kanna-daemon: {} is another listener's now; stepping down, leaving the terminals in the keeper for the next daemon", server.path);
+            false
+        }
+    }
+}
+
 fn request_name(request: &Value) -> String {
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("?");
     match request.get("args").and_then(|args| args.get("action")).and_then(Value::as_str) {
@@ -1234,11 +1273,10 @@ fn app_bundle() -> Option<PathBuf> {
     (helpers.file_name()? == "Helpers" && contents.file_name()? == "Contents" && app.extension()? == "app").then(|| app.to_path_buf())
 }
 
-fn lock(state_dir: &Path) -> Result<(std::fs::File, bool), String> {
-    use std::os::fd::AsRawFd;
+fn lock(state_dir: &Path, socket: &Path) -> Result<(std::fs::File, bool), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = state_dir.join("daemon.lock");
-    let file = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -1247,17 +1285,64 @@ fn lock(state_dir: &Path) -> Result<(std::fs::File, bool), String> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(&path)
         .map_err(|e| format!("can't open {}: {e}", path.display()))?;
-    let deadline = Instant::now() + LOCK_WAIT;
-    let mut waited = false;
-    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        if Instant::now() >= deadline {
-            let other = std::fs::read_to_string(state_dir.join("daemon.pid")).unwrap_or_default();
-            return Err(format!("another daemon (pid {}) uses {}", other.trim(), state_dir.display()));
+    let waited = !try_lock(&file, Duration::ZERO);
+    if waited && !try_lock(&file, LOCK_WAIT) {
+        take_over(&mut file, &path, state_dir, socket)?;
+    }
+    holder::record(&mut file, socket);
+    Ok((file, waited))
+}
+
+fn take_over(file: &mut std::fs::File, path: &Path, state_dir: &Path, socket: &Path) -> Result<(), String> {
+    let pid = loop {
+        let holder = holder::recorded(file, state_dir);
+        let other = format!("another daemon (pid {}) uses {}", holder.pid.map_or_else(|| "?".into(), |pid| pid.to_string()), state_dir.display());
+        let Some(serves) = holder.socket.or_else(|| (socket.parent() == Some(state_dir)).then(|| socket.to_path_buf())) else {
+            return Err(other);
+        };
+        let answer = kanna_mux::probe(&serves.to_string_lossy(), HOLDER_PROBE_WAIT);
+        if matches!(answer, kanna_mux::Probe::Answered(_)) || state_dir.join(SHUTDOWN_MARKER).exists() {
+            return Err(other);
         }
-        waited = true;
+        let Some(pid) = holder.pid.filter(|pid| holder::is_daemon_of(*pid, path)) else {
+            return Err(format!("{other}, and nothing answers on {}; it isn't a {} holding this folder, so it's left alone", serves.display(), holder::DAEMON));
+        };
+        let age = lifeline::age_of(pid).unwrap_or_default();
+        if age >= HOLDER_GRACE {
+            log!("kanna-daemon: the daemon holding {} (pid {pid}) doesn't answer on {}; telling it to step down", state_dir.display(), serves.display());
+            break pid;
+        }
+        if try_lock(file, HOLDER_GRACE - age) {
+            return Ok(());
+        }
+    };
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    if !try_lock(file, STEP_DOWN_WAIT) {
+        if !holder::is_daemon_of(pid, path) {
+            return Err(format!("another daemon uses {} after its holder (pid {pid}) was told to step down", state_dir.display()));
+        }
+        log!("kanna-daemon: the daemon (pid {pid}) didn't step down in {}s; killing it", STEP_DOWN_WAIT.as_secs());
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        if !try_lock(file, KILL_WAIT) {
+            return Err(format!("the daemon (pid {pid}) still holds {} after it was killed", state_dir.display()));
+        }
+    }
+    log!("kanna-daemon: took over {} from the daemon (pid {pid}) nothing could reach", state_dir.display());
+    Ok(())
+}
+
+fn try_lock(file: &std::fs::File, wait: Duration) -> bool {
+    use std::os::fd::AsRawFd;
+    let deadline = Instant::now() + wait;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Ok((file, waited))
 }
 
 fn started_before(file: &Path) -> bool {
