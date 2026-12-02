@@ -101,6 +101,13 @@ A session Kanna named may have no conversation yet: claude writes its transcript
 
 The commands here ask permission; with [`agents.prompts`](settings.md#agent-prompts) set to `"skip"`, each also gets its agent's flag for not asking (`--dangerously-skip-permissions`, `--yolo`), planners' too.
 
+### A parked Claude
+
+Claude Code can move a conversation into a background job (`←` on an empty prompt, or `/background`), which a claude under Claude's daemon runs as a fork with a session of its own ([agent messaging](agent-messaging.md#6-a-parked-claude)). The session Kanna gave the task (`--session-id`) then holds only the conversation from before the move: `claude --resume OLD` reopens that, without what the job did.
+
+- **The job's session replaces the task's** as soon as Kanna sees the move (the job entry's `sessionId`), in the task's row and its pane's resuming command, with a `session` event saying `why: moved`. Moved again, the newer job's replaces it.
+- **Stop and Done end the job first** (`claude stop JOB`, which keeps its conversation), then quit the terminal's claude with `/exit`: `/exit` alone would leave the job running outside Kanna. The next start resumes the job's session in the foreground, the whole conversation in it.
+
 **After the keeper is lost** (the Mac restarts), a task whose agent was running resumes the same way without being asked; one that was stopped stays stopped ([agents after the keeper is lost](keeper-loss.md)).
 
 **`kanna restart PANE`** replies with the pane's command cut to its first 80 characters on one line, so an agent's pane doesn't print its whole first message.
@@ -138,6 +145,8 @@ Opencode starts again with its first message, its conversation lost, when no ses
 | `kanna task edit TASK --after TASK,…\|none` | Change what a Shelf task waits for |
 | `kanna task start TASK` | Run a task where it is: a Shelf task gets its worktree, agent and first message and stays on the Shelf; a stopped task's agent comes back, resuming its conversation |
 | `kanna task stop [TASK]` | End a task's agent and hang up its terminals, leaving it where it is with its tabs as they are (default: the one you're in) |
+| `kanna task yield` | From a Shelf task's own terminal: stop it at its turn's end as `yielded`, freeing its runner ([asking for a runner back](shelf-runners.md#3-asking-for-a-runner-back)) |
+| `kanna task wait TEXT` | From a Shelf task's own terminal: keep its runner for TEXT, shown on its row, and be asked again after twice as long |
 | `kanna task pick TASK` | Move a Shelf task to the Desk of the CLI's instance's app, starting it if it's stopped; refused when that Desk holds three of its project's |
 | `kanna task name [TASK] NAME` | Rename a task (default: the one you're in), running or on the Shelf (`task-3f9a`); a Shelf task starts with the new name |
 | `kanna task list [QUERY] [--all] [--include-done]` | The caller's repo's tasks (`--all`: every repo's), the Desk's then the Shelf's, under headings: ID, name, state (working, idle, needs you, stopped, blocked, merged, replied), and an agent other than the default, another repo, what it waits for, how long ago a Desk task was last active ([task list](task-list.md)); with QUERY, only those where every word starts the task's ID or is its agent's pane ID, or is in its name, first message or branch, and a done task's ID alone says when it was done ([Shelf search](shelf-search.md#cli)); `--include-done` adds done tasks from [`kanna.db`](database.md) under a third heading, Done, newest first, each one line ending `done 3d ago`: with QUERY every one that matches, without it the 5 done last and how many more there are; other machines' tasks in the repo come under Other machines, each ending `on MACHINE`, and a task two machines ran while apart ends `ran twice: mbp, vm` ([machine tasks §2](machine-tasks.md#2-owners-and-grants)) |

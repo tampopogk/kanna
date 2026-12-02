@@ -76,6 +76,16 @@ struct ShelfTask: Equatable {
     var failed: String? = nil
     var running = false
     var failedEntry: String? = nil
+    var holding: String? = nil
+
+    static func holding(_ entry: JSON, running: Bool, status: String?) -> String? {
+        guard running else { return entry["stopped"]?.string == "yielded" ? "yielded its runner" : nil }
+        guard status == "idle" else { return nil }
+        if let reason = entry["holding"]?["for"]?.string { return "idle, waiting for " + reason }
+        guard case .array(let on)? = entry["holding"]?["on"] else { return nil }
+        let names = on.compactMap(\.string)
+        return names.isEmpty ? nil : "idle, waiting on " + names.joined(separator: ", ")
+    }
 
     static func stack(_ entry: JSON) -> String? {
         func names(_ key: String) -> String {
@@ -153,6 +163,7 @@ struct QueueSpot: Equatable {
     let position: Int
     let state: String
     var stage: String? = nil
+    var label: String? = nil
     var since: Double? = nil
     var after: String? = nil
     var main: String? = nil
@@ -165,6 +176,7 @@ struct QueueSpot: Equatable {
         position = Int(entry["position"]?.number ?? 0)
         self.state = state
         stage = entry["stage"]?.string
+        label = entry["label"]?.string
         since = entry["since"]?.number
         after = entry["afterName"]?.string ?? entry["after"]?.string
         main = entry["main"]?.string
@@ -177,7 +189,7 @@ struct QueueSpot: Equatable {
         let main = self.main ?? "main"
         switch state {
         case "testing":
-            let stage = self.stage.flatMap { $0 == "test" ? nil : $0 } ?? "testing"
+            let stage = label ?? self.stage ?? "testing"
             return "\(stage) on \(main) + its branch · \(DeskTask.ago(since).replacingOccurrences(of: "now", with: "just started"))"
         case "landing": return why.map { "landing · waits: \($0)" } ?? "landing on \(main)"
         default: return after.map { "waiting · tested on top of \u{201C}\($0)\u{201D}" } ?? "waiting"
@@ -1237,6 +1249,9 @@ private final class ShelfRow: NSView {
         if let failed = task.failed {
             detail.append(NSAttributedString(string: "merge failed", attributes: [.font: small, .foregroundColor: NSColor.systemRed]))
             detail.append(NSAttributedString(string: " · \(failed) · its agent has the reasons · ", attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        if let holding = task.holding {
+            detail.append(NSAttributedString(string: holding + " · ", attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor]))
         }
         if let stack = task.stack {
             let color: NSColor = stack.hasPrefix("ready") ? .systemGreen : stack.hasPrefix("merges") ? .secondaryLabelColor : .systemOrange

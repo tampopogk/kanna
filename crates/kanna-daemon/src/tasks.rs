@@ -20,6 +20,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod comment_targets;
+mod holding;
 mod instance;
 mod merging;
 mod moving;
@@ -27,6 +28,7 @@ mod phone;
 mod workers;
 
 pub use workers::{Offer, Placed};
+use holding::{Contended, Holding, YIELDED};
 
 pub use instance::MoveHooks;
 pub use phone::{Note, ProjectRecord};
@@ -274,6 +276,14 @@ pub fn task_agent(files: &[PathBuf]) -> String {
     configured(repos, "tasks", "agent", known, "an agent Kanna knows (claude, codex, opencode, agy): a repo's file can't name a command")
         .or_else(|| configured(std::slice::from_ref(mine), "tasks", "agent", any, "an agent or a command"))
         .unwrap_or_else(|| DEFAULT_AGENT.into())
+}
+
+pub fn stage_agent_name(files: &[PathBuf], agent: &str) -> String {
+    if agent != kanna_pipe::REPO_AGENT {
+        return agent.into();
+    }
+    let named = task_agent(files);
+    if kanna_pipe::AGENTS.contains(&named.as_str()) { named } else { DEFAULT_AGENT.into() }
 }
 
 pub fn pipeline_agent(files: &[PathBuf], agent: &str) -> String {
@@ -889,6 +899,8 @@ struct Starting {
 
 type Then = Box<dyn FnOnce(Option<String>)>;
 
+pub type StopJob = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
 struct Quitting {
     agent: String,
     by: Instant,
@@ -1026,6 +1038,8 @@ pub struct Tasks {
     pub permissions: RefCell<Option<Box<dyn Fn(&str) -> Option<&'static str>>>>,
     pub line_mode: RefCell<Option<Box<dyn Fn(&str) -> bool>>>,
     pub background: RefCell<Option<Box<dyn Fn(&str) -> Option<Vec<Process>>>>>,
+    pub parked_job: RefCell<Option<Box<dyn Fn(&str) -> Option<(String, StopJob)>>>>,
+    unparking: RefCell<HashMap<String, Vec<Then>>>,
     warned: RefCell<HashMap<String, String>>,
     delivering: RefCell<HashSet<String>>,
     posting: RefCell<HashMap<u64, (String, Vec<Message>, Channel)>>,
@@ -1061,6 +1075,9 @@ pub struct Tasks {
     following: RefCell<HashSet<PathBuf>>,
     news: RefCell<News>,
     ending: RefCell<HashMap<String, Option<String>>>,
+    picking: RefCell<HashSet<String>>,
+    holding: RefCell<HashMap<String, Holding>>,
+    contended: RefCell<Contended>,
     moving_instance: RefCell<Option<String>>,
     pub move_hooks: RefCell<Option<instance::MoveHooks>>,
     hosted: workers::Hosted,
@@ -1219,6 +1236,8 @@ impl Tasks {
             permissions: RefCell::default(),
             line_mode: RefCell::default(),
             background: RefCell::default(),
+            parked_job: RefCell::default(),
+            unparking: RefCell::default(),
             on_warn: RefCell::default(),
             on_close: RefCell::default(),
             run_of: RefCell::default(),
@@ -1257,6 +1276,9 @@ impl Tasks {
             following: RefCell::default(),
             news: RefCell::default(),
             ending: RefCell::default(),
+            picking: RefCell::default(),
+            holding: RefCell::default(),
+            contended: RefCell::default(),
             moving_instance: RefCell::default(),
             move_hooks: RefCell::default(),
             hosted: workers::Hosted::default(),
@@ -1479,6 +1501,7 @@ impl Tasks {
         if entry.queued.is_some() {
             value["queue"] = self.queue_info(entry);
         }
+        value["holding"] = self.holding_of(entry).unwrap_or(Value::Null);
         value
     }
 
@@ -2153,7 +2176,7 @@ impl Tasks {
     }
 
     fn ending(&self, pane: &str) -> bool {
-        self.quitting.borrow().contains_key(pane) || self.stopping.borrow().contains(pane) || self.tearing_down.borrow().contains_key(pane)
+        self.quitting.borrow().contains_key(pane) || self.unparking.borrow().contains_key(pane) || self.stopping.borrow().contains(pane) || self.tearing_down.borrow().contains_key(pane)
     }
 
     fn record_status(&self, pane: &str, status: &str) {
@@ -2256,6 +2279,42 @@ impl Tasks {
         }
     }
 
+    pub fn moved(&self, pane: &str, session: &str) {
+        let replace = |entry: &mut Entry| (entry.session.as_deref() != Some(session)).then(|| {
+            entry.session = Some(session.to_string());
+            entry.clone()
+        });
+        let waiting = self.entries.borrow_mut().iter_mut().find(|e| e.held.as_deref() == Some(pane)).and_then(|e| replace(e)).map(|e| (e, Place::Shelf));
+        let found = waiting.or_else(|| {
+            let mut running = self.running.borrow_mut();
+            let r = running.iter_mut().find(|r| r.pane == pane)?;
+            let place = r.place;
+            replace(&mut r.entry).map(|e| (e, place))
+        });
+        if let Some((entry, place)) = found {
+            log!("kanna-daemon: {}'s claude in {pane} moved its conversation into a background job, so it resumes session {session}", entry.id);
+            let _ = self.store(&entry, place, Some(pane), Some(Change::new("session").by(Some("daemon")).with("session", json!(session)).with("why", json!("moved"))));
+            if let Some(found) = self.entries.borrow_mut().iter_mut().find(|e| e.id == entry.id) {
+                found.session = entry.session.clone();
+            }
+            if let Some(core) = self.core.upgrade() {
+                core.set_command(pane, entry.command(None));
+            }
+            return;
+        }
+        if !self.planners().iter().any(|p| p == pane) {
+            return;
+        }
+        let Some(core) = self.core.upgrade() else { return };
+        let Some(key) = project(core.pane(pane).and_then(|p| p.cwd).as_deref()).map(|p| p.to_string_lossy().into_owned()) else { return };
+        let Some(mut kept) = self.db.planner(&key).ok().flatten().filter(|k| string(k, "pane") == Some(pane) && string(k, "session") != Some(session)) else { return };
+        log!("kanna-daemon: the planner in {pane} moved its conversation into a background job, so {key}'s planner resumes session {session}");
+        kept["session"] = json!(session);
+        if let Err(error) = self.db.put_planner(&key, &kept) {
+            log!("kanna-daemon: can't keep {key}'s planner: {error}");
+        }
+    }
+
     fn resumed(self: &Rc<Self>, mut entry: Entry, then: impl FnOnce(&Rc<Tasks>, Entry) + 'static) {
         if !entry.looks_for_session() {
             return then(self, entry);
@@ -2309,8 +2368,9 @@ impl Tasks {
             let mut turns = self.turns.borrow_mut();
             let quitting = self.quitting.borrow();
             let finishing = self.finishing.borrow();
+            let unparking = self.unparking.borrow();
             for (pane, _) in &running {
-                if !quitting.contains_key(pane) && !finishing.contains_key(pane) {
+                if !quitting.contains_key(pane) && !finishing.contains_key(pane) && !unparking.contains_key(pane) {
                     turns.entry(pane.clone()).or_insert_with(|| {
                         let mut turn = Turn::underway();
                         turn.see(core.pane(pane).and_then(|p| p.status).as_deref().and_then(Status::parse), now);
@@ -2375,9 +2435,13 @@ impl Tasks {
         let events = self.flush_thread_events(&core, now);
         let mail = self.deliver(&core, now);
         self.look_for_background(now);
+        self.ask_holders(&running, now);
         let over: Vec<(String, Status)> = self.turns.borrow().iter().filter(|(pane, _)| !(self.has_mail(pane) && self.ready.borrow().get(*pane).is_some_and(|r| r.at().is_some()))).filter(|(pane, _)| !self.setting_up.borrow().contains_key(*pane)).filter_map(|(pane, turn)| turn.ended(now).map(|why| (pane.clone(), why))).collect();
         for (pane, why) in over {
             let Some((_, entry)) = running.iter().find(|(p, _)| *p == pane) else { continue };
+            if self.picking.borrow().contains(&entry.id) {
+                continue;
+            }
             if runners(&config_files(Path::new(&entry.repo))) == 0 {
                 self.turns.borrow_mut().insert(pane, Turn::default());
                 continue;
@@ -2399,7 +2463,8 @@ impl Tasks {
         let setups = (!self.setting_up.borrow().is_empty()).then(|| now + SETUP_EVERY);
         let news = self.tell_planners(now);
         let workers = self.tick_workers();
-        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, Some(self.sync_at.get())].into_iter().flatten().min()
+        let asks = self.next_ask(now);
+        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, asks, Some(self.sync_at.get())].into_iter().flatten().min()
     }
 
     fn look_for_background(&self, now: Instant) {
@@ -2407,6 +2472,7 @@ impl Tasks {
         for pane in quiet {
             let Some(found) = self.background.borrow().as_ref().and_then(|background| background(&pane)) else { continue };
             let started = self.turns.borrow_mut().get_mut(&pane).is_some_and(|turn| turn.background(!found.is_empty(), now));
+            self.held_by(&pane, &found, started, now);
             if !started {
                 continue;
             }
@@ -2483,7 +2549,28 @@ impl Tasks {
         self.finishing.borrow_mut().insert(pane.to_string(), Finishing { agent, turn: Turn::underway(), by, then: vec![Box::new(then)] });
     }
 
-    fn end_agent_then(self: &Rc<Self>, pane: &str, agent: &str, mut then: Vec<Then>) {
+    fn end_agent_then(self: &Rc<Self>, pane: &str, agent: &str, then: Vec<Then>) {
+        if let Some(waiting) = self.unparking.borrow_mut().get_mut(pane) {
+            return waiting.extend(then);
+        }
+        let parked = (!self.quitting.borrow().contains_key(pane)).then(|| self.parked_job.borrow().as_ref().and_then(|parked| parked(pane))).flatten();
+        let Some((job, stop)) = parked else { return self.quit_agent(pane, agent, then) };
+        log!("kanna-daemon: {agent} in {pane} moved its conversation into background job {job}, so the job stops first");
+        self.turns.borrow_mut().remove(pane);
+        self.unparking.borrow_mut().insert(pane.to_string(), then);
+        let (this, pane, agent) = (Rc::downgrade(self), pane.to_string(), agent.to_string());
+        crate::runtime::spawn("stopping a parked claude's job", async move {
+            let stopped = crate::runtime::off_loop(stop).await.unwrap_or_else(|| Err("the daemon is stopping".into()));
+            let Some(this) = this.upgrade() else { return };
+            if let Err(error) = stopped {
+                log!("kanna-daemon: can't stop background job {job} of {agent} in {pane}: {error}");
+            }
+            let then = this.unparking.borrow_mut().remove(&pane).unwrap_or_default();
+            this.quit_agent(&pane, &agent, then);
+        });
+    }
+
+    fn quit_agent(self: &Rc<Self>, pane: &str, agent: &str, mut then: Vec<Then>) {
         if let Some(finishing) = self.finishing.borrow_mut().remove(pane) {
             then.extend(finishing.then);
         }
@@ -2693,6 +2780,7 @@ impl Tasks {
         let mut busy = taken.len() + self.hosted_workers();
         let mut limits: HashMap<String, (usize, usize)> = HashMap::new();
         let mut queue: Vec<(Hlc, String, Candidate)> = Vec::new();
+        let mut short: Vec<String> = Vec::new();
         for repo in repos {
             let slots = runners(&config_files(Path::new(&repo)));
             if slots == 0 || self.placed(&repo).is_err() {
@@ -2710,6 +2798,7 @@ impl Tasks {
             }
             let Some((in_repo, slots)) = limits.get_mut(&repo) else { continue };
             if (busy >= total || *in_repo >= *slots) && !self.told_by_you(&candidate) {
+                short.push(repo);
                 continue;
             }
             busy += 1;
@@ -2761,6 +2850,9 @@ impl Tasks {
                 }
             }
         }
+        let waiting = short.into_iter().filter_map(|repo| limits.get(&repo).map(|(in_repo, slots)| (repo, *in_repo, *slots))).collect();
+        *self.contended.borrow_mut() = Contended { free_one: busy.saturating_sub(1) < total, waiting };
+        self.ask_holders(&self.running_on_shelf(core), now);
     }
 
     fn candidates(&self, core: &CoreHandle, repo: &str, mine: &[&Entry], starting: &HashSet<String>, machines: &Roster, heard: bool, asked: &HashSet<String>, now: Instant) -> Vec<(Hlc, Candidate)> {
@@ -2955,6 +3047,8 @@ impl Tasks {
                     Some("done") => this.done(&args, responder),
                     Some("start") => this.start(&args, responder),
                     Some("stop") => this.stop(&args, responder),
+                    Some("yield") => this.yield_runner(&args, responder),
+                    Some("wait") => responder.reply(this.wait_on(&args)),
                     Some("setup") => this.setup(&args, responder),
                     Some("pick") => this.pick(&args, responder),
                     Some("shelve") => this.shelve(&args, responder),
@@ -2973,7 +3067,7 @@ impl Tasks {
                     Some("subscribe") => responder.reply(this.subscribe(&args, true)),
                     Some("unsubscribe") => responder.reply(this.subscribe(&args, false)),
                     Some("hearing") => responder.reply(this.hearing(&args)),
-                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, setup, pick, shelve, plan, planner, events, activated, looked, send, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
+                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
                 }
             }),
         );
@@ -3645,7 +3739,7 @@ impl Tasks {
             let same = self.unread.borrow().get(&pane).is_some_and(|(channel, _)| self.channel(&pane).as_ref() == Some(channel));
             if !same {
                 self.unread.borrow_mut().remove(&pane);
-                log!("kanna-daemon: {pane}'s agent ended before its turn did, so the messages it hadn't read go again");
+                log!("kanna-daemon: {pane}'s agent changed its door before its turn ended (it ended, or Claude moved its conversation), so the messages it hadn't read go again");
             } else if self.ready.borrow().get(&pane).is_some_and(|r| r.status() == Some(Status::Idle)) {
                 if let Some((_, list)) = self.unread.borrow_mut().remove(&pane) {
                     self.took(&pane, &list);
@@ -3831,7 +3925,8 @@ impl Tasks {
         let entry = Entry { after, ..self.mint_from(args, Some(name), message, ids)? };
         self.store(&entry, Place::Shelf, None, Some(Change { to: Some(Place::Shelf), ..Change::new("made") }.by(entry.by.as_deref().or(who(args)))))?;
         let value = self.described(&entry);
-        insert_in_order(&mut self.entries.borrow_mut(), entry);
+        insert_in_order(&mut self.entries.borrow_mut(), entry.clone());
+        self.tell_made(&entry);
         self.changed();
         self.refill();
         Ok(Map::from_iter([("task".to_string(), value)]))
@@ -4100,7 +4195,8 @@ impl Tasks {
         if let Err(error) = self.store(&entry, Place::Done, None, Some(Change::new("done").moved(Place::Shelf, Place::Done).by(by.as_deref()).with("branch", opt(entry.folder.as_deref().and_then(branch_of).as_deref())))) {
             return responder.reply(Err(error));
         }
-        self.tell_planner(&entry, if entry.queued.is_some() { What::Landed } else { What::Ended { on_desk: false } }, by.as_deref());
+        let resolved = entry.queued.as_ref().and_then(|_| self.resolved_landing(&entry.id)).map(|merge| format!("its conflicts with main resolved by the queue{}", if merge.is_empty() { String::new() } else { format!(" in {}", &merge[..merge.len().min(8)]) }));
+        self.tell_planner_saying(&entry, if entry.queued.is_some() { What::Landed } else { What::Ended { on_desk: false } }, by.as_deref(), resolved);
         let short = self.short(&entry.id);
         self.take(&entry.id);
         if let Some(pane) = &entry.held {
@@ -4433,7 +4529,15 @@ impl Tasks {
             return responder.reply(Err(error));
         }
         let freed = string(args, "room").map(String::from);
-        self.room(entry, app, who(args).map(String::from), freed, Answer::To(responder));
+        let (this, id) = (Rc::downgrade(self), entry.id.clone());
+        self.picking.borrow_mut().insert(id.clone());
+        let answer = Answer::Then(Box::new(move |result| {
+            if let Some(this) = this.upgrade() {
+                this.picking.borrow_mut().remove(&id);
+            }
+            responder.reply(result)
+        }));
+        self.room(entry, app, who(args).map(String::from), freed, answer);
     }
 
     fn start(self: &Rc<Self>, args: &Value, responder: Responder) {
@@ -4500,6 +4604,7 @@ impl Tasks {
         let Some(reference) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
         let found = self.entries.borrow().iter().find(|e| e.id == reference).cloned();
         let by = who(args).map(String::from);
+        let yielded = string(args, "why") == Some(YIELDED);
         let this = Rc::downgrade(self);
         let end = move |task: String, pane: String, place: &'static str, responder: Responder| {
             let Some(this) = this.upgrade() else { return responder.reply(Err(gone())) };
@@ -4514,6 +4619,7 @@ impl Tasks {
                 "idle" => Some("finished"),
                 _ => None,
             });
+            let last = if yielded { Some(YIELDED) } else { last };
             let own = by.as_deref() == Some(pane.as_str());
             let responder = if own {
                 responder.reply(Ok(Map::from_iter([("task".to_string(), json!(task)), ("pane".to_string(), json!(pane)), ("place".to_string(), json!(place)), ("after_turn".to_string(), json!(true))])));
@@ -4529,7 +4635,8 @@ impl Tasks {
                     tasks.stopped_at(&pane, last);
                 }
                 let session = tasks.pane_entry(&pane).and_then(|e| e.session);
-                tasks.note(&pane, Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref())));
+                let change = Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref()));
+                tasks.note(&pane, if yielded { change.with("why", json!(YIELDED)) } else { change });
                 if let (Some(id), Some(on_stop)) = (tasks.task_of(&pane), tasks.on_stop.borrow().as_ref()) {
                     on_stop(&id);
                 }
@@ -4760,15 +4867,48 @@ impl Tasks {
         planners.iter().cloned().find(|pane| alive(&core, pane) && core.pane(pane).and_then(|p| project(p.cwd.as_deref())).is_some_and(|r| same_folder(&r, repo)))
     }
 
-    fn tell_planner(&self, entry: &Entry, what: What, by: Option<&str>) {
+    fn news_for(&self, entry: &Entry, what: What, by: Option<&str>) -> Option<desk_news::Item> {
         let planners = self.planners();
-        if self.planner_of(&entry.repo, &planners).is_none() {
-            return;
-        }
+        self.planner_of(&entry.repo, &planners)?;
         if by.is_some_and(|by| planners.iter().any(|p| p == by) && self.planner_of(&entry.repo, &[by.to_string()]).is_some()) {
-            return;
+            return None;
         }
-        self.news.borrow_mut().add(desk_news::Item::new(&entry.repo, &entry.id, &self.short(&entry.id), entry.name.as_deref(), what, Instant::now()));
+        Some(desk_news::Item::new(&entry.repo, &entry.id, &self.short(&entry.id), entry.name.as_deref(), what, Instant::now()))
+    }
+
+    fn tell_planner(&self, entry: &Entry, what: What, by: Option<&str>) {
+        self.tell_planner_saying(entry, what, by, None);
+    }
+
+    pub(crate) fn tell_planner_saying(&self, entry: &Entry, what: What, by: Option<&str>, detail: Option<String>) {
+        if let Some(item) = self.news_for(entry, what, by) {
+            self.news.borrow_mut().add(item.saying(detail));
+        }
+    }
+
+    pub(crate) fn resolved_landing(&self, task: &str) -> Option<String> {
+        let rows = self.db.queued(false).ok()?;
+        let row = rows.iter().rev().find(|q| q.task == task && q.state == "landed")?;
+        (row.doc.get("resolved") == Some(&Value::Bool(true))).then(|| row.doc.get("merge").and_then(Value::as_str).unwrap_or("").to_string())
+    }
+
+    fn tell_made(&self, entry: &Entry) {
+        let Some(item) = self.news_for(entry, What::Made, entry.by.as_deref()) else { return };
+        let after = entry.after.iter().map(|id| self.label(id)).collect();
+        self.news.borrow_mut().add(item.made(&self.maker(entry.by.as_deref()), after));
+    }
+
+    fn maker(&self, by: Option<&str>) -> String {
+        let Some(pane) = by else { return "you".into() };
+        let cwd = self.core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.cwd);
+        let task = self.task_of(pane).or_else(|| cwd.as_deref().and_then(|cwd| self.task_in_folder(Path::new(cwd))).map(|e| e.id));
+        if let Some(task) = task {
+            return self.label(&task);
+        }
+        match project(cwd.as_deref()).filter(|_| self.planners().iter().any(|p| p == pane)) {
+            Some(repo) => format!("the planner of {}", repo.file_name().map_or_else(|| repo.to_string_lossy(), |n| n.to_string_lossy())),
+            None => "you".into(),
+        }
     }
 
     fn tell_planners(&self, now: Instant) -> Option<Instant> {
@@ -5118,6 +5258,22 @@ impl Tasks {
             let entry = Entry { held: None, ..entry };
             let folder = entry.folder.clone().unwrap_or_default();
             let live = weak.upgrade().is_some_and(|core| alive(&core, &pane));
+            let quitting = live && this.quitting_now(&pane);
+            if quitting {
+                let id = entry.id.clone();
+                let picked = this.started(&pane, entry, &app, by.as_deref()).map(|_| app.clone());
+                log!("kanna-daemon: {id} is on {app}'s Desk while its agent quits, so it starts again once it has");
+                let again = Rc::downgrade(&this);
+                return this.after_quit(&pane.clone(), move |session| {
+                    let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
+                    this.keep_session(&pane, session);
+                    let Some(entry) = this.pane_entry(&pane) else { return responder.reply(Err(not_found(&id))) };
+                    this.resumed(entry, move |this, entry| {
+                        let command = this.again(&entry);
+                        this.start_on_desk(pane, entry.id, folder, picked, command, responder)
+                    });
+                });
+            }
             let place = move |this: &Rc<Tasks>, entry: Entry| {
                 let command = (!live).then(|| this.again(&entry));
                 let id = entry.id.clone();
@@ -5126,25 +5282,43 @@ impl Tasks {
                     return this.with_branch(picked.map(|_| Self::reply_out(&id, &pane, Some(&folder), Some(&app))), &folder, None, responder);
                 };
                 log!("kanna-daemon: {id} is on {app}'s Desk, and its agent and tabs start");
-                let again = Rc::downgrade(this);
-                this.after_this_turn(move || {
-                    let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
-                    let again = Rc::downgrade(&this);
-                    this.revive(&pane.clone(), Some(command), move |result| {
-                        let Some(this) = again.upgrade() else { return };
-                        match &result {
-                            Ok(_) => log!("kanna-daemon: {id}'s agent and tabs started"),
-                            Err(error) => log!("kanna-daemon: {id} is on the Desk, but its agent didn't start: {}", error.message),
-                        }
-                        let out = picked.and(result).map(|pane| Self::reply_out(&id, &pane, Some(&folder), Some(&app)));
-                        this.with_branch(out, &folder, None, responder);
-                    });
-                });
+                this.start_on_desk(pane, id, folder, picked.map(|_| app), command, responder);
             };
             match live {
                 true => place(&this, entry),
                 false => this.resumed(entry, place),
             }
+        });
+    }
+
+    fn quitting_now(&self, pane: &str) -> bool {
+        self.quitting.borrow().contains_key(pane) || self.finishing.borrow().contains_key(pane)
+    }
+
+    fn after_quit(&self, pane: &str, then: impl FnOnce(Option<String>) + 'static) {
+        if let Some(quitting) = self.quitting.borrow_mut().get_mut(pane) {
+            return quitting.then.push(Box::new(then));
+        }
+        if let Some(finishing) = self.finishing.borrow_mut().get_mut(pane) {
+            return finishing.then.push(Box::new(then));
+        }
+        then(None)
+    }
+
+    fn start_on_desk(self: &Rc<Self>, pane: String, id: String, folder: String, picked: Result<String, KmuxError>, command: String, responder: Answer) {
+        let again = Rc::downgrade(self);
+        self.after_this_turn(move || {
+            let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
+            let again = Rc::downgrade(&this);
+            this.revive(&pane.clone(), Some(command), move |result| {
+                let Some(this) = again.upgrade() else { return };
+                match &result {
+                    Ok(_) => log!("kanna-daemon: {id}'s agent and tabs started"),
+                    Err(error) => log!("kanna-daemon: {id} is on the Desk, but its agent didn't start: {}", error.message),
+                }
+                let out = picked.and_then(|app| result.map(|pane| Self::reply_out(&id, &pane, Some(&folder), Some(&app))));
+                this.with_branch(out, &folder, None, responder);
+            });
         });
     }
 
@@ -5198,7 +5372,6 @@ impl Tasks {
     fn started(&self, pane: &str, ran: Entry, app: &str, by: Option<&str>) -> Result<(), KmuxError> {
         self.take(&ran.id);
         self.turns.borrow_mut().remove(pane);
-        self.quitting.borrow_mut().remove(pane);
         let ran = Entry { stopped: None, claim: Some(self.desk_of(app)), ..ran };
         let saved = self.store(&ran, Place::Desk, Some(pane), Some(Change::new("picked").moved(Place::Shelf, Place::Desk).by(by).with("app", json!(app))));
         self.tell_planner(&ran, What::Picked, by);
@@ -5571,7 +5744,8 @@ impl Tasks {
                         true => format!(" Nothing you build on is outside {main} now: you can merge into {main} once you're done."),
                         false => format!(" You still merge after {}.", left.bases.iter().map(|b| self.label(&b.id)).collect::<Vec<_>>().join(", ")),
                     };
-                    self.emit(&id, TaskEvent::BaseMerged, format!("{}'s work is in {main} now.{rest}", self.label(&base)), None);
+                    let resolved = self.resolved_landing(&base).map(|merge| format!(" It conflicted with {main}, and the merge queue resolved that in its merge commit{}: merge {main} into your branch, not {}'s branch, to build on the resolution.", if merge.is_empty() { String::new() } else { format!(" {}", &merge[..merge.len().min(8)]) }, self.label(&base))).unwrap_or_default();
+                    self.emit(&id, TaskEvent::BaseMerged, format!("{}'s work is in {main} now.{resolved}{rest}", self.label(&base)), None);
                 }
                 Step::Stale { id, behind, new } => {
                     log!("kanna-daemon: {id} is stale: behind {behind:?}");
@@ -6483,6 +6657,39 @@ mod tests {
         assert!(ids.iter().all(|id| db::is_task_id(id)), "{ids:?}");
         fs::create_dir_all(state.join(WORKTREES).join("task-1dfb12c2")).unwrap();
         assert!(taken(&state, "task-1dfb12c2") && !taken(&state, "task-00c0ffee"));
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_task_made_by_anyone_but_the_planner_is_desk_news() {
+        let state = std::env::temp_dir().join(format!("kanna-made-news-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(state.join(".kanna")).unwrap();
+        assert!(Command::new("git").arg("-C").arg(&state).args(["init", "-q"]).status().unwrap().success());
+        fs::write(state.join(".kanna/config.json"), r#"{"shelf": {"runners": 0}}"#).unwrap();
+        let repo = state.canonicalize().unwrap().to_string_lossy().into_owned();
+        let core = kanna_mux::Core::default();
+        let panes = ["term-1", "term-2", "term-3"].map(|id| {
+            let mut pane = Pane::new(id, None, kanna_mux::PaneType::Term);
+            pane.state = PaneState::Running;
+            pane.cwd = Some(repo.clone());
+            pane
+        });
+        core.install_panes(panes.to_vec(), 0, 3, 0);
+        let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
+        tasks.entries.borrow_mut().push(Entry { id: "task-b914aaaa".into(), name: Some("Fix login".into()), repo: repo.clone(), agent: "claude".into(), held: Some("term-2".into()), ..Default::default() });
+        let made = |by: Option<&str>, name: &str, after: Option<&str>| tasks.add(&json!({ "repo": repo, "name": name, "by": by, "after": after.map(|a| vec![a]) })).unwrap()["task"]["id"].as_str().unwrap().to_string();
+        let told = || tasks.news.borrow_mut().due(Instant::now() + Duration::from_secs(60)).into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+        made(Some("term-2"), "No planner", None);
+        assert!(told().is_empty(), "no planner, no news");
+        *tasks.planners.borrow_mut() = Some(Box::new(|| vec!["term-1".to_string()]));
+        made(Some("term-1"), "The planner's", None);
+        assert!(told().is_empty(), "the planner isn't told what it made");
+        let by_task = made(Some("term-2"), "By a task", None);
+        let by_you = made(None, "By you", Some("task-b914aaaa"));
+        let label = |id: &str, name: &str| format!("{} \"{name}\"", tasks.short(id));
+        let fix = label("task-b914aaaa", "Fix login");
+        assert_eq!(told(), [format!("{} was made on the Shelf by {fix}\n{} was made on the Shelf by you, waiting for {fix}", label(&by_task, "By a task"), label(&by_you, "By you"))], "one burst, one message");
         fs::remove_dir_all(&state).unwrap();
     }
 
@@ -7890,6 +8097,60 @@ mod tests {
         assert_eq!(t.session(&pane).as_deref(), Some("given"), "the session Kanna gave claude stays its own");
     }
 
+    #[test]
+    fn a_parked_claude_resumes_its_jobs_session_and_its_job_stops_before_it_quits() {
+        let t = Stopping::new("parked");
+        let (pane, entry) = t.agent("claude", Place::Shelf);
+        t.tasks.moved(&pane, "c71180f2-ffd5");
+        assert_eq!(t.session(&pane).as_deref(), Some("c71180f2-ffd5"), "the conversation moved, so the session to resume is the job's");
+        t.tasks.moved(&pane, "c71180f2-ffd5");
+        let moves: Vec<Value> = t.tasks.db.events("task-1dfb12c2").unwrap().into_iter().filter(|e| e.what == "session").map(|e| e.doc).collect();
+        assert_eq!(moves.len(), 1, "once per move");
+        assert_eq!((moves[0]["session"].as_str(), moves[0]["why"].as_str()), (Some("c71180f2-ffd5"), Some("moved")));
+        assert!(t.core.pane(&pane).and_then(|p| p.command).is_some_and(|c| c.contains("--resume 'c71180f2-ffd5'")), "its terminal resumes the job's session");
+        let stopped = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let stops = stopped.clone();
+        *t.tasks.parked_job.borrow_mut() = Some(Box::new(move |_| {
+            let stops = stops.clone();
+            let stop: StopJob = Box::new(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                stops.lock().unwrap().push("c71180f2".into());
+                Ok(())
+            });
+            Some(("c71180f2".to_string(), stop))
+        }));
+        t.tasks.turns.borrow_mut().insert(pane.clone(), Turn::underway());
+        t.tasks.quit(&pane, &entry, Status::NeedsYou);
+        t.tasks.end_agent(&pane, "claude", |_| {});
+        t.tasks.tick();
+        assert!(!t.tasks.turns.borrow().contains_key(&pane), "its turn isn't ended again while its job stops");
+        assert!(t.agents.typed.borrow().is_empty(), "nothing is typed while its job stops");
+        t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
+        assert_eq!(*stopped.lock().unwrap(), ["c71180f2"], "its job stopped, once");
+        assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: ctrl+c"), format!("{pane}: ctrl+c")], "then the terminal's claude quits");
+        assert_eq!(t.session(&pane).as_deref(), Some("c71180f2-ffd5"));
+    }
+
+    #[test]
+    fn a_parked_planner_keeps_its_jobs_session_for_its_project() {
+        let t = Stopping::new("planner-moved");
+        let repo = t.state.join("app");
+        fs::create_dir_all(&repo).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        let repo = repo.canonicalize().unwrap();
+        let opened = t.core.handle_blocking(json!({ "cmd": "open", "args": { "type": "term", "cmd": "claude", "cwd": repo } }));
+        let pane = opened["pane"]["id"].as_str().unwrap_or_else(|| panic!("{opened}")).to_string();
+        t.core.with_pane_mut(&pane, |p| p.cwd = Some(repo.to_string_lossy().into_owned()));
+        let planner = pane.clone();
+        *t.tasks.planners.borrow_mut() = Some(Box::new(move || vec![planner.clone()]));
+        let key = project(Some(&repo.to_string_lossy())).unwrap().to_string_lossy().into_owned();
+        t.tasks.db.put_planner(&key, &json!({ "agent": "claude", "session": "old", "pane": pane, "running": true })).unwrap();
+        t.tasks.moved("term-elsewhere", "other");
+        assert_eq!(t.tasks.db.planner(&key).unwrap().unwrap()["session"], "old", "another terminal's move");
+        t.tasks.moved(&pane, "c71180f2-ffd5");
+        assert_eq!(t.tasks.db.planner(&key).unwrap().unwrap()["session"], "c71180f2-ffd5", "the project's planner resumes the job's session");
+    }
+
     fn idle_with_a_child(name: &str) -> (Stopping, String, Rc<RefCell<Vec<Process>>>) {
         let t = Stopping::new(name);
         fs::create_dir_all(t.state.join(".kanna")).unwrap();
@@ -7909,6 +8170,177 @@ mod tests {
         (t, pane, child)
     }
 
+    const OTHER: &str = "task-2e2e2e2e";
+
+    fn another_waits(t: &Stopping) -> String {
+        fs::write(t.state.join(".kanna/config.json"), r#"{"shelf": {"runners": 1}}"#).unwrap();
+        let opened = t.core.handle_blocking(json!({ "cmd": "open", "args": { "type": "term", "cmd": "claude", "task": OTHER } }));
+        let pane = opened["pane"]["id"].as_str().unwrap().to_string();
+        t.settle(|| alive(&t.core, &pane));
+        t.core.update(&pane, PaneState::Exited, Some(0), None);
+        let repo = t.state.to_string_lossy().into_owned();
+        let other = Entry { id: OTHER.into(), repo: repo.clone(), agent: "claude".into(), made_at: 1.0, folder: Some(repo.clone()), session: Some("theirs".into()), held: Some(pane.clone()), stopped: Some("finished".into()), ..Default::default() };
+        t.tasks.store(&other, Place::Shelf, Some(&pane), None).unwrap();
+        t.tasks.entries.borrow_mut().push(other);
+        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+        t.tasks.refill();
+        t.settle(|| t.tasks.contended.borrow().for_repo(&t.state.to_string_lossy()));
+        pane
+    }
+
+    fn asked(t: &Stopping) -> Vec<String> {
+        t.tasks.waiting.borrow().iter().filter(|m| m.recipient == "task-1dfb12c2" && m.sender == KANNA).map(|m| m.text.clone()).collect()
+    }
+
+    fn due(t: &Stopping, pane: &str) {
+        t.tasks.holding.borrow_mut().get_mut(pane).unwrap().next = Instant::now();
+        for _ in 0..5 {
+            t.pump();
+        }
+    }
+
+    fn pumped(t: &Stopping, ms: u64) {
+        let by = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < by {
+            t.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_runner_held_by_background_work_is_asked_about_only_once_the_delay_passes_while_another_task_waits() {
+        let (t, pane, _child) = idle_with_a_child("ask");
+        let next = t.tasks.holding.borrow()[&pane].next;
+        assert!(next >= Instant::now() + holding::ASK_AFTER - Duration::from_secs(5), "asked 5 minutes after its turn ended, not before");
+        assert_eq!(t.tasks.described(&t.tasks.entries.borrow()[0])["holding"], json!({ "on": ["sleep"], "for": null, "asked": 0 }), "its row says what it waits on");
+        due(&t, &pane);
+        assert!(asked(&t).is_empty(), "no one waits for a runner, so nothing is asked");
+        t.tasks.holding.borrow_mut().get_mut(&pane).unwrap().next = Instant::now() + Duration::from_secs(60);
+        another_waits(&t);
+        pumped(&t, 50);
+        assert!(asked(&t).is_empty(), "the delay isn't over");
+        due(&t, &pane);
+        assert_eq!(asked(&t), ["You ended your turn with these still running: sleep 30 (pid 4242). Another task is waiting for your runner. If you're waiting on them, run `kanna task wait \"WHAT FOR\"`; if not, run `kanna task yield`."]);
+        let held = t.tasks.holding.borrow()[&pane].clone();
+        assert_eq!((held.asked, held.wait), (1, holding::ASK_AFTER * 2));
+        let events: Vec<Value> = t.tasks.db.events("task-1dfb12c2").unwrap().into_iter().filter(|e| e.what == "asked").map(|e| e.doc).collect();
+        assert_eq!(events.len(), 1);
+        assert!(alive(&t.core, &pane) && t.tasks.quitting.borrow().is_empty(), "asking stops nothing");
+    }
+
+    #[test]
+    fn no_answer_keeps_the_runner_and_asks_again_after_twice_as_long() {
+        let (t, pane, _child) = idle_with_a_child("unanswered");
+        another_waits(&t);
+        due(&t, &pane);
+        assert_eq!(asked(&t).len(), 1);
+        t.tasks.waiting.borrow_mut().retain(|m| m.sender != KANNA);
+        t.tasks.status(&pane, Some("working"), false);
+        pumped(&t, 50);
+        t.tasks.status(&pane, Some("idle"), true);
+        pumped(&t, 100);
+        assert!(t.tasks.turns.borrow()[&pane].waiting(), "it ended its turn again with the work running");
+        assert!(alive(&t.core, &pane) && t.tasks.quitting.borrow().is_empty() && t.agents.typed.borrow().is_empty(), "it keeps its runner");
+        let next = t.tasks.holding.borrow()[&pane].next;
+        assert!(next > Instant::now() + holding::ASK_AFTER * 2 - Duration::from_secs(5), "the schedule goes on: 10 minutes after the first ask");
+        due(&t, &pane);
+        assert_eq!(asked(&t).len(), 1, "asked again");
+        assert_eq!(t.tasks.holding.borrow()[&pane].wait, holding::ASK_AFTER * 4);
+    }
+
+    #[test]
+    fn an_ask_due_while_no_one_waits_goes_out_from_the_fill_that_finds_a_task_waiting() {
+        let (t, pane, _child) = idle_with_a_child("overdue");
+        due(&t, &pane);
+        assert!(asked(&t).is_empty());
+        another_waits(&t);
+        assert_eq!(asked(&t).len(), 1, "asked by the fill that saw it wait");
+    }
+
+    #[test]
+    fn a_turn_that_ends_again_with_the_work_running_starts_the_delay_again() {
+        let (t, pane, _child) = idle_with_a_child("again");
+        another_waits(&t);
+        t.tasks.holding.borrow_mut().get_mut(&pane).unwrap().next = Instant::now() + Duration::from_secs(60);
+        t.tasks.status(&pane, Some("working"), false);
+        pumped(&t, 50);
+        t.tasks.status(&pane, Some("idle"), true);
+        pumped(&t, 100);
+        assert!(t.tasks.turns.borrow()[&pane].waiting());
+        assert!(t.tasks.holding.borrow()[&pane].next >= Instant::now() + holding::ASK_AFTER - Duration::from_secs(5), "5 minutes from this turn's end, not the first one's");
+        assert!(asked(&t).is_empty());
+        let at = t.tasks.tick().unwrap();
+        assert!(at <= t.tasks.holding.borrow()[&pane].next, "the next ask is a deadline the tick wakes for");
+    }
+
+    #[test]
+    fn wait_keeps_the_runner_says_what_for_and_doubles_the_time_to_the_next_ask() {
+        let (t, pane, _child) = idle_with_a_child("wait");
+        another_waits(&t);
+        due(&t, &pane);
+        t.tasks.waiting.borrow_mut().retain(|m| m.sender != KANNA);
+        let waited = t.tasks.wait_on(&json!({ "task": "task-1dfb12c2", "text": "the user's look at the mockup", "by": pane })).unwrap();
+        assert_eq!(waited["again"], 600, "asked at 5, the wait has it asked again after 10");
+        let row = t.tasks.described(&t.tasks.entries.borrow()[0]);
+        assert_eq!(row["holding"]["for"], "the user's look at the mockup");
+        pumped(&t, 100);
+        assert!(asked(&t).is_empty() && alive(&t.core, &pane) && t.agents.typed.borrow().is_empty(), "it keeps its runner and isn't asked");
+        due(&t, &pane);
+        assert_eq!(asked(&t).len(), 1, "asked again once that's up");
+        assert_eq!(t.tasks.holding.borrow()[&pane].wait, holding::ASK_AFTER * 4, "then after 20");
+        let refused = t.tasks.wait_on(&json!({ "task": "task-1dfb12c2", "text": " " })).unwrap_err();
+        assert!(refused.message.contains("WHAT FOR"), "{}", refused.message);
+    }
+
+    #[test]
+    fn yield_stops_the_task_at_its_turns_end_freeing_its_runner_for_the_next_task() {
+        let (t, pane, child) = idle_with_a_child("yield");
+        let theirs = another_waits(&t);
+        due(&t, &pane);
+        t.status(&pane, "working");
+        t.tasks.status(&pane, Some("working"), false);
+        let answer = t.answer(|tasks, responder| tasks.yield_runner(&json!({ "task": "task-1dfb12c2", "by": pane }), responder)).unwrap();
+        assert_eq!(answer["after_turn"], true);
+        assert!(asked(&t).is_empty(), "the question it hadn't read yet is withdrawn, so it doesn't start it again");
+        pumped(&t, 100);
+        assert!(t.agents.typed.borrow().is_empty() && !alive(&t.core, &theirs), "nothing quits until its turn ends, and the runner stays taken");
+        t.status(&pane, "idle");
+        t.tasks.status(&pane, Some("idle"), true);
+        t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
+        assert!(!child.borrow().is_empty(), "its background work doesn't hold the yield");
+        assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: paste /exit"), format!("{pane}: return")]);
+        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("yielded"), "its row says why it stopped");
+        let stopped: Vec<Value> = t.tasks.db.events("task-1dfb12c2").unwrap().into_iter().filter(|e| e.what == "stopped").map(|e| e.doc).collect();
+        assert_eq!(stopped.last().unwrap()["why"], "yielded");
+        t.tasks.refill();
+        t.settle(|| alive(&t.core, &theirs));
+        assert!(t.core.pane(&theirs).and_then(|p| p.command).is_some_and(|c| c.contains("theirs")), "the waiting task runs, resuming its session");
+    }
+
+    #[test]
+    fn a_pick_while_a_yield_quits_the_agent_starts_it_again_on_the_desk() {
+        let (t, pane, _child) = idle_with_a_child("pick-yield");
+        t.status(&pane, "idle");
+        let (responder, reply) = kanna_mux::responder();
+        t.tasks.yield_runner(&json!({ "task": "task-1dfb12c2", "by": pane }), responder);
+        t.tasks.status(&pane, Some("idle"), true);
+        t.settle(|| t.agents.typed.borrow().iter().any(|k| k.ends_with("paste /exit")));
+        picked(&t, || {}).unwrap();
+        on_the_desk_running(&t, &pane);
+        assert!(t.core.pane(&pane).and_then(|p| p.command).is_some_and(|c| c.contains("given")), "it resumes its session");
+        drop(reply);
+    }
+
+    #[test]
+    fn yield_and_wait_are_for_a_task_running_on_the_shelf() {
+        let t = Stopping::new("yield-desk");
+        let (pane, entry) = t.agent("claude", Place::Desk);
+        let refused = t.answer(|tasks, responder| tasks.yield_runner(&json!({ "task": entry.id, "by": pane }), responder)).unwrap_err();
+        assert_eq!(refused.code, "not_on_shelf");
+        assert_eq!(t.tasks.wait_on(&json!({ "task": entry.id, "text": "x" })).unwrap_err().code, "not_on_shelf");
+        assert!(alive(&t.core, &pane));
+    }
+
     #[test]
     fn a_shelf_turn_ends_only_once_its_agents_background_work_exits_and_the_grace_passes() {
         let (t, pane, child) = idle_with_a_child("background");
@@ -7926,6 +8358,87 @@ mod tests {
         t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
         assert!(ended.elapsed() >= kanna_detect::turn::GRACE);
         assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("finished"));
+    }
+
+    fn turn_over(t: &Stopping, pane: &str, child: &Rc<RefCell<Vec<Process>>>) {
+        t.status(pane, "idle");
+        child.borrow_mut().clear();
+        t.tasks.turns.borrow_mut().get_mut(pane).unwrap().background(false, Instant::now() - kanna_detect::turn::GRACE - Duration::from_secs(1));
+    }
+
+    fn picked(t: &Stopping, meanwhile: impl FnOnce()) -> Result<Map, KmuxError> {
+        let (responder, reply) = kanna_mux::responder();
+        t.tasks.pick(&json!({ "task": "task-1dfb12c2", "app": "mac" }), responder);
+        meanwhile();
+        let mut reply = Box::pin(reply);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let by = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let std::task::Poll::Ready(answer) = reply.as_mut().poll(&mut cx) {
+                return answer;
+            }
+            assert!(Instant::now() < by, "no answer");
+            t.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn on_the_desk_running(t: &Stopping, pane: &str) {
+        let by = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < by {
+            t.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(t.tasks.running.borrow().iter().any(|r| r.pane == pane && r.place == Place::Desk), "it's on the Desk");
+        assert!(alive(&t.core, pane), "its agent runs on the Desk");
+        assert!(t.tasks.quitting.borrow().is_empty() && t.tasks.turns.borrow().get(pane).is_none(), "no stop is left for it");
+    }
+
+    #[test]
+    fn a_pick_cancels_a_shelf_stop_that_is_pending() {
+        let (t, pane, child) = idle_with_a_child("pick-pending");
+        turn_over(&t, &pane, &child);
+        picked(&t, || {
+            t.tasks.tick();
+        })
+        .unwrap();
+        on_the_desk_running(&t, &pane);
+        assert!(t.agents.typed.borrow().is_empty(), "nothing was typed to quit it");
+    }
+
+    #[test]
+    fn a_pick_while_a_shelf_stop_is_under_way_starts_the_agent_again_on_the_desk() {
+        for typed in ["paste /exit", "return"] {
+            let (t, pane, child) = idle_with_a_child(&format!("pick-stopping-{}", typed.len()));
+            turn_over(&t, &pane, &child);
+            t.settle(|| t.agents.typed.borrow().iter().any(|k| k.ends_with(typed)));
+            picked(&t, || {}).unwrap();
+            on_the_desk_running(&t, &pane);
+            assert!(t.core.pane(&pane).and_then(|p| p.command).is_some_and(|c| c.contains("given")), "{typed}: it resumes its session");
+        }
+    }
+
+    #[test]
+    fn a_pick_while_kanna_task_stop_quits_the_agent_starts_it_again_on_the_desk() {
+        let (t, pane, child) = idle_with_a_child("pick-stop-command");
+        child.borrow_mut().clear();
+        t.status(&pane, "idle");
+        let (responder, reply) = kanna_mux::responder();
+        t.tasks.stop(&json!({ "task": "task-1dfb12c2" }), responder);
+        t.settle(|| t.agents.typed.borrow().iter().any(|k| k.ends_with("paste /exit")));
+        picked(&t, || {}).unwrap();
+        on_the_desk_running(&t, &pane);
+        assert!(t.core.pane(&pane).and_then(|p| p.command).is_some_and(|c| c.contains("given")), "it resumes its session");
+        drop(reply);
+    }
+
+    #[test]
+    fn a_pick_after_a_shelf_stop_starts_the_agent_again_on_the_desk() {
+        let (t, pane, child) = idle_with_a_child("pick-stopped");
+        turn_over(&t, &pane, &child);
+        t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
+        picked(&t, || {}).unwrap();
+        on_the_desk_running(&t, &pane);
     }
 
     #[test]
