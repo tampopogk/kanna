@@ -443,6 +443,62 @@ assert {"kind": "added", "text": "one\r", "new": 1, "left": "blank", "right": "a
   check wait_for 5 eval '[[ "$(deskdiff list)" == True ]]' || { echo "no files list beside the agent at 1/5: $(deskdiff width) pt"; return 1; }
 }
 
+scenario diff_pane_bounded M4
+diff_pane_bounded() {
+  start_daemon && start_app || return 1
+  local repo="$KANNA_STATE_DIR/bounded_repo"
+  mkdir -p "$repo" && cd "$repo" || return 1
+  dgit() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@" >/dev/null; }
+  dgit init -q -b main
+  printf 'fn a() {}\n' >a.rs
+  dgit add . && dgit commit -qm first && dgit checkout -qb task
+  python3 -c 'import os
+os.makedirs(".pnpm-store/v3", exist_ok=True)
+for i in range(30000):
+    with open(f".pnpm-store/v3/m{i}.js", "w") as f: f.write(f"module.exports = {i};\n" * 3)
+with open("big.min.js", "w") as f: f.write("x" * (5 << 20) + "\n")'
+  printf 'fn a() {}\nfn b() {}\n' >a.rs
+  dgit add . && dgit commit -qm store
+  cd - >/dev/null
+  local lines; lines="$(wc -l <"$out/daemon.log")" app_lines; app_lines="$(wc -l <"$out/app.log")"
+  bounded() { raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"bounded\"${2:-}}}" | field "$1"; }
+  (cd "$repo" && kanna open --window new diff --merge-base main --name bounded >/dev/null) || return 1
+  check wait_for 60 eval '[[ "$(bounded bound)" != None ]]' || { echo "no bounded view: bound $(bounded bound), error $(bounded error)"; return 1; }
+  check python3 -c 'import sys
+bound = sys.argv[1]
+assert bound.startswith("30,002 files, ") and "showing the list; open a file to see its diff (over 1,000 files)" in bound, bound
+assert "30,000 of them are in .pnpm-store/: a build folder or package store may have been committed" in bound, bound' "$(bounded bound)" || return 1
+  bounded files >"$KANNA_STATE_DIR/bounded-files.json"; bounded rows >"$KANNA_STATE_DIR/bounded-rows.json"
+  check python3 -c 'import json, sys
+files = {f["path"]: f for f in json.load(open(sys.argv[1]))}
+assert len(files) == 30002, len(files)
+big, a, store = files["big.min.js"], files["a.rs"], files[".pnpm-store/v3/m7.js"]
+assert big["fold"] == "size" and big["size"] == (5 << 20) + 1, big
+assert a["fold"] == "list" and a["added"] == 1, a
+assert store["fold"] == "list" and store["added"] == 3 and store["status"] == "A", store
+assert json.load(open(sys.argv[2])) == []' "$KANNA_STATE_DIR/bounded-files.json" "$KANNA_STATE_DIR/bounded-rows.json" || return 1
+  check test "$(bounded list)" == True || { echo "no files list for a listed diff at $(bounded width) pt"; return 1; }
+  bounded rows ',"pick":"big.min.js"' >/dev/null
+  check test "$(bounded rows)" == '[{"kind": "header", "text": "big.min.js"}, {"kind": "note", "text": "5.0 MiB: too big to show."}]' || { echo "picking big.min.js: $(bounded rows)"; return 1; }
+  raw '{"id":1,"cmd":"debug.snapshot","args":{"path":"diff_pane_bounded.png"}}' >/dev/null; cp "$KANNA_STATE_DIR/diff_pane_bounded.png" "$out/" 2>/dev/null
+  watchers() { raw '{"id":1,"cmd":"diffs"}' | python3 -c 'import json, sys; print(" ".join(str(d["serial"]) + ":" + str(len(d["views"])) for d in json.load(sys.stdin)["diffs"]))'; }
+  local receipts; receipts="$(bounded receipts)"
+  stop_daemon; start_daemon || return 1
+  check wait_for 10 app_attached || return 1
+  check wait_for 60 eval '[[ "$(watchers)" == "1:1" ]]' || { echo "after a daemon restart, watchers: $(watchers)"; return 1; }
+  sleep 1
+  check test "$(bounded receipts)" == "$receipts" || { echo "the same diff was sent again after a reconnect: $receipts then $(bounded receipts)"; return 1; }
+  bounded files ',"pick":"a.rs"' >/dev/null
+  check wait_for 60 eval '[[ "$(bounded rows)" == *"fn b() {}"* ]]' || { echo "a.rs didn't come on demand: $(bounded files | python3 -c 'import json, sys; print([f for f in json.load(sys.stdin) if f["path"] == "a.rs"])') updating $(bounded updating)"; return 1; }
+  check test "$(bounded selected)" == a.rs || { echo "picking a.rs went to $(bounded selected)"; return 1; }
+  check test "$(bounded bound)" != None || return 1
+  local log; log="$(tail -n +"$((lines + 1))" "$out/daemon.log")"
+  check eval '! grep -E "slow: loop\.diff|behind" <<<"$log"' || { grep -E "slow: loop\.diff|behind" <<<"$log" | head -5; return 1; }
+  local app_log; app_log="$(tail -n +"$((app_lines + 1))" "$out/app.log")"
+  check eval '! grep -E "main thread hung [0-9]{4,}ms; open: message\.diff" <<<"$app_log"' || { grep -E "main thread hung.*message\.diff" <<<"$app_log" | head -5; return 1; }
+  check eval '[[ "$(bounded error)" == None ]]' || return 1
+}
+
 scenario diff_pane_worktree_gone M4
 diff_pane_worktree_gone() {
   start_daemon && start_app || return 1
