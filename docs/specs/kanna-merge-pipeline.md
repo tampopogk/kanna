@@ -2,7 +2,24 @@
 
 Status: built. Tested by the merge queue running on this repo. Uses the [default merge-queue pipeline](merge-queue-pipeline.md) in the [merge queue](merge-queue.md); builds on the [build store](build-store.md).
 
-This repo, kanna-v4, has no `.kanna/pipelines/merge-queue.kojo`: its queue runs the [default pipeline](merge-queue-pipeline.md), with `merge.test` set to `scripts/merge-test.sh` in `.kanna/config.json` and the resolver and judge on `tasks.agent`. This spec is what that script does, and why the queue's build stays warm.
+This repo, kanna-v4, has its own [`.kanna/pipelines/merge-queue.kojo`](../../.kanna/pipelines/merge-queue.kojo), a copy of the [default pipeline](merge-queue-pipeline.md) whose test stage names the script itself, so the repo sets no `merge.test`:
+
+```
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
+resolve = agent prompt merge-resolve verdict label "resolving conflicts"
+test    = run scripts/merge-test.sh label "testing"
+judge   = agent prompt merge-judge verdict label "judging a failure"
+merge   -[pass]-> test
+merge   -[fail]-> resolve
+resolve -[pass]-> test
+test    -[pass]-> done
+test    -[fail]-> judge
+judge   -[pass]-> done
+```
+
+The resolver and the judge are `tasks.agent`, with Kanna's `merge-resolve` and `merge-judge` prompts. `kanna pipeline check merge-queue` checks the file. The rest of this spec is what the script does, and why the queue's build stays warm.
+
+The file needs a daemon that knows `agent` and `label` ([Kojo §2](kojo.md#2-stages), [§3](kojo.md#3-attributes)): one older than them refuses it, and every entry fails, until the Kanna that runs this repo's queue has them.
 
 ## 1. The test script
 
@@ -19,7 +36,7 @@ flowchart LR
     S -->|"seed clone, the first time"| F
 ```
 
-`scripts/merge-test.sh` sets up the build the way `build.sh` does: it links `target/` to `ROOT/kanna/merge-queue` on the build volume, links libghostty-vt from the store, starts from main's dependency seed the first time, and uses the compile cache ([build store](build-store.md)). Then it runs `cargo test --workspace --no-fail-fast`.
+The test stage, `scripts/merge-test.sh`, sets up the build the way `build.sh` does: it links `target/` to `ROOT/kanna/merge-queue` on the build volume, links libghostty-vt from the store, starts from main's dependency seed the first time, and uses the compile cache ([build store](build-store.md)). Then it runs `cargo test --workspace --no-fail-fast`.
 
 The daemon knows nothing of this. It only keeps the queue's worktree at the same path for every entry ([merge queue §3.1](merge-queue.md#31-the-queues-worktree)), so cargo's fingerprints stay valid and a run rebuilds only the crates the merge changed.
 
