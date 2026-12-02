@@ -170,6 +170,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return reply(["ok": false, "error": ["message": "not connected to the daemon"]]) }
                 route(cmd, args) { answer in DispatchQueue.main.async { reply(answer) } }
             }
+            links.replay.read = { [weak self] path, machine, from, done in
+                self?.route("file.read", ["path": .string(path), "data": true, "from": .number(Double(from)), "bytes": .number(Double(Replay.page))], on: .some(machine)) { answer in
+                    DispatchQueue.main.async { done(answer["data"]?.string.flatMap { Data(base64Encoded: $0) }, Int(answer["size"]?.number ?? 0)) }
+                }
+            }
             terminals = ExternalIOBackend(runtime: runtime, link: links)
             self.daemon = daemon
             self.links = links
@@ -485,7 +490,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var placed: Set<String> {
         var ids = Set(runningOnShelf(in: nil).compactMap { $0["task"]?.string })
-        ids.formUnion(controllers.values.compactMap(\.queuePage.wantedTerminal))
+        ids.formUnion(controllers.values.flatMap { $0.queuePanes?.ids ?? [] })
         if case .array(let held)? = state["held"] { ids.formUnion(held.compactMap(\.string)) }
         for entry in deskEntries {
             guard case .array(let list)? = entry["panes"] else { continue }
@@ -568,8 +573,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.request(cmd, args, reply: reply, sent: sent)
     }
 
+    func shows(_ terminal: String, in pane: String) { terminalIDs[pane] = terminal }
+
     func userFocused(_ pane: String) {
         guard !rendering else { return }
+        if let (controller, role) = queuePanes(holding: pane) {
+            guard controller.queueFocus != role else { return }
+            controller.queueFocus = role
+            restate()
+            return refresh()
+        }
+        controllers.values.first { $0.leadShown == pane }?.queueFocus = nil
         focusing = pane
         focusCalls += 1
         restate()
@@ -592,14 +606,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func restate() {
         let view = composed(published)
         plain = focusing.map { Self.view(view, focusing: $0) } ?? view
-        state = physical.applied(plain)
+        state = queued(physical.applied(plain))
         publishDesks()
     }
 
     func redraw(_ controller: WindowController) {
         guard let window = window(controller.id) else { return }
         rendering = true
-        controller.render(window, panes)
+        draw(controller, window)
         rendering = false
     }
 
@@ -695,7 +709,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.phones = phoneNames
             controller.stale = staleText(docked ?? lead)
             controller.headerTip = (docked ?? lead).map(placeText)
-            controller.render(window, panes)
+            draw(controller, window)
             if wantsPlanner(window) { openPlanner(in: id) }
         }
         if views[""] != nil, let order = restoring {
@@ -742,7 +756,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let controller else { return }
             redraw(controller)
         }
-        controller.onDivider = { [weak self] divider, share in
+        controller.onDivider = { [weak self, weak controller] divider, share in
+            if let self, divider.tab.hasPrefix("queue-tab-") {
+                if divider.path.isEmpty { physical.setQueueShare(id, share) } else { controller?.queueEndedShare = share }
+                restate()
+                return refresh()
+            }
             self?.layoutCommand("resize", ["tab": .string(divider.tab), "path": .array(divider.path.map { .number(Double($0)) }), "index": .number(Double(divider.index)), "share": .number(share)])
         }
         controller.onDockWidth = { [weak self] pane, width in
@@ -808,14 +827,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.queuePage.onResume = { [weak self] run in self?.resumeQueued(run, from: id) }
         controller.queuePage.onPick = { [weak self, weak controller] in
             guard let self, let controller else { return }
-            refresh()
             redraw(controller)
         }
-        controller.queuePage.onLog = { [weak self, weak controller] entry, from in
-            guard let self, let controller else { return }
-            loadQueueLog(controller, entry, from: from)
+        controller.queuePage.onFocus = { [weak self, weak controller] in
+            guard let self, let pane = controller?.queuePanes?.entries else { return }
+            userFocused(pane)
         }
-        controller.queuePage.output.text.pasteboard = { GhosttyRuntime.shared?.effects.general ?? .general }
+        controller.queueNote.onFocus = { [weak self, weak controller] in
+            guard let self, let pane = controller?.queuePanes?.entry else { return }
+            userFocused(pane)
+        }
         controller.deskView.onLeaveSearch = { [weak self, weak controller] in
             guard let self, let controller, let lead = controller.leadShown, let view = panes.keyView(lead) else { return }
             controller.window.makeFirstResponder(view)
@@ -824,7 +845,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let controller else { return }
             if controller.window.isKeyWindow { physical.setFront(id) }
             deskKeysChanged()
-            if let window = window(id) { controller.render(window, panes) }
+            redraw(controller)
             placeToasts()
             GhosttyRuntime.shared?.syncFocus()
         }

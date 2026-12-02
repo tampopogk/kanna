@@ -281,6 +281,7 @@ impl Queue {
         log!("kanna-daemon: {queue} leaves the merge queue: cancelled by {why}");
         row.state = "cancelled".into();
         row.ended_at = Some(now());
+        self.drop_asks(&mut row);
         self.save(&row);
         if let (Some(run), Some(runs)) = (row.run.clone(), self.runs.upgrade()) {
             runs.stop_owned(&run, "taken out of the merge queue");
@@ -369,6 +370,13 @@ impl Queue {
         ]))
     }
 
+    fn kept_folder(&self, row: &QueueRow) -> Option<PathBuf> {
+        let common = git(Path::new(&row.repo), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
+        let dir = Path::new(&common).join("kanna/merge-queue");
+        fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }
+
     fn write_output(&self, row: &mut QueueRow) -> bool {
         let Some(run) = row.run.clone() else { return false };
         let stages = self.db.stages(&run).unwrap_or_default();
@@ -380,46 +388,48 @@ impl Queue {
         if ended.is_empty() || string(&row.doc, "outputOf") == Some(signature.as_str()) {
             return false;
         }
-        let Ok(common) = git(Path::new(&row.repo), &["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return false };
-        let dir = Path::new(&common).join("kanna/merge-queue");
+        let answers: Vec<(String, String)> = ended.iter().filter(|s| s.kind == "agent").filter_map(|s| Some((format!("{} \u{b7} {}", self.shown(row, &s.stage), said(s)), string(&s.doc, "answer").map(str::trim).filter(|a| !a.is_empty())?.to_string()))).collect();
+        let outputs: Vec<(Value, String, Vec<u8>)> = ended
+            .iter()
+            .map(|s| {
+                let visit = if s.visit > 1 { format!(" \u{b7} visit {}", s.visit) } else { String::new() };
+                let bytes = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
+                (json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()) }), format!("{}{visit} \u{b7} {}", self.shown(row, &s.stage), said(s)), bytes)
+            })
+            .collect();
+        let (whole, sections) = kept_output(&answers, &outputs);
+        let Some(dir) = self.kept_folder(row) else { return false };
         let to = dir.join(format!("{}.log", row.id));
-        let mut whole = String::new();
-        let mut sections: Vec<Value> = Vec::new();
-        let answered: Vec<(&StageRow, String)> = ended.iter().filter(|s| s.kind == "agent").filter_map(|s| Some((*s, string(&s.doc, "answer").map(str::trim).filter(|a| !a.is_empty())?.to_string()))).collect();
-        if !answered.is_empty() {
-            for (s, answer) in &answered {
-                whole.push_str(&format!("{} · {}\n{answer}\n\n", self.shown(row, &s.stage), said(s)));
-            }
-            sections.push(json!({ "stage": null, "label": "answers", "kind": "answers", "from": 0, "to": whole.len() }));
-        }
-        for s in &ended {
-            let from = whole.len();
-            let visit = if s.visit > 1 { format!(" · visit {}", s.visit) } else { String::new() };
-            whole.push_str(&format!("──── {}{visit} · {} ────\n", self.shown(row, &s.stage), said(s)));
-            let text = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
-            let text = match (text, s.kind.as_str()) {
-                (Some(t), "run") => readable(&t),
-                (Some(t), _) => t,
-                (None, _) => "It kept no output.\n".to_string(),
-            };
-            whole.push_str(text.trim_end_matches('\n'));
-            whole.push_str("\n\n");
-            sections.push(json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()), "from": from, "to": whole.len() }));
-        }
         let fresh = !to.exists();
-        if let Err(error) = fs::create_dir_all(&dir).and_then(|_| fs::write(&to, &whole)) {
+        if let Err(error) = fs::write(&to, &whole) {
             log!("kanna-daemon: can't keep {}'s output in {}: {error}", row.id, to.display());
             return false;
         }
         patch(&mut row.doc, json!({ "kept": to.to_string_lossy(), "sections": sections, "outputOf": signature }));
         if fresh {
-            let mut logs: Vec<(SystemTime, PathBuf)> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+            let mut logs: Vec<(SystemTime, PathBuf)> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "log")).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
             logs.sort_by(|a, b| b.0.cmp(&a.0));
             for (_, old) in logs.into_iter().skip(KEPT_LOGS) {
                 let _ = fs::remove_file(old);
             }
         }
         true
+    }
+
+    fn keep_asks(&self, row: &mut QueueRow, said: &str) {
+        let Some(dir) = self.kept_folder(row) else { return };
+        let to = dir.join(format!("{}.md", row.id));
+        let task = self.tasks.upgrade().map_or_else(|| row.task.clone(), |t| t.short_of(&row.task));
+        if fs::write(&to, asks_text(&text(&row.doc, "name"), said, row.run.as_deref().unwrap_or("RUN"), &task)).is_ok() {
+            patch(&mut row.doc, json!({ "asks": to.to_string_lossy() }));
+        }
+    }
+
+    fn drop_asks(&self, row: &mut QueueRow) {
+        if let Some(asks) = string(&row.doc, "asks").map(String::from) {
+            let _ = fs::remove_file(asks);
+            patch(&mut row.doc, json!({ "asks": null }));
+        }
     }
 
     fn save(&self, row: &QueueRow) {
@@ -514,7 +524,7 @@ impl Queue {
         let worktree = Path::new(&worker);
         let message = text(&row.doc, "message");
         let own = own_pipeline(worktree);
-        patch(&mut row.doc, json!({ "worker": worker, "queueBranch": branch, "base": base, "main": main, "own": own, "merge": null, "stage": null, "label": null, "labels": null, "result": null, "answers": null, "resolved": null, "conflicts": null, "logs": null, "logOf": null, "needs": null, "told": null }));
+        patch(&mut row.doc, json!({ "worker": worker, "queueBranch": branch, "base": base, "main": main, "own": own, "merge": null, "stage": null, "label": null, "labels": null, "result": null, "answers": null, "resolved": null, "conflicts": null, "logs": null, "logOf": null, "needs": null, "told": null, "asks": null }));
         let Some((pipeline, shown)) = pipeline_text(worktree, &repo) else {
             self.save(&row);
             return self.fail(&row.id, "this repo has no tests for the merge queue any more: set merge.test, or write .kanna/pipelines/merge-queue.kojo", vec![]);
@@ -586,6 +596,7 @@ impl Queue {
         log!("kanna-daemon: {} waits for you: {why}", row.id);
         patch(&mut row.doc, json!({ "needs": why, "told": said }));
         self.write_output(&mut row);
+        self.keep_asks(&mut row, said);
         self.save(&row);
         let name = text(&row.doc, "name");
         if let Some(tasks) = self.tasks.upgrade() {
@@ -605,8 +616,8 @@ impl Queue {
         let ended = |s: &&crate::db::StageRow| s.verdict.as_deref() != Some("interrupted");
         let last = stages.iter().rev().find(|s| matches!(s.kind.as_str(), "run" | "agent") && ended(s)).cloned();
         let logged = stages.iter().rev().filter(|s| s.kind == "run" && ended(s)).find_map(|s| string(&s.doc, "log").filter(|l| Path::new(l).is_file()).map(|l| (s.stage.clone(), l.to_string())));
-        if let Some((stage, log)) = logged {
-            self.keep_log(&mut row, &stage, &log);
+        if let Some((stage, log)) = &logged {
+            self.keep_log(&mut row, stage, log);
             patch(&mut row.doc, json!({ "logOf": stage }));
         }
         self.write_output(&mut row);
@@ -632,6 +643,7 @@ impl Queue {
         }
         let refused = last.as_ref().filter(|s| failed && s.kind == "agent").map(|s| (s.stage.clone(), answer_of(s))).filter(|(_, a)| !a.is_empty());
         patch(&mut row.doc, json!({ "needs": null, "told": null, "label": null, "answers": answers, "conflicts": conflicts }));
+        self.drop_asks(&mut row);
         self.save(&row);
         let lines: Vec<String> = string(&doc, "feedback").unwrap_or("").lines().map(String::from).collect();
         let timed_out = string(&doc, "note") == Some("timed out");
@@ -833,6 +845,39 @@ impl Queue {
 
 fn copy_readable(from: &str, to: &Path) -> std::io::Result<()> {
     fs::write(to, readable(&String::from_utf8_lossy(&fs::read(from)?)))
+}
+
+const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+
+pub fn kept_output(answers: &[(String, String)], outputs: &[(Value, String, Vec<u8>)]) -> (Vec<u8>, Vec<Value>) {
+    let mut whole: Vec<u8> = Vec::new();
+    let mut sections: Vec<Value> = Vec::new();
+    if !answers.is_empty() {
+        for (head, answer) in answers {
+            whole.extend_from_slice(format!("{RULE} {head} {RULE}\n{answer}\n\n").as_bytes());
+        }
+        sections.push(json!({ "stage": null, "label": "answers", "kind": "answers", "from": 0, "to": whole.len() }));
+    }
+    for (about, head, bytes) in outputs {
+        let from = whole.len();
+        let body = match bytes.iter().rposition(|b| !matches!(b, b'\r' | b'\n')) {
+            Some(end) => &bytes[..=end],
+            None => &bytes[..0],
+        };
+        whole.extend_from_slice(format!("{RULE} {head} {RULE}\n").as_bytes());
+        whole.extend_from_slice(body);
+        whole.extend_from_slice(b"\x1b[0m\n\n");
+        let mut section = about.clone();
+        section["from"] = json!(from);
+        section["to"] = json!(whole.len());
+        sections.push(section);
+    }
+    (whole, sections)
+}
+
+pub fn asks_text(name: &str, said: &str, run: &str, task: &str) -> String {
+    let told: Vec<String> = said.split("\n\n").map(str::trim_end).filter(|p| !p.trim().is_empty()).map(|p| if p.contains('\n') { format!("````text\n{p}\n````") } else { p.trim().to_string() }).collect();
+    format!("# {name} needs you\n\n{}\n\n## Carrying on\n\n- **Resume** carries it on as it is. To answer it in words, run `kanna run resume {run} \"\u{2026}\"`.\n- **Take out** sends the task back to the Shelf, as `kanna task merge --cancel {task}` does.\n\nThe entries behind it wait until one of those.\n", told.join("\n\n"))
 }
 
 pub fn conflicted(worktree: &Path) -> Vec<String> {
@@ -1121,6 +1166,28 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_output_is_the_answers_then_each_stage_as_it_came() {
+        let rule = "\u{2500}".repeat(8);
+        let answers = [("judging a failure \u{b7} failed".to_string(), "2 tests fail, one the branch's.".to_string())];
+        let outputs = [(json!({ "stage": "test" }), "testing \u{b7} failed".to_string(), b"test a ... \x1b[31mFAILED\x1b[0m\r\n".to_vec()), (json!({ "stage": "judge" }), "judging a failure \u{b7} failed".to_string(), b"judge reads\n\n".to_vec())];
+        let (kept, sections) = kept_output(&answers, &outputs);
+        let kept = String::from_utf8(kept).unwrap();
+        assert_eq!(kept, format!("{rule} judging a failure \u{b7} failed {rule}\n2 tests fail, one the branch's.\n\n{rule} testing \u{b7} failed {rule}\ntest a ... \x1b[31mFAILED\x1b[0m\x1b[0m\n\n{rule} judging a failure \u{b7} failed {rule}\njudge reads\x1b[0m\n\n"));
+        let at = |n: usize, key: &str| sections[n][key].as_u64().unwrap() as usize;
+        assert_eq!(sections[0]["kind"], "answers");
+        assert!(kept[at(1, "from")..at(1, "to")].starts_with(&format!("{rule} testing")));
+        assert_eq!(&kept[at(2, "from")..at(2, "to")], format!("{rule} judging a failure \u{b7} failed {rule}\njudge reads\x1b[0m\n\n"));
+        assert_eq!(at(2, "to"), kept.len());
+    }
+
+    #[test]
+    fn a_paused_entry_s_doc_keeps_the_screen_as_it_was() {
+        let doc = asks_text("Add a", "judge's turn ended, so the run is paused. Its screen ended:\n\n\u{25cf} Started it\n  in the background\n\n`kanna run resume run-1 \"\u{2026}\"` carries it on with your answer.", "run-1", "task-1");
+        assert!(doc.starts_with("# Add a needs you\n\njudge's turn ended, so the run is paused. Its screen ended:\n\n````text\n\u{25cf} Started it\n  in the background\n````\n\n`kanna run resume run-1"), "{doc}");
+        assert!(doc.contains("## Carrying on\n\n- **Resume** carries it on as it is.") && doc.contains("`kanna task merge --cancel task-1`"), "{doc}");
+    }
+
+    #[test]
     fn a_paused_entry_s_news_says_what_happened_and_both_ways_out() {
         let said = needs_you("Add a", "task-1", "judge's turn ended without it reporting it was done or what it needs. `kanna run resume run-1 \"…\"` carries it on with your answer.");
         assert_eq!(said, "\"Add a\" waits in the merge queue for you, and the entries behind it wait too. judge's turn ended without it reporting it was done or what it needs. `kanna run resume run-1 \"…\"` carries it on with your answer.\n`kanna task merge --cancel task-1` takes it out of the queue instead.");
@@ -1228,7 +1295,8 @@ mod tests {
         let first = queue.log(&json!({ "queue": "queue-1" })).unwrap();
         let sections: Vec<String> = first["sections"].as_array().unwrap().iter().map(|s| format!("{}:{}", s["label"].as_str().unwrap_or("-"), s["verdict"].as_str().unwrap_or("-"))).collect();
         assert_eq!(sections, ["answers:-", "merging:pass", "testing:fail", "judging a failure:fail"]);
-        assert!(first["text"].as_str().unwrap().starts_with("judging a failure · failed\nbroken_thing fails: the branch broke it\n\n──── merging · passed ────\nMerge made by the 'ort' strategy.\n\n──── testing · failed ────\nrunning tests\ntest noise_0 ... ok\n"), "{}", &first["text"].as_str().unwrap()[..300]);
+        let rule = "\u{2500}".repeat(8);
+        assert!(first["text"].as_str().unwrap().starts_with(&format!("{rule} judging a failure \u{b7} failed {rule}\nbroken_thing fails: the branch broke it\n\n{rule} merging \u{b7} passed {rule}\nMerge made by the 'ort' strategy.\x1b[0m\n\n{rule} testing \u{b7} failed {rule}\nrunning tests\ntest noise_0 ... ok\n")), "{}", &first["text"].as_str().unwrap()[..300]);
         assert_eq!(first["more"], true);
         let size = first["size"].as_u64().unwrap();
         assert!(size > PAGE, "{size}");
@@ -1242,9 +1310,9 @@ mod tests {
             at = page["to"].as_u64().unwrap();
         }
         assert_eq!(whole, fs::read_to_string(state(&queue).doc["kept"].as_str().unwrap()).unwrap());
-        assert!(whole.contains(&tests), "the tests' log whole, from its first line");
+        assert!(whole.contains(tests.trim_end()), "the tests' log whole, from its first line");
         let judge = queue.log(&json!({ "queue": "queue-1", "stage": "judge" })).unwrap();
-        assert_eq!(judge["text"], "──── judging a failure · failed ────\njudge: reading the log\njudge: broken_thing fails alone\n\n");
+        assert_eq!(judge["text"].as_str().unwrap(), format!("{rule} judging a failure \u{b7} failed {rule}\njudge: reading the log\njudge: broken_thing fails alone\x1b[0m\n\n"));
         assert_eq!(judge["more"], false);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1264,7 +1332,8 @@ mod tests {
         assert!(!queue.write_output(&mut row), "nothing new ended");
         queue.save(&row);
         let log = queue.log(&json!({ "queue": "queue-1" })).unwrap();
-        assert_eq!(log["text"], "──── testing · failed ────\nrunning tests\ntest broken_thing ... FAILED\n\n");
+        let rule = "\u{2500}".repeat(8);
+        assert_eq!(log["text"].as_str().unwrap(), format!("{rule} testing \u{b7} failed {rule}\nrunning tests\ntest broken_thing ... FAILED\x1b[0m\n\n"));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -163,7 +163,6 @@ extension AppController {
                 controller.window.setContentSize(NSSize(width: width, height: height))
             }
             if let y = args["scroll"]?.number { controller.deskView.scroll(toY: CGFloat(y)) }
-            if let wanted = args["queueSelect"]?.string, !controller.queuePage.output.select(wanted) { throw KannaError("not_found", "\(id)'s Merge queue output has no \(wanted)") }
             if let minimize = args["minimize"]?.bool {
                 if minimize { controller.window.miniaturize(nil) } else { controller.window.deminiaturize(nil) }
             }
@@ -191,10 +190,18 @@ extension AppController {
                     "buildsPage": .bool(!controller.buildsPage.isHidden), "builds": .array(controller.buildsPage.macs.map { mac in ["name": .string(mac.name), "summary": .string(mac.summary), "rows": .array(mac.rows.map { ["job": .string($0.job), "mark": .string($0.mark), "label": .string($0.label), "state": .string($0.state), "note": .string($0.note)] }), "recent": .array(mac.recent.map { ["job": .string($0.job), "label": .string($0.label), "state": .string($0.state)] })] }),
                     "shownPage": controller.shownPage.map { .string($0) } ?? .null,
                     "statsPage": .bool(!controller.statsPage.isHidden), "statsStatus": controller.statsPage.shownStatus.map { .string($0) } ?? .null, "statsLoadings": .number(Double(controller.statsPage.loadings)), "stats": .array(controller.statsPage.shownTiles), "statsSections": .array(controller.statsPage.shownSections),
-                    "queuePage": .bool(!controller.queuePage.isHidden), "queueCount": controller.tabBar.pageCounts[MergeQueuePage.title].map { .number(Double($0)) } ?? .null,
+                    "queuePage": .bool(controller.shownPage == MergeQueuePage.title), "queueCount": controller.tabBar.pageCounts[MergeQueuePage.title].map { .number(Double($0)) } ?? .null,
                     "queue": .array(controller.queuePage.entries.map { ["id": .string($0.id), "task": .string($0.task), "name": .string($0.name), "state": .string($0.state), "said": .string($0.said), "terminal": $0.terminal.map { .string($0) } ?? .null, "needs": $0.needs.map { .string($0) } ?? .null] }),
-                    "queuePicked": controller.queuePage.selected.map { .string($0.task) } ?? .null, "queueTerminal": controller.queuePage.hostedTerminal.map { .string($0) } ?? .null,
-                    "queueDetail": .string(controller.queuePage.detail), "queueLog": controller.queuePage.logShown.map { .string($0) } ?? .null, "queueSections": .array(controller.queuePage.logSections.map { .string($0) }), "queueLoaded": .number(Double(controller.queuePage.output.loaded)), "queueSize": .number(Double(controller.queuePage.output.size)), "queueWaiting": controller.queuePage.waitingText.map { .string($0) } ?? .null,
+                    "queuePicked": controller.queuePage.selected.map { .string($0.task) } ?? .null, "queuePanes": controller.queuePanes?.mark ?? .null,
+                    "queueTerminal": controller.queuePanes.flatMap { $0.type == "term" && controller.queueEntry.path == nil ? .string($0.entry) : nil } ?? .null,
+                    "queueReadOnly": controller.queuePanes.flatMap { self.panes.terminal($0.entry)?.readOnly }.map { .bool($0) } ?? .null,
+                    "queueLog": controller.queuePanes.flatMap { $0.type == "term" && controller.queueEntry.path != nil ? self.panes.terminal($0.entry)?.screenText() : nil }.map { .string($0) } ?? .null,
+                    "queueEnded": controller.queuePanes?.ended.map { .string($0) } ?? .null,
+                    "queueEndedLog": controller.queuePanes?.ended.flatMap { self.panes.terminal($0)?.screenText() }.map { .string($0) } ?? .null,
+                    "queueTop": controller.queuePanes.flatMap { $0.type == "term" && controller.queueEntry.path != nil ? self.panes.terminal($0.entry)?.viewportText() : nil }.map { .string($0) } ?? .null,
+                    "queueDoc": controller.queuePanes.flatMap { $0.type == "md" ? self.contents.markdown($0.entry)?.text : nil }.map { .string($0) } ?? .null,
+                    "queueWaiting": controller.queuePanes.flatMap { $0.type == "note" ? .string(controller.queueNote.text) : nil } ?? .null,
+                    "queueShare": controller.queuePanes.map { _ in .number(self.physical.queueShare(id)) } ?? .null,
                     "schedulesPage": .bool(!controller.schedulesPage.isHidden), "scheduleGroups": .array(controller.schedulesPage.groupOrder.map { $0.map { .string($0) } ?? .null }),
                     "schedules": .array(controller.schedulesPage.rows.map { row in
                         ["id": .string(row.id), "name": .string(row.name), "repo": row.repo.map { .string($0) } ?? .null, "rule": .string(row.rule), "target": .string(row.target), "next": .string(row.next), "waiting": .bool(row.waiting), "paused": .bool(row.paused),
@@ -596,11 +603,6 @@ extension AppController {
         } else if let control = args["schedule"]?.string {
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
             guard let controller = controllers[id], let spot = controller.schedulesPage.center(of: control) else { throw KannaError("not_found", "no \(control) on \(id)'s Schedules page") }
-            window = controller.window
-            point = spot
-        } else if let stage = args["queueStage"]?.string {
-            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
-            guard let controller = controllers[id], let spot = controller.queuePage.output.chipCenter(stage) else { throw KannaError("not_found", "no stage \(stage) above \(id)'s Merge queue output") }
             window = controller.window
             point = spot
         } else if let entry = args["queue"]?.string {

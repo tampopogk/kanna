@@ -305,8 +305,8 @@ extension AppController {
         case #selector(goBack), #selector(goForward): return contents.web(pane) != nil || contents.markdown(pane) != nil || contents.code(pane) != nil
         case #selector(nextPane), #selector(previousPane), #selector(toggleZoom):
             return focusedPane != nil
-        case #selector(movePaneToNewWindow): return focusedPane.map { !frozen($0) } ?? false
-        case #selector(closeFocusedPane): return focusedPane.map { !docked($0) } ?? false
+        case #selector(movePaneToNewWindow): return focusedPane.map { !frozen($0) && !fixed($0) } ?? false
+        case #selector(closeFocusedPane): return focusedPane.map { !docked($0) && !fixed($0) } ?? false
         case #selector(nextTab), #selector(previousTab), #selector(moveTabToNewWindow), #selector(closeWindow): return keyWindow != nil
         case #selector(nextWindow), #selector(previousWindow): return cyclable.count > 1
         case #selector(freeWindow): return keyWindow?["workspace"]?.string != nil
@@ -353,7 +353,8 @@ extension AppController {
 
     @objc func toggleZoom() {
         guard let pane = focusedPane else { return }
-        layoutCommand("zoom", ["pane": .string(pane)])
+        let lead = keyWindow?["queue"] != nil ? keyWindow?["lead"]?["pane"]?.string : nil
+        layoutCommand("zoom", ["pane": .string(lead ?? pane)])
     }
 
     @objc func goBack() { history(back: true) }
@@ -402,7 +403,7 @@ extension AppController {
     }
 
     func closePane(_ pane: String) {
-        guard !docked(pane) else { return }
+        guard !docked(pane), !fixed(pane) else { return }
         request("close", ["pane": .string(pane)])
     }
     func closeTab(_ tab: String) { request("close", ["tab": .string(tab)]) }
