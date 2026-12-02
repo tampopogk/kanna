@@ -30,6 +30,7 @@ final class DaemonLink: TerminalLink {
     var onLog: ((String, JSON) -> Void)?
     var onToast: ((JSON) -> Void)?
     var onQuit: (() -> Void)?
+    var onRefused: ((String) -> Void)?
     var onFile: ((String, JSON) -> Void)?
     var onMarkup: ((String, JSON) -> Void)?
     var onSerial: ((String, JSON) -> Void)?
@@ -56,6 +57,11 @@ final class DaemonLink: TerminalLink {
             hello: { [weak self] in
                 var args: [String: JSON] = ["pid": .number(Double(ProcessInfo.processInfo.processIdentifier)), "protocol": .number(Double(Protocols.mine)), "commit": .string(KannaBuild.commit)]
                 if machine == nil, let build = KannaBuild.daemonBuild { args["build"] = .string(build) }
+                if machine == nil {
+                    if let bundle = Bundle.main.bundleIdentifier { args["bundle"] = .string(bundle) }
+                    args["name"] = .string(KannaBuild.name)
+                    args["version"] = .string(KannaBuild.version)
+                }
                 if let client = self?.client { args["client"] = .string(client) }
                 if machine == nil { args["relaunch"] = Self.relaunch }
                 if machine == nil { args["keepsSocket"] = true }
@@ -144,6 +150,11 @@ final class DaemonLink: TerminalLink {
                 refusal = message
                 connection.refused()
                 FileHandle.standardError.write(Data("kanna: \(machine ?? "the daemon") speaks another protocol: \(message["error"]?["message"]?.string ?? "")\n".utf8))
+            } else if machine == nil, let code = message["error"]?["code"]?.string, ["other_kanna", "older_build"].contains(code) {
+                refusal = message
+                starter?.quitting()
+                connection.stop()
+                onRefused?(message["error"]?["message"]?.string ?? code)
             } else if message["error"]?["code"]?.string == "other_build" {
                 connection.accepted()
                 starter?.lost()

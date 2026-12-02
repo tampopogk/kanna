@@ -259,6 +259,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let state_dir = env_path("KANNA_STATE_DIR").unwrap_or_else(|| socket.parent().map(Path::to_path_buf).unwrap_or_default());
+    if let Some(refusal) = [Some(state_dir.as_path()), socket.parent()].into_iter().flatten().find_map(|folder| build.refusal(folder)) {
+        return Err(refusal);
+    }
     if let Ok(helper) = std::env::current_exe() {
         tasks::serve_codex_remotely(&helper, &state_dir);
     }

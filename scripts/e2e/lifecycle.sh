@@ -309,6 +309,49 @@ print(sum(1 for l in lines if l.get("turn") and sys.argv[2] in l["prompt"] and (
   stop_agents
 }
 
+scenario another_kannas_folder M4
+another_kannas_folder() {
+  need "$bin/kanna-keeper" || return 1
+  start_daemon || return 1
+  kanna open --window new --name staging_like --cmd 'echo STAGING-LIKE; exec cat' >/dev/null || return 1
+  check wait_for 5 shows staging_like STAGING-LIKE || return 1
+  local daemon keeper pid keeper_command
+  daemon="$(cat "$KANNA_STATE_DIR/daemon.pid")" keeper="$(cat "$KANNA_STATE_DIR/keeper.pid")" pid="$(pane staging_like pid)"
+  keeper_command="$(ps -o command= -p "$keeper")"
+  python3 -I -c 'import json, sys
+path = sys.argv[1] + "/instance.json"
+record = json.load(open(path))
+record.update(channel="staging", name="Kanna Staging", bundle="dev.kanna.app.staging", checkout="/r/kanna/.worktrees/release", worktree=None, app="/Applications/Kanna Staging.app")
+json.dump(record, open(path, "w"))' "$KANNA_STATE_DIR" || { echo "another_kannas_folder line $LINENO"; return 1; }
+  local lines; lines="$(wc -l <"$out/daemon.log")"
+  "$app" --bg >"$KANNA_STATE_DIR/app.err" 2>&1 &
+  app_pid=$!
+  check wait_for 10 eval "! kill -0 $app_pid" || { echo "another_kannas_folder: the dev app opened Kanna Staging's folder"; return 1; }
+  wait "$app_pid"; local status=$?; app_pid=""
+  check test "$status" -eq 1 || return 1
+  check grep -q "belongs to Kanna Staging (/Applications/Kanna Staging.app), and Kanna Dev .* doesn't open, serve or replace" "$KANNA_STATE_DIR/app.err" || { cat "$KANNA_STATE_DIR/app.err"; return 1; }
+  KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >"$KANNA_STATE_DIR/daemon.err" 2>&1
+  check test $? -eq 1 || return 1
+  check grep -q "belongs to Kanna Staging" "$KANNA_STATE_DIR/daemon.err" || { cat "$KANNA_STATE_DIR/daemon.err"; return 1; }
+  hello() { raw "{\"id\":0,\"cmd\":\"app.hello\",\"args\":{\"pid\":68500,\"build\":\"0000\",\"protocol\":1,\"panes\":[]$1}}" | field error.code; }
+  check test "$(hello ',"bundle":"dev.kanna.app.dev.task-5b95ee09","name":"Kanna Dev task-5b95ee09","version":"9.9.9"')" == other_kanna || return 1
+  check test "$(hello '')" == other_kanna || return 1
+  "$bin/kanna-keeper" --state-dir "$KANNA_STATE_DIR" --upgrade >"$KANNA_STATE_DIR/keeper.err" 2>&1
+  check test $? -ne 0 || return 1
+  check grep -q "becomes only its folder's Kanna" "$KANNA_STATE_DIR/keeper.err" || { cat "$KANNA_STATE_DIR/keeper.err"; return 1; }
+  sleep 1
+  check kill -0 "$daemon" || { echo "another_kannas_folder: Kanna Staging's daemon stopped"; return 1; }
+  check test "$(cat "$KANNA_STATE_DIR/daemon.pid")" == "$daemon" || return 1
+  check test "$(cat "$KANNA_STATE_DIR/keeper.pid")" == "$keeper" || return 1
+  check test "$(ps -o command= -p "$keeper")" == "$keeper_command" || { echo "another_kannas_folder: the keeper runs $(ps -o command= -p "$keeper")"; return 1; }
+  check is staging_like pid "$pid" || return 1
+  check is staging_like state running || return 1
+  kanna send staging_like 'STILL-HERE' >/dev/null || return 1
+  check wait_for 5 shows staging_like STILL-HERE || return 1
+  tail -n +"$((lines + 1))" "$out/daemon.log" | grep -q "stopping so it starts its own\|upgraded the keeper" && { echo "another_kannas_folder: Kanna Staging's daemon or keeper was replaced"; return 1; }
+  check grep -q "refused an app (pid 68500): this is Kanna Dev .*'s daemon, and the app is Kanna Dev task-5b95ee09" <(tail -n +"$((lines + 1))" "$out/daemon.log") || return 1
+}
+
 scenario keeper_lost M4
 keeper_lost() {
   local me=keeper_lost repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" agent="$KANNA_STATE_DIR/bin/claude" ran="$KANNA_STATE_DIR/merge-ran"
