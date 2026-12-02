@@ -273,7 +273,7 @@ pub struct AppLink {
     tasks: RefCell<Option<Weak<crate::tasks::Tasks>>>,
     build: Option<String>,
     run: String,
-    listener: Option<OwnedFd>,
+    listener: RefCell<Option<OwnedFd>>,
     handed: Cell<bool>,
     refused: RefCell<HashSet<String>>,
     pub machine: RefCell<Option<Box<dyn Fn() -> Value>>>,
@@ -288,7 +288,7 @@ impl AppLink {
             unnamed_folders: RefCell::default(),
             build,
             run: format!("{:x}-{:x}", std::process::id(), started.as_nanos()),
-            listener,
+            listener: RefCell::new(listener),
             handed: Cell::new(false),
             refused: RefCell::default(),
             core,
@@ -396,7 +396,8 @@ impl AppLink {
         let args = hello.get("args").cloned().unwrap_or(Value::Null);
         let app_build = args.get("build").and_then(Value::as_str).filter(|_| remote.is_none());
         let keeps = remote.is_none() && args.get("keepsSocket") == Some(&Value::Bool(true));
-        let listener = self.listener.as_ref().filter(|_| keeps);
+        let held = self.listener.borrow();
+        let listener = held.as_ref().filter(|_| keeps);
         if let (Some(app_build), Some(build)) = (app_build, self.build.as_deref()) {
             if app_build != build {
                 if let Some((code, message)) = refusal(&args) {
@@ -543,6 +544,14 @@ impl AppLink {
 
     pub fn is_here(&self, conn: u64) -> bool {
         self.apps.borrow().get(&conn).is_some_and(|app| app.remote.is_none())
+    }
+
+    pub fn socket_rebound(&self, listener: Option<OwnedFd>) {
+        *self.listener.borrow_mut() = listener;
+        self.handed.set(false);
+        for app in self.apps.borrow_mut().values_mut() {
+            app.keeps = false;
+        }
     }
 
     pub fn holds_socket(&self) -> bool {

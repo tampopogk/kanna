@@ -23,7 +23,7 @@ Each terminal's record (its pty ID, pane, keeper id, state, command, pid and siz
 
 - **Snapshots** are taken under the lock the pty reader feeds the screen with, without touching what the app is sent. If one can't be encoded (as on [attach](app-link.md#3-rules)), or the write fails, the last good file stays and the saver tries again a second later.
 - **Bounded:** a snapshot file is at most 16 MiB (one over isn't written); one snapshot per terminal; the keeper holds at most 256 ptys. Snapshots of terminals that are gone are deleted when they close, and at start.
-- **One daemon per folder:** the daemon holds `flock` on `daemon.lock` while it runs; a second waits 5 s for it, then exits 1 ("another daemon (pid …) uses …"). Its keeper is that folder's only, so no daemon ever adopts or closes another's terminals.
+- **One daemon per folder:** the daemon holds `flock` on `daemon.lock` while it runs, with its pid and socket path written in it; a second waits 5 s for it, then exits 1 ("another daemon (pid …) uses …"), unless nothing answers on the holder's socket: then it has the holder step down and takes over ([a daemon that loses its socket](daemon-lost-socket.md)). Its keeper is that folder's only, so no daemon ever adopts or closes another's terminals.
 
 ## 2. Stopping
 

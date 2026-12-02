@@ -12,6 +12,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var terminals: ExternalIOBackend!
     let commands = Commands()
     var daemon: DaemonLink?
+    var daemonTrouble: DaemonTrouble?
     var links: Links?
     var views: [String: JSON] = [:]
     var shelves: [String: [JSON]] = [:]
@@ -149,7 +150,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else {
             if Self.isAppSocket(Self.daemonSocketPath) { fatal("kanna: \(Self.daemonSocketPath) belongs to Kanna.app; use another KANNA_SOCKET") }
-            let daemon = DaemonLink(socketPath: Self.daemonSocketPath, commands: commands, starter: DaemonStarter(socketPath: Self.daemonSocketPath))
+            let starter = DaemonStarter(socketPath: Self.daemonSocketPath)
+            let trouble = DaemonTrouble(log: starter.logPath)
+            let background = background
+            starter.onStuck = { tries, reason in DispatchQueue.main.async { trouble.show(tries: tries, reason: reason, background: background) } }
+            starter.onRecovered = { DispatchQueue.main.async { trouble.close() } }
+            daemonTrouble = trouble
+            let daemon = DaemonLink(socketPath: Self.daemonSocketPath, commands: commands, starter: starter)
             let links = Links(local: daemon, commands: commands, keyPath: Self.appKeyPath)
             links.configure = { [weak self] link in self?.wire(link) }
             links.onGone = { [weak self] machine in self?.machineGone(machine) }

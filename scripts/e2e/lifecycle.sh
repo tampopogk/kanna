@@ -535,3 +535,60 @@ crash_report_unheld() {
   app_pid="$(raw '{"id":1,"cmd":"debug.app"}' | field pid)"
   rm -f "$KANNA_STATE_DIR"/crashes/*-app.json
 }
+
+scenario daemon_socket_lost M4
+daemon_socket_lost() {
+  need "$app" || return 1
+  "$app" --bg >>"$out/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 10 app_attached || { echo "daemon_socket_lost: the app did not start a daemon and attach to it"; return 1; }
+  local log="$KANNA_STATE_DIR/daemon.log" daemon pid panes taken
+  kanna open --window new --name kept --cmd 'echo KEPT-READY; exec cat' >/dev/null || return 1
+  check wait_for 5 shows kept KEPT-READY || return 1
+  daemon="$(cat "$KANNA_STATE_DIR/daemon.pid")" pid="$(pane kept pid)"
+  panes="$(kanna workspace list --all --json | field panes | count)"
+  answers() { kanna workspace list --all >/dev/null; }
+  kept() { [[ "$(pane kept pid)" == "$pid" && "$(kanna workspace list --all --json | field panes | count)" == "$panes" ]]; }
+
+  rm -f "$KANNA_SOCKET"
+  check wait_for 5 answers || { echo "daemon_socket_lost: an unlinked socket didn't answer again"; tail -5 "$log"; return 1; }
+  check grep -q "bound it again" "$log" || return 1
+  check test "$(cat "$KANNA_STATE_DIR/daemon.pid")" == "$daemon" || return 1
+  check kept || return 1
+  check wait_for 5 app_attached || return 1
+
+  rm -f "$KANNA_SOCKET"
+  python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()' "$KANNA_SOCKET" || return 1
+  check wait_for 5 answers || { echo "daemon_socket_lost: a socket replaced by one nobody serves didn't answer again"; tail -5 "$log"; return 1; }
+  check test "$(cat "$KANNA_STATE_DIR/daemon.pid")" == "$daemon" || return 1
+  check kept || return 1
+
+  rm -f "$KANNA_SOCKET"
+  python3 -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8); time.sleep(4)' "$KANNA_SOCKET" &
+  taken=$!
+  check wait_for 10 eval "! kill -0 $daemon" || { echo "daemon_socket_lost: the daemon didn't step down when another listener took its socket"; tail -5 "$log"; return 1; }
+  check grep -q "stepping down" "$log" || return 1
+  wait "$taken"
+  check wait_for 20 eval '[[ "$(cat "$KANNA_STATE_DIR/daemon.pid" 2>/dev/null)" != "$daemon" ]] && app_attached' || { echo "daemon_socket_lost: the app didn't get a daemon again"; tail -5 "$log"; return 1; }
+  check kept || return 1
+  kanna send kept 'typed-after-ok' || return 1
+  check wait_for 5 shows kept typed-after-ok
+}
+
+scenario daemon_unobtainable M4
+daemon_unobtainable() {
+  need "$app" || return 1
+  local lock="$KANNA_STATE_DIR/daemon.lock" holder
+  python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(600)' "$lock" >"$KANNA_STATE_DIR/holder.out" &
+  holder=$!
+  wait_for 5 grep -q held "$KANNA_STATE_DIR/holder.out" || { echo "daemon_unobtainable: couldn't hold the lock"; kill "$holder"; return 1; }
+  local before
+  before="$(wc -l <"$out/app.log")"
+  "$app" --bg >>"$out/app.log" 2>&1 &
+  app_pid=$!
+  told() { tail -n +"$((before + 1))" "$out/app.log" | grep -q "can't get a daemon after 3 tries: .*left alone"; }
+  check wait_for 60 told || { echo "daemon_unobtainable: the app didn't say it can't get a daemon"; tail -n +"$((before + 1))" "$out/app.log" | tail -5; kill "$holder"; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null
+  check wait_for 20 app_attached || { echo "daemon_unobtainable: the app didn't get a daemon once the lock was free"; kill "$holder" 2>/dev/null; return 1; }
+  check wait_for 5 eval 'tail -n +"$((before + 1))" "$out/app.log" | grep -q "got a daemon again"'
+}

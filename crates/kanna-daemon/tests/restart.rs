@@ -476,3 +476,77 @@ fn a_terminal_that_ended_unseen_comes_back_exited_and_a_planner_without_one_is_c
     assert!(shows(&instance, &unseen, "unseen-out"), "with its last screen: {}", instance.screen(&unseen));
     wait_for("the planner with no terminal to be closed", || !listed(&instance).contains(&planner));
 }
+
+#[test]
+fn a_daemon_whose_socket_is_unlinked_binds_it_again_and_keeps_its_terminals() {
+    let mut instance = Instance::start();
+    let pane = instance.open("shell", None);
+    let pid = instance.pane("shell")["pid"].as_i64().unwrap();
+    std::fs::remove_file(instance.socket()).unwrap();
+    wait_for("the daemon to bind its socket again", || UnixStream::connect(instance.socket()).is_ok());
+    assert_eq!(instance.pane("shell")["pid"].as_i64(), Some(pid));
+    assert!(instance.log().contains("bound it again"), "{}", instance.log());
+    assert!(instance.daemon.try_wait().unwrap().is_none(), "{}", instance.log());
+    instance.call("send", json!({"pane": "shell", "text": "echo still-$((6*7))"}));
+    wait_for("the shell to answer", || shows(&instance, &pane, "still-42"));
+}
+
+#[test]
+fn a_socket_replaced_by_one_nobody_serves_is_bound_again() {
+    let instance = Instance::start();
+    let pane = instance.open("shell", None);
+    std::fs::remove_file(instance.socket()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(instance.socket()).unwrap());
+    assert!(UnixStream::connect(instance.socket()).is_err());
+    wait_for("the daemon to bind its socket again", || UnixStream::connect(instance.socket()).is_ok());
+    assert_eq!(instance.pane("shell")["terminal"].as_str(), Some(pane.as_str()));
+}
+
+#[test]
+fn a_daemon_whose_socket_another_listener_took_steps_down_and_leaves_its_terminals() {
+    let mut instance = Instance::start();
+    instance.open("shell", None);
+    let pid = instance.pane("shell")["pid"].as_i64().unwrap();
+    std::fs::remove_file(instance.socket()).unwrap();
+    let taken = std::os::unix::net::UnixListener::bind(instance.socket()).unwrap();
+    wait_for("the daemon to step down", || instance.daemon.try_wait().unwrap().is_some());
+    assert!(instance.log().contains("stepping down"), "{}", instance.log());
+    assert!(alive(pid), "stepping down ended the shell");
+    assert!(instance.socket().exists(), "the daemon unlinked a socket that wasn't its own");
+    drop(taken);
+    std::fs::remove_file(instance.socket()).unwrap();
+    instance.start_again();
+    assert_eq!(instance.pane("shell")["pid"].as_i64(), Some(pid));
+}
+
+#[test]
+fn a_daemon_finding_the_lock_held_by_one_nothing_reaches_tells_it_to_step_down_and_takes_over() {
+    let mut instance = Instance::start();
+    instance.open("shell", None);
+    let pid = instance.pane("shell")["pid"].as_i64().unwrap();
+    let holder = instance.pid();
+    unsafe { libc::kill(holder, libc::SIGSTOP) };
+    std::fs::remove_file(instance.socket()).unwrap();
+    let mut stuck = std::mem::replace(&mut instance.daemon, std::process::Command::new("true").spawn().unwrap());
+    instance.start_again_within(Duration::from_secs(45));
+    assert!(stuck.try_wait().unwrap().is_some() || { std::thread::sleep(Duration::from_secs(1)); stuck.try_wait().unwrap().is_some() }, "the unreachable daemon still runs");
+    assert!(instance.log().contains(&format!("(pid {holder}) doesn't answer")), "{}", instance.log());
+    assert_eq!(instance.pane("shell")["pid"].as_i64(), Some(pid));
+    assert!(alive(pid));
+}
+
+#[test]
+fn a_daemon_finding_the_lock_held_by_a_reachable_daemon_leaves_it_alone() {
+    let instance = Instance::start();
+    let holder = instance.pid();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_kanna-daemon"))
+        .env("KANNA_SOCKET", instance.dir.join("other.sock"))
+        .env("KANNA_STATE_DIR", instance.dir.join("state"))
+        .env("HOME", instance.dir.join("home"))
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+    assert!(alive(holder as i64));
+    assert!(!String::from_utf8_lossy(&status.stderr).contains("step down"), "{}", String::from_utf8_lossy(&status.stderr));
+}
