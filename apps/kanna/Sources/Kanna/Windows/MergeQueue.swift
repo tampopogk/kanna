@@ -6,16 +6,10 @@ extension AppController {
         let (machine, path) = MachineIDs.split(location: root)
         request("queue", ["action": "list", "repo": .string(path), "recent": 8], on: .some(machine)) { [weak self, weak controller] reply in
             guard let self, let controller, controller.projectRoot == root, let list = reply["queue"]?.array else { return }
-            let entries = list.map(QueueEntry.init)
-            let tester = controller.queuePage.wantedTerminal
-            controller.queue = entries
+            controller.queue = list.map(QueueEntry.init)
             guard controller.shownPage == WindowController.pages[5] else { return }
             redraw(controller)
             controller.queuePage.motion.caughtUp()
-            if controller.queuePage.wantedTerminal != tester {
-                refresh()
-                redraw(controller)
-            }
         }
         guard queueTimer == nil else { return }
         queueTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -23,13 +17,55 @@ extension AppController {
         }
     }
 
-    func loadQueueLog(_ controller: WindowController, _ entry: String) {
-        guard let root = controller.projectRoot else { return }
-        let (machine, _) = MachineIDs.split(location: root)
-        request("queue", ["action": "log", "queue": .string(entry)], on: .some(machine)) { [weak controller] reply in
-            controller?.queuePage.show(log: QueueLog(id: entry, note: reply["note"]?.string, text: reply["text"]?.string))
-        }
+    func queued(_ view: JSON) -> JSON {
+        guard case .object(var fields) = view, case .array(let windows)? = fields["windows"] else { return view }
+        fields["windows"] = .array(windows.map { window in
+            guard case .object(var shown) = window, let id = shown["id"]?.string, shown["dock"]?["pane"]?.string == nil, let controller = controllers[id], let panes = controller.queuePanes else { return window }
+            let share = physical.queueShare(id)
+            let top: JSON = ["pane": .string(panes.entries), "type": "queue", "size": .number(share)]
+            let bottom: JSON = ["pane": .string(panes.entry), "type": .string(panes.type), "size": .number(1 - share)]
+            let lead = shown["lead"]?["pane"] ?? .null
+            let focus = controller.queueFocus.map { $0 == .entries ? top : bottom }
+            let zoom = shown["zoomed"]?.string != nil
+            shown["queue"] = panes.mark
+            shown["focused"] = focus?["pane"] ?? lead
+            shown["zoomed"] = zoom ? focus?["pane"] ?? lead : .null
+            shown["root"] = zoom ? focus ?? .null : ["split": "column", "children": [top, bottom]]
+            return .object(shown)
+        })
+        return .object(fields)
     }
+
+    func draw(_ controller: WindowController, _ window: JSON) {
+        readyQueue(controller)
+        controller.render(window, panes)
+        guard window["queue"] != controller.queuePanes?.mark else { return }
+        restate()
+        guard let again = self.window(controller.id) else { return }
+        controller.render(again, panes)
+    }
+
+    private func readyQueue(_ controller: WindowController) {
+        guard controller.page == MergeQueuePage.title else { return }
+        controller.queueMachine = controller.projectRoot.flatMap { MachineIDs.split(location: $0).0 }
+        if queueTimer == nil { loadQueue(controller) }
+        controller.queuePage.show(controller.queue)
+        let entry = controller.queueEntry
+        guard let path = entry.path else { return }
+        if entry.type == "term" { return shows(Replay.id(path, on: controller.queueMachine), in: entry.id) }
+        guard !contents.shows(entry.id) else { return }
+        contents.start(["id": .string(entry.id), "type": .string(entry.type), "path": .string(path)])
+    }
+
+    func queuePanes(holding pane: String) -> (controller: WindowController, role: WindowController.QueueRole)? {
+        for controller in controllers.values {
+            guard let panes = controller.queuePanes, panes.ids.contains(pane) else { continue }
+            return (controller, pane == panes.entries ? .entries : .entry)
+        }
+        return nil
+    }
+
+    func fixed(_ pane: String) -> Bool { queuePanes(holding: pane) != nil }
 
     func showQueue(_ controller: WindowController, at entry: String) {
         controller.page = WindowController.pages[5]

@@ -15,6 +15,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
     var isHandlingInputEvent = false
     private var dropped: String?
     var focused: (() -> Void)?
+    var readOnly = false
     var scrolled: (() -> Void)?
     var grid: (cols: UInt16, rows: UInt16)?
     var contextMenu: (() -> NSMenu?)?
@@ -276,11 +277,15 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         return scalar.value < 0x20 || scalar.value == 0x7F ? nil : text
     }
 
-    func viewportText() -> String {
+    func viewportText() -> String { text(within: GHOSTTY_POINT_VIEWPORT) }
+
+    func screenText() -> String { text(within: GHOSTTY_POINT_SCREEN) }
+
+    private func text(within tag: ghostty_point_tag_e) -> String {
         guard let surface else { return "" }
         let selection = ghostty_selection_s(
-            top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
-            bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0), rectangle: false)
+            top_left: ghostty_point_s(tag: tag, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+            bottom_right: ghostty_point_s(tag: tag, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0), rectangle: false)
         var result = ghostty_text_s()
         guard ghostty_surface_read_text(surface, selection, &result) else { return "" }
         defer { ghostty_surface_free_text(surface, &result) }
