@@ -167,6 +167,8 @@ pub enum Event {
     AccountBroken(Value),
     AccountUnreadable(Value),
     Replica { token: u64, reply: Result<Value, String> },
+    SocketRebound,
+    SocketLost(String),
     Quit(i32),
     Shutdown(String),
 }
@@ -193,6 +195,7 @@ impl Event {
             Event::AppMessage { .. } => "loop.app.message",
             Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
+            Event::SocketRebound | Event::SocketLost(_) => "loop.socket",
             Event::Quit(_) | Event::Shutdown(_) => "loop.stop",
         }
     }
@@ -326,7 +329,7 @@ fn run() -> Result<(), String> {
     server.take_over(HELLO, app_link::takeover(events.clone(), wire.clone()));
     let build_callers: builds::Callers = Default::default();
     server.take_over(builds::OPEN, builds::takeover(build_callers.clone()));
-    let server = std::mem::ManuallyDrop::new(server);
+    let server = Arc::new(std::mem::ManuallyDrop::new(server));
     match inherited_listener()? {
         Some(listener) => server.start_with(listener),
         None => server.start(),
@@ -888,6 +891,8 @@ fn run() -> Result<(), String> {
             }
         })
         .map_err(|e| e.to_string())?;
+    let (stop_watching, watching) = std::sync::mpsc::channel();
+    let socket_watch = watch_socket(server.clone(), events.clone(), watching)?;
     if let Some(owner) = lifeline::watch(events.clone()) {
         log!("kanna-daemon: stops when its owner (pid {owner}, {}) exits", lifeline::OWNER);
     }
@@ -895,7 +900,7 @@ fn run() -> Result<(), String> {
 
     let mut failure = None;
     let mut shutdown: Option<Shutdown> = None;
-    let mut socket_check = Instant::now() + SOCKET_CHECK;
+    let mut stepping_down = None;
     let begin = |why: &str, shutdown: &mut Option<Shutdown>| {
         if shutdown.is_some() {
             return;
@@ -913,11 +918,9 @@ fn run() -> Result<(), String> {
             log!("kanna-daemon: stopping (signal {signal})");
             break;
         }
-        if shutdown.is_none() && Instant::now() >= socket_check {
-            socket_check = Instant::now() + SOCKET_CHECK;
-            if !check_socket(&server, &app) {
-                break;
-            }
+        if let Some(why) = stepping_down.take() {
+            log!("kanna-daemon: {why}; stepping down, leaving the terminals in the keeper for the next daemon");
+            break;
         }
         if let Some(Shutdown::App(by)) = shutdown {
             if !app.attached_here() || Instant::now() >= by {
@@ -957,7 +960,7 @@ fn run() -> Result<(), String> {
         } else {
             Some(Instant::now() + Duration::from_millis(100))
         };
-        let deadline = [app.next_deadline(), ticks, layout.next_deadline(), crashes.next_deadline(), Some(socket_check)].into_iter().flatten().min();
+        let deadline = [app.next_deadline(), ticks, layout.next_deadline(), crashes.next_deadline()].into_iter().flatten().min();
         perf::since("loop.chores", chores);
         runtime::check("the loop's chores", chores.elapsed());
         let event = match deadline {
@@ -1172,6 +1175,11 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::Replica { token, reply } => tasks.replied(token, reply),
+            Event::SocketRebound => {
+                log!("kanna-daemon: {} wasn't this daemon's socket any more (removed, or left by a daemon that's gone); bound it again", server.path);
+                app.socket_rebound(server.listener());
+            }
+            Event::SocketLost(why) => stepping_down = Some(why),
             Event::Quit(_) => continue,
             Event::Shutdown(why) => begin(&why, &mut shutdown),
         }
@@ -1180,6 +1188,8 @@ fn run() -> Result<(), String> {
     } });
     core.turn();
 
+    drop(stop_watching);
+    let _ = socket_watch.join();
     let keep_socket = shutdown.is_none() && app.holds_socket();
     app.close();
     layout.flush();
@@ -1204,25 +1214,28 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn check_socket(server: &SocketServer, app: &AppLink) -> bool {
-    match server.check() {
-        Hold::Ours | Hold::Unsure => true,
-        Hold::Gone => match server.rebind() {
-            Ok(()) => {
-                log!("kanna-daemon: {} wasn't this daemon's socket any more (removed, or left by a daemon that's gone); bound it again", server.path);
-                app.socket_rebound(server.listener());
-                true
+fn watch_socket(server: Arc<std::mem::ManuallyDrop<SocketServer>>, events: runtime::Events, stop: std::sync::mpsc::Receiver<()>) -> Result<std::thread::JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("kanna.socket-watch".into())
+        .spawn(move || loop {
+            if !matches!(stop.recv_timeout(SOCKET_CHECK), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                return;
             }
-            Err(error) => {
-                log!("kanna-daemon: {} isn't this daemon's socket any more and it can't bind it again ({}); stepping down, leaving the terminals in the keeper for the next daemon", server.path, error.message);
-                false
-            }
-        },
-        Hold::Taken => {
-            log!("kanna-daemon: {} is another listener's now; stepping down, leaving the terminals in the keeper for the next daemon", server.path);
-            false
-        }
-    }
+            let lost = match server.check() {
+                Hold::Ours | Hold::Unsure => continue,
+                Hold::Gone => match server.rebind() {
+                    Ok(()) => {
+                        let _ = events.send(Event::SocketRebound);
+                        continue;
+                    }
+                    Err(error) => format!("{} isn't this daemon's socket any more and it can't bind it again ({})", server.path, error.message),
+                },
+                Hold::Taken => format!("{} is another listener's now", server.path),
+            };
+            let _ = events.send(Event::SocketLost(lost));
+            return;
+        })
+        .map_err(|e| e.to_string())
 }
 
 fn request_name(request: &Value) -> String {
