@@ -933,6 +933,11 @@ impl CoreHandle {
         if is_true(args, "markup") && string(args, "diff").is_some_and(is_range) {
             return Err(bad_request("a range (A..B) shows a past version of the doc, so it takes no comments"));
         }
+        if is_true(args, "markup") && kind == PaneType::Web {
+            if let Some(url) = string(args, "url").map(normalize_url).filter(|url| !takes_comments(url)) {
+                return Err(KmuxError::new("wrong_type", format!("{url} isn't a local page, and only a local page (an .html file) takes comments; open the file with kanna markup FILE.html")));
+            }
+        }
         let agent = match string(args, "agent") {
             Some(agent) => Some(self.need_pane(Some(agent))?.id),
             None => None,
@@ -1573,6 +1578,11 @@ impl CoreHandle {
         if on && pane.diff_base.as_deref().is_some_and(is_range) {
             return Err(bad_request(format!("{} shows a range ({}), a past version of the doc, so it takes no comments", pane.label(), pane.diff_base.as_deref().unwrap_or_default())));
         }
+        if on && pane.kind == PaneType::Web {
+            if let Some(url) = pane.url.as_deref().filter(|url| !takes_comments(url)) {
+                return Err(KmuxError::new("wrong_type", format!("{} shows {url}, and only a local page (an .html file) takes comments; open the file with kanna markup FILE.html", pane.label())));
+            }
+        }
         let agent = match string(args, "agent").filter(|_| on) {
             Some(agent) => Some(self.need_pane(Some(agent))?.id),
             None if on && is_true(args, "route") => Some(self.route(&pane).await?),
@@ -1833,4 +1843,11 @@ pub fn responder() -> (Responder, impl Future<Output = Result<Map, KmuxError>>) 
 
 fn is_range(diff: &str) -> bool {
     diff.contains("..")
+}
+
+fn takes_comments(url: &str) -> bool {
+    let page = url.split(['#', '?']).next().unwrap_or_default();
+    let Some(path) = page.strip_prefix("file://") else { return false };
+    let ext = path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
+    path.starts_with('/') && matches!(ext.as_str(), "html" | "htm")
 }
