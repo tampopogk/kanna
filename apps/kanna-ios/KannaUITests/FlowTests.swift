@@ -315,6 +315,7 @@ final class FlowTests: XCTestCase {
     func testTheDemoRunsOnSampleDataAndEnds() {
         app.launch()
         tap("Try the demo")
+        shot("after-demo-tap")
         see("Demo")
         tabBar("Shelf")
         see("Demo")

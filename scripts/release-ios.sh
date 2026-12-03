@@ -276,7 +276,8 @@ run_build() {
   [[ ${#failures[@]} -eq 0 ]] || fail "${#failures[@]} checks failed: ${failures[*]}"
 
   if $dry_run || ! $export_ok; then
-    echo "    dry run: archive, IPA and checks in $dist; nothing sent to App Store Connect"
+    if $export_ok; then echo "    dry run: archive, IPA and checks in $dist; nothing sent to App Store Connect"
+    else echo "    dry run: archive and checks in $dist, not exported; nothing sent to App Store Connect"; fi
     return 0
   fi
   upload "$dist"
