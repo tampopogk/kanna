@@ -456,6 +456,39 @@ new_desk() {
   check wait_for 5 eval '[[ "$(desk responder d2)" == TerminalSurfaceView ]]' || { echo "new_desk: New Desk's keyboard is on $(desk responder d2), not the planning terminal"; return 1; }
 }
 
+scenario new_github_project M4
+new_github_project() {
+  local gh="$KANNA_STATE_DIR/gh" fresh="$KANNA_AGENTS_HOME/.kanna-v4/repos/someone/fresh"
+  cat >"$gh" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "repo clone") echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;;
+  "api repos/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "api user") echo someone; exit 0 ;;
+  "config get") echo https; exit 0 ;;
+esac
+exit 1
+EOF
+  chmod +x "$gh" || { echo "new_github_project line $LINENO"; return 1; }
+  KANNA_PLANNER_GH="$gh" KANNA_PLANNING_AGENTS="$repo_root/tools/mock-agent/mock-agent" start_daemon && start_app || return 1
+  local planner; planner="$(planner_desk)" || { echo "new_github_project: no Desk with a planner"; return 1; }
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$2\"}}" | field "$1"; }
+  check wait_for 10 shows "$planner" "Folder, repo or name:" || { kanna read "$planner"; return 1; }
+  kanna send "$planner" someone/fresh >/dev/null || { echo "new_github_project line $LINENO"; return 1; }
+  check wait_for 10 spaceless "$planner" "someone/fresh isn't on GitHub. Start it as a new project? [Y/n]" || { echo "new_github_project: owner/repo GitHub doesn't have wasn't offered as a new project"; kanna read "$planner"; return 1; }
+  kanna send "$planner" y >/dev/null || { echo "new_github_project line $LINENO"; return 1; }
+  check wait_for 10 test -d "$fresh/.git" || { echo "new_github_project: yes made no repo at repos/someone/fresh"; kanna read "$planner"; return 1; }
+  fresh="$(cd "$fresh" && pwd -P)"
+  check test "$(git -C "$fresh" remote get-url origin)" == "https://github.com/someone/fresh.git" || { echo "new_github_project: its origin isn't the GitHub repo"; return 1; }
+  check wait_for 10 eval '[[ "$(desk header d1)" == "Planning · "*"someone/fresh"* ]]' || { echo "new_github_project: the Desk didn't follow to the new project"; desk header d1; return 1; }
+  check wait_for 10 spaceless "$planner" "You are the Kanna planning agent." || { echo "new_github_project: the planner didn't start in the new project"; kanna read "$planner"; return 1; }
+  check test "$(cd "$(pane "$planner" cwd)" && pwd -P)" == "$fresh" || { echo "new_github_project: the planning terminal isn't in the new project"; return 1; }
+  ! spaceless "$planner" "Import it into" || { echo "new_github_project: the new project was out of place"; kanna read "$planner"; return 1; }
+  check wait_for 5 eval '[[ "$(kanna projects --json | jq -r ".projects[0].label")" == someone/fresh ]]' || { echo "new_github_project: the recent project isn't someone/fresh"; kanna projects --json; return 1; }
+  local opened; opened="$(cd / && kanna "$fresh")" || { echo "new_github_project: kanna PATH refused the new project: $opened"; return 1; }
+  [[ "$opened" == "brought forward d1 on ${fresh#/private}" ]] || { echo "new_github_project: kanna PATH didn't bring its Desk forward: $opened"; return 1; }
+}
+
 scenario restored_panes_draw M4
 restored_panes_draw() {
   local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" dir="$KANNA_STATE_DIR/restored" shots="$KANNA_STATE_DIR/restored-shots"

@@ -456,6 +456,9 @@ pub fn planner_command(script: Option<&str>, context: Option<u64>, zsh: Option<&
         if let Some(zsh) = zsh {
             command += &format!(" --zsh {}", quote(zsh));
         }
+        if let Some(gh) = std::env::var("KANNA_PLANNER_GH").ok().filter(|gh| !gh.is_empty()) {
+            command += &format!(" --gh {}", quote(&gh));
+        }
         command += &format!(" --repos {} --config {} --", quote(&kept.join("repos").to_string_lossy()), quote(&kept.join("config.json").to_string_lossy()));
         for (name, program, ask, skip) in agents {
             command += &format!(" {} {} {} {}", quote(name), quote(program), quote(ask), quote(skip));
@@ -6346,6 +6349,66 @@ mod tests {
             let out = p.run(&p.home, &format!("{url}\nrecipe\n1\n"));
             assert!(out.contains(&format!("Cloning {url} into ~/.kanna-v4/repos/{place}…")), "{url}: {out}");
         }
+    }
+
+    #[test]
+    fn in_home_owner_repo_that_github_does_not_have_offers_a_new_project_in_its_place() {
+        let p = planner("unmade", &["claude"]);
+        let protocol = p.root.join("protocol");
+        fs::write(&protocol, "https").unwrap();
+        stub(&p.bin.join("gh"), &format!(r#"case "$1 $2" in
+  "repo clone") echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;;
+  "api repos/someone/offline") echo "error connecting to api.github.com" >&2; exit 1 ;;
+  "api repos/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "api user") echo Someone ;;
+  "api user/memberships/orgs/team") exit 0 ;;
+  "api user/memberships/orgs/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "config get") cat '{}' ;;
+esac"#, protocol.display()));
+        let fresh = p.home.join(".kanna-v4/repos/someone/fresh");
+        let origin = |repo: &Path| String::from_utf8(Command::new("git").args(["remote", "get-url", "origin"]).current_dir(repo).output().unwrap().stdout).unwrap();
+
+        let out = p.run(&p.home, "someone/fresh\nn\nrecipe\n");
+        assert!(out.contains("someone/fresh isn't on GitHub. Start it as a new project? [Y/n] Folder, repo or name: Made ~/.kanna-v4/repos/local/recipe"), "no asks again: {out}");
+        assert!(!out.contains("Couldn't clone") && !fresh.exists() && !fresh.parent().unwrap().exists(), "nothing is left: {out}");
+
+        let out = p.run(&p.home, "someone/fresh\n\n");
+        assert!(out.contains("[Y/n] Made ~/.kanna-v4/repos/someone/fresh, meant for github.com/someone/fresh (origin https://github.com/someone/fresh.git, not made on GitHub yet)"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh: --dangerously-skip-permissions You are the Kanna planning agent."), "the planner starts there: {out}");
+        assert_eq!(origin(&fresh), "https://github.com/someone/fresh.git\n");
+        assert_eq!(crate::projects::place_of(Some(&origin(&fresh).trim()), "fresh"), PathBuf::from("someone/fresh"), "its place is someone/fresh from the start");
+        let out = p.run(&fresh, "");
+        assert!(!out.contains("isn't in") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh:"), "never out of place: {out}");
+        let out = p.run(&p.home, "someone/fresh\n");
+        assert!(out.contains("Opened ~/.kanna-v4/repos/someone/fresh (already cloned)"), "typed again, it's opened: {out}");
+
+        let out = p.run(&p.home, "team/fresh\ny\n");
+        assert!(out.contains("team/fresh isn't on GitHub, or it's private and Someone can't see it. Start it as a new project? [Y/n] Made ~/.kanna-v4/repos/team/fresh"), "an org of yours: {out}");
+        fs::write(&protocol, "ssh").unwrap();
+        let out = p.run(&p.home, "SOMEONE/other\ny\n");
+        assert!(out.contains("Made ~/.kanna-v4/repos/SOMEONE/other, meant for github.com/SOMEONE/other (origin git@github.com:SOMEONE/other.git"), "gh's protocol, and logins are any case: {out}");
+
+        let out = p.run(&p.home, "other/secret\nrecipe\n");
+        assert!(out.contains("other/secret isn't a repo Someone can see: it's private to other, or it isn't there, and Someone can't make repos under other.\nFolder, repo or name: Opened ~/.kanna-v4/repos/local/recipe"), "another account's: {out}");
+        assert!(!p.home.join(".kanna-v4/repos/other").exists());
+        let out = p.run(&p.home, "someone/offline\nrecipe\n");
+        assert!(out.contains("Couldn't clone someone/offline.\nFolder, repo or name: ") && !out.contains("[Y/n]"), "no network is a failed clone, as before: {out}");
+        stub(&p.bin.join("gh"), r#"echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4"#);
+        let out = p.run(&p.home, "someone/new\nrecipe\n");
+        assert!(out.contains("Couldn't clone someone/new.\nFolder, repo or name: ") && !out.contains("[Y/n]"), "no gh login is a failed clone, as before: {out}");
+    }
+
+    #[test]
+    fn a_recent_project_made_for_github_opens_in_its_place() {
+        let p = planner("recent-unmade", &["claude"]);
+        let fresh = p.repo_at(&p.home.join(".kanna-v4/repos/someone/fresh"));
+        assert!(Command::new("git").args(["remote", "add", "origin", "git@github.com:someone/fresh.git"]).current_dir(&fresh).status().unwrap().success());
+        let kanna = p.bin.join("kanna");
+        let list = p.root.join("projects");
+        stub(&kanna, &format!("[ \"$1 $2\" = 'projects --json' ] && cat '{}'; exit 0", list.display()));
+        fs::write(&list, json!({ "projects": [{ "path": fresh, "label": "someone/fresh", "at": 1 }] }).to_string()).unwrap();
+        let out = p.run_with(&p.home, "\n", Some(&kanna));
+        assert!(out.contains("  1  someone/fresh\n") && !out.contains("Import it") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh:"), "{out}");
     }
 
     #[test]
