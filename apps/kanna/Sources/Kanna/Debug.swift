@@ -337,6 +337,7 @@ extension AppController {
             guard let self, let id = args["pane"]?.string, let code = contents.code(id) else { throw KannaError("wrong_type", "not a running code pane") }
             if let line = args["reveal"]?.number { code.reveal(line: Int(line)) }
             if let line = args["pick"]?.number { code.reveal(line: Int(line), toTop: true) }
+            if let offset = args["offset_x"]?.number { code.scrollAcross(to: CGFloat(offset)) }
             if case .array(let pick)? = args["select"], pick.count == 3, let line = pick[0].number, let column = pick[1].number, let length = pick[2].number {
                 code.select(line: Int(line), column: Int(column), length: Int(length))
             }
@@ -704,11 +705,12 @@ extension AppController {
         let area = view.visibleRect.intersection(view.bounds)
         let point = view.convert(NSPoint(x: area.midX, y: area.midY), to: nil)
         let height = NSScreen.screens.first?.frame.height ?? 0
-        let delta = Int32(args["delta"]?.number ?? -40)
+        let across = Int32(args["delta_x"]?.number ?? 0)
+        let delta = Int32(args["delta"]?.number ?? (across == 0 ? -40 : 0))
         let count = Int(args["count"]?.number ?? 10)
         let pause = Int(args["every_ms"]?.number ?? 16)
         for index in 0..<count {
-            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else { continue }
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: delta, wheel2: across, wheel3: 0) else { continue }
             cg.location = CGPoint(x: point.x, y: height - point.y)
             cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: index == 0 ? 1 : index == count - 1 ? 4 : 2)
             guard let event = NSEvent(cgEvent: cg) else { continue }
