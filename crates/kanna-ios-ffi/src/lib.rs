@@ -1,3 +1,4 @@
+use kanna_net::link_state::{Event, LinkState};
 use kanna_net::{hex, unhex, Client, LineRecv, LineSend, Relay, SecretKey};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -116,6 +117,16 @@ fn read(id: u64) -> Result<Value, Value> {
     runtime.block_on(async { stream.recv.lock().await.read().await }).map_err(|f| failure(&f.code, f.message))
 }
 
+fn link(state: *const c_char, event: *const c_char) -> Result<Value, Value> {
+    let event: Value = text(event).and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| failure("bad_request", "the event isn't JSON"))?;
+    if event["event"] == "start" {
+        return Ok(LinkState::start(event["at"].as_u64().unwrap_or_default(), event["seen"].as_u64()).to_json());
+    }
+    let state = text(state).and_then(|t| serde_json::from_str(&t).ok()).and_then(|v| LinkState::from_json(&v)).ok_or_else(|| failure("bad_request", "that isn't a link state"))?;
+    let event = Event::from_json(&event).ok_or_else(|| failure("bad_request", "that isn't a link event"))?;
+    Ok(state.step(event).to_json())
+}
+
 fn answer(result: Result<Value, Value>) -> *mut c_char {
     give(result.unwrap_or_else(|error| error))
 }
@@ -153,6 +164,11 @@ pub extern "C" fn kanna_phone_write(stream: u64, line: *const c_char) -> *mut c_
 #[no_mangle]
 pub extern "C" fn kanna_phone_read(stream: u64) -> *mut c_char {
     answer(read(stream))
+}
+
+#[no_mangle]
+pub extern "C" fn kanna_phone_link(state: *const c_char, event: *const c_char) -> *mut c_char {
+    answer(link(state, event))
 }
 
 #[no_mangle]

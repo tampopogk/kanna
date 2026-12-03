@@ -1,5 +1,6 @@
 mod bonjour;
 mod client;
+pub mod link_state;
 pub mod log;
 mod node;
 pub mod pair;
