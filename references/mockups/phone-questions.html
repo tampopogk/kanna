@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone: an Agent's Questions</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --warn: #f0b35a; --bad: #ef6b6b; --machine: #b48cff; --term: #16181c;
+  --tint: rgba(122, 162, 255, .18); --oktint: rgba(95, 207, 147, .13); --badtint: rgba(239, 107, 107, .13); --warntint: rgba(240, 179, 90, .13);
+  --page: #0d0e10; --card: #1f232a; --onaccent: #0d0e10;
+  --series: #3987e5; --wash: rgba(57,135,229,.12); --grid: #262a31; --axis: #3a404a;
+  --m0: #1f232a; --m1: #232c40; --m2: #2c3f66; --m3: #3c5a96; --m4: #4a72cc; --mt: #e6e8eb; --mt4: #ffffff; --mm: rgba(230,232,235,.68); --mm4: rgba(255,255,255,.8); --hatch: rgba(240,179,90,.3);
+  --num: #4b5260; --keyword: #c792ea; --function: #7aa2ff; --type: #e5c07b; --string: #a5d6a7;
+  --mono: "SF Mono", ui-monospace, Menlo, monospace; --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --panel: #f4f5f7; --panel2: #eaecf0; --line: #d8dce2; --text: #1d2026; --muted: #6b7280;
+  --accent: #2f63d8; --ok: #1f9d5c; --warn: #b7791f; --bad: #cf3f3f; --machine: #7c4dcc; --term: #fbfbfc;
+  --tint: rgba(47, 99, 216, .14); --oktint: rgba(31, 157, 92, .10); --badtint: rgba(207, 63, 63, .09); --warntint: rgba(183, 121, 31, .11);
+  --page: #dfe2e7; --card: #ffffff; --onaccent: #ffffff;
+  --series: #2a78d6; --wash: rgba(42,120,214,.10); --grid: #eceef1; --axis: #c9cdd4;
+  --m0: #f4f5f7; --m1: #e4ebfb; --m2: #c6d5f6; --m3: #93b0ee; --m4: #2f63d8; --mt: #1d2026; --mt4: #ffffff; --mm: rgba(29,32,38,.66); --mm4: rgba(255,255,255,.82); --hatch: rgba(183,121,31,.24);
+  --num: #b4bac4; --keyword: #8839c4; --function: #2f63d8; --type: #a15c00; --string: #2d7d3a;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 52px; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1860px; margin: 0 auto; }
+.intro h1 { font-size: 15px; margin: 0 0 4px; }
+.intro p { color: var(--muted); margin: 0 0 12px; max-width: 920px; }
+code { font: 12px var(--mono); }
+.controls { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; background: var(--page); }
+.controls a, .controls button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; text-decoration: none; }
+.controls a:hover, .controls button:hover { border-color: var(--accent); }
+section.part { margin-top: 36px; }
+section.part > h2 { font-size: 15px; margin: 0; padding: 7px 12px; border-radius: 6px; background: var(--panel2); }
+section.part > p { color: var(--muted); max-width: 920px; margin: 8px 0 0; }
+.wall { display: flex; flex-wrap: wrap; gap: 30px 28px; margin-top: 18px; align-items: flex-start; }
+figure { margin: 0; width: 414px; }
+figure:target .phone { box-shadow: 0 0 0 3px var(--accent); }
+figcaption { padding: 10px 6px 0; color: var(--muted); }
+figcaption b { display: block; color: var(--text); font-size: 13px; }
+.d { display: inline-block; font: 600 11px var(--sans); color: var(--warn); background: var(--warntint); border-radius: 4px; padding: 0 5px; text-decoration: none; margin-left: 2px; }
+
+.phone { width: 414px; height: 868px; padding: 12px; border-radius: 58px; background: #000; box-shadow: 0 0 0 1px #3a3d44, 0 20px 50px rgba(0,0,0,.35); }
+.screen { position: relative; width: 390px; height: 844px; border-radius: 46px; overflow: hidden; background: var(--bg); color: var(--text); font: 15px/1.38 var(--sans); display: flex; flex-direction: column; }
+.island { position: absolute; top: 11px; left: 133px; width: 124px; height: 36px; border-radius: 18px; background: #000; z-index: 9; }
+.status { flex: none; height: 54px; padding: 18px 30px 0 40px; display: flex; justify-content: space-between; font-weight: 600; font-size: 15px; }
+.status .r { display: flex; gap: 5px; align-items: center; }
+.status svg { display: block; }
+.home { position: absolute; bottom: 8px; left: 128px; width: 134px; height: 5px; border-radius: 3px; background: var(--text); z-index: 9; }
+.ico { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+
+.nav { flex: none; min-height: 50px; padding: 4px 16px 8px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+.nav .who { flex: 1; min-width: 0; }
+.nav .repo { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; font-size: 17px; }
+.nav .repo .ico { width: 14px; height: 14px; color: var(--muted); stroke-width: 2.4; }
+.nav .sub { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.nav.title { justify-content: space-between; }
+.nav .back { color: var(--accent); display: flex; align-items: center; margin-left: -6px; }
+.nav .back .ico { width: 24px; height: 24px; }
+.chip { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--muted); padding: 3px 9px 3px 7px; border-radius: 999px; background: var(--panel); }
+.chip .ico { width: 14px; height: 14px; stroke-width: 2; }
+.chip.relay { color: var(--machine); }
+.chip.off { color: var(--bad); background: var(--badtint); }
+.chip.lan .ico, .chip.net .ico { color: var(--ok); }
+.chip.on { box-shadow: 0 0 0 1.5px var(--accent); }
+
+.tabs { flex: none; height: 82px; padding: 8px 6px 0; display: flex; border-top: 1px solid var(--line); background: var(--panel); }
+.tabs div { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 10.5px; font-weight: 500; color: var(--muted); }
+.tabs .ico { width: 25px; height: 25px; }
+.tabs .on { color: var(--accent); }
+.tabs .badge { position: relative; }
+.tabs .badge::after { content: ""; position: absolute; top: 0; right: 24px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+
+.body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.pad { padding: 14px 16px; }
+.fill { flex: 1; min-height: 0; overflow: hidden; }
+.chat { flex: 1; min-height: 0; overflow: hidden; padding: 12px 16px 8px; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; }
+.when { align-self: center; color: var(--muted); font-size: 12px; }
+.me { align-self: flex-end; max-width: 82%; background: var(--tint); padding: 8px 12px; border-radius: 16px 16px 5px 16px; }
+.state { align-self: flex-end; margin-top: -6px; font-size: 11.5px; color: var(--muted); display: flex; gap: 4px; align-items: center; }
+.state .ico { width: 12px; height: 12px; stroke-width: 2.2; }
+.pl { max-width: 100%; }
+.pl p { margin: 0 0 8px; } .pl p:last-child { margin: 0; }
+.pl ul { margin: 0 0 8px; padding-left: 18px; } .pl li { margin-bottom: 3px; }
+.pl code, .inl { font: 13px var(--mono); color: var(--function); }
+.work { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+.work .pulse { display: flex; gap: 3px; }
+.work .pulse i { width: 6px; height: 6px; border-radius: 50%; background: var(--machine); }
+.work .pulse i:nth-child(2) { opacity: .6; } .work .pulse i:nth-child(3) { opacity: .3; }
+.sys { align-self: center; max-width: 92%; text-align: center; color: var(--muted); font-size: 13px; background: var(--panel); padding: 7px 12px; border-radius: 12px; }
+.ask { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.ask .opt { display: block; width: 100%; padding: 10px 12px; border-top: 1px solid var(--line); }
+.ask .opt:first-child { border-top: 0; }
+.ask .opt b { display: block; font-weight: 600; color: var(--accent); }
+.ask .opt span { display: block; font-size: 13px; color: var(--muted); }
+.ask.done { padding: 8px 12px; color: var(--muted); font-size: 13px; }
+.ask.done b { color: var(--text); font-weight: 600; }
+.comp { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 8px 12px; }
+.notab .comp { padding-bottom: 30px; }
+.comp .in { flex: 1; min-height: 38px; padding: 8px 14px; border-radius: 19px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 15px; }
+.comp .send { width: 38px; height: 38px; border-radius: 50%; background: var(--accent); color: var(--onaccent); display: flex; align-items: center; justify-content: center; }
+.comp .send.idle { background: var(--panel2); color: var(--muted); }
+.comp .in.typed { color: var(--text); }
+.banner { flex: none; display: flex; gap: 8px; padding: 9px 16px; font-size: 13px; }
+.banner .ico { width: 18px; height: 18px; margin-top: 1px; }
+.banner.off { background: var(--badtint); color: var(--text); }
+.banner.off .ico { color: var(--bad); }
+.banner.needs { background: var(--warntint); }
+.banner.needs .ico { color: var(--warn); }
+.banner small { display: block; color: var(--muted); font-size: 12.5px; }
+
+.code { background: var(--term); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.code .hd { display: flex; align-items: center; gap: 6px; padding: 7px 10px; background: var(--panel); border-bottom: 1px solid var(--line); font: 12px var(--mono); color: var(--muted); }
+.code .hd b { color: var(--text); font-weight: 600; }
+.code .hd span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.code .hd .ico { width: 15px; height: 15px; }
+.code .ls { padding: 6px 0; font: 12.5px/18px var(--mono); }
+.ln { display: flex; padding-right: 8px; }
+.ln .n { flex: none; width: 38px; padding-right: 9px; text-align: right; color: var(--num); user-select: none; }
+.ln .t { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln.on .n, .ln.badl .n { color: var(--muted); }
+.ln.on { background: var(--tint); box-shadow: inset 2px 0 0 var(--accent); }
+.ln.badl { background: var(--badtint); box-shadow: inset 2px 0 0 var(--bad); }
+.note { margin: 6px 8px; background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 6px 9px; font: 13px/1.4 var(--sans); }
+.kw { color: var(--keyword); } .fn { color: var(--function); } .ty { color: var(--type); } .st { color: var(--string); }
+
+.search { margin: 10px 16px 2px; padding: 7px 10px; border-radius: 10px; background: var(--panel); color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.search .ico { width: 16px; height: 16px; }
+.gh { display: flex; justify-content: space-between; padding: 14px 16px 5px; font-size: 13px; color: var(--muted); }
+.gh b { color: var(--text); font-weight: 600; }
+.row { display: flex; align-items: center; gap: 11px; padding: 9px 16px; border-bottom: 1px solid var(--line); }
+.row .t { flex: 1; min-width: 0; }
+.row .n { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .s { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .s .need { color: var(--warn); font-weight: 500; }
+.row > .ico { width: 15px; height: 15px; color: var(--muted); stroke-width: 2.2; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--muted); }
+.dot.working { background: var(--accent); } .dot.needs { background: var(--warn); } .dot.idle { background: var(--ok); }
+.dot.ready { background: var(--ok); box-shadow: 0 0 0 2px var(--oktint); }
+.dot.stopped, .dot.waiting { background: transparent; border: 1.5px solid var(--muted); }
+.dot.blocked { background: transparent; border: 1.5px dotted var(--muted); }
+.dot.stale { background: var(--machine); }
+.dot.offline { background: var(--bad); }
+.dim80 { opacity: .55; }
+
+.hero { padding: 12px 16px 10px; border-bottom: 1px solid var(--line); }
+.hero h3 { font-size: 21px; line-height: 1.2; margin: 0 0 5px; }
+.hero .meta { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.acts { display: flex; gap: 8px; margin-top: 11px; }
+.btn { flex: 1; text-align: center; font-weight: 600; font-size: 15px; padding: 10px; border-radius: 12px; background: var(--panel2); color: var(--accent); }
+.btn.pri { background: var(--accent); color: var(--onaccent); }
+.btn.off { opacity: .42; color: var(--muted); }
+.lbl { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
+.card { background: var(--panel); border-radius: 12px; padding: 10px 12px; }
+.msg { display: flex; flex-direction: column; gap: 2px; }
+.msg .h { font-size: 12px; color: var(--muted); }
+.msg.you { align-items: flex-end; }
+
+.dlg { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.dlg .top { display: flex; align-items: center; gap: 6px; padding: 8px 12px 0; font-size: 12px; color: var(--muted); }
+.dlg .top .ico { width: 14px; height: 14px; stroke-width: 2; }
+.steps { display: flex; gap: 5px; padding: 8px 12px 2px; overflow: hidden; }
+.steps span { flex: none; font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: var(--panel2); color: var(--muted); display: inline-flex; gap: 3px; align-items: center; }
+.steps span .ico { width: 11px; height: 11px; stroke-width: 3; }
+.steps span.done { color: var(--ok); background: var(--oktint); }
+.steps span.on { color: var(--onaccent); background: var(--accent); }
+.dlg .qq { padding: 8px 12px 6px; font-weight: 600; font-size: 16px; line-height: 1.3; }
+.dlg .qq small { display: block; font-weight: 400; font-size: 12px; color: var(--muted); margin-top: 1px; }
+.o { display: flex; gap: 10px; align-items: flex-start; padding: 8px 12px; border-top: 1px solid var(--line); }
+.o .mk { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--axis); display: flex; align-items: center; justify-content: center; color: var(--onaccent); }
+.o .mk.box { border-radius: 5px; }
+.o .mk .ico { width: 13px; height: 13px; stroke-width: 3.2; }
+.o.sel .mk { background: var(--accent); border-color: var(--accent); }
+.o b { display: block; font-weight: 600; }
+.o span.ds { display: block; font-size: 13px; color: var(--muted); }
+.o .tx { margin-top: 5px; padding: 6px 10px; border-radius: 9px; background: var(--bg); border: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+.o .tx.typed { color: var(--text); border-color: var(--accent); }
+.o.off { opacity: .45; }
+.foot { display: flex; gap: 8px; padding: 9px 12px 11px; border-top: 1px solid var(--line); }
+.foot .b { flex: 1; text-align: center; font-weight: 600; font-size: 15px; padding: 8px; border-radius: 10px; background: var(--panel2); color: var(--accent); }
+.foot .b.pri { background: var(--accent); color: var(--onaccent); }
+.foot .b.off { opacity: .42; color: var(--muted); background: var(--panel2); }
+.rv { padding: 2px 12px 8px; }
+.rv div { padding: 5px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.rv div:first-child { border-top: 0; }
+.rv small { display: block; color: var(--muted); font-size: 12.5px; }
+.rv b { font-weight: 600; }
+.fold { padding: 9px 12px 10px; font-size: 13.5px; }
+.fold .h { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; margin-bottom: 4px; }
+.fold .h .ico { width: 14px; height: 14px; stroke-width: 2.4; }
+.fold .h.ok .ico { color: var(--ok); } .fold .h.mac .ico { color: var(--machine); } .fold .h.bad .ico { color: var(--bad); }
+.fold p { margin: 2px 0; } .fold p span { color: var(--muted); }
+.note2 { padding: 8px 12px; font-size: 13px; background: var(--warntint); border-top: 1px solid var(--line); }
+.spin { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 14px; color: var(--muted); border-top: 1px solid var(--line); }
+.term { width: 560px; background: var(--term); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font: 12.5px/18px var(--mono); }
+.term .tb { height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 11px; color: var(--muted); font: 600 12px var(--sans); background: var(--panel); }
+.term .tb i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.term pre { margin: 0; padding: 10px 12px; white-space: pre-wrap; }
+.term .p { color: var(--muted); } .term .g { color: var(--ok); } .term .a { color: var(--accent); } .term .m { color: var(--machine); }
+.macfig { width: 560px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>Phone: answering an agent's question</h1>
+    <p>An agent waiting on its question dialog (Claude's AskUserQuestion, Codex's request_user_input in Plan mode) shows that dialog on the phone, in the planner's chat or on the task's page. The answer is typed into the agent's terminal, so the Mac shows it answered as if you'd done it there. Spec: <a href="../../docs/specs/mobile-questions.md">mobile-questions.md</a>. Look copied from <a href="mobile.html">mobile.html</a>.</p>
+  </div>
+  <div class="controls">
+    <button id="theme">Light / dark</button>
+    <a href="#ask">Asking</a><a href="#outcomes">Outcomes</a><a href="#task">A task</a><a href="#mac">The Mac</a>
+  </div>
+  <div id="stage"></div>
+</main>
+<script>
+const P = {
+  chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17A2.5 2.5 0 0 1 4 14.500z"/>',
+  shelf: '<path d="M3.500 13.500 6 5h12l2.500 8.500V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.500 13.500H9a3 3 0 0 0 6 0h5.500"/>',
+  quiz: '<circle cx="12" cy="12" r="8.500"/><circle cx="12" cy="12" r="4.500"/><circle cx="12" cy="12" r=".8"/>',
+  stats: '<path d="M5 20v-7M12 20V5M19 20v-10"/>',
+  mach: '<rect x="4" y="4.500" width="16" height="6" rx="1.500"/><rect x="4" y="13.500" width="16" height="6" rx="1.500"/><path d="M8 7.500h.01M8 16.500h.01"/>',
+  chev: '<path d="m6 9 6 6 6-6"/>', right: '<path d="m9 6 6 6-6 6"/>', back: '<path d="m15 5-7 7 7 7"/>',
+  up: '<path d="M12 19V6M6 12l6-6 6 6"/>', check: '<path d="m5 12.500 4.500 4.500L19 7.500"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  direct: '<circle cx="12" cy="12" r="4" fill="currentColor"/>',
+  relay: '<circle cx="5" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="12" cy="6" r="2"/><path d="M6.500 10.500 10.300 7.300M17.500 10.500l-3.800-3.200"/>',
+  off: '<path d="M4 4l16 16M8.500 8.500A7 7 0 0 0 5 11M12 18h.01M9 15a4 4 0 0 1 4-1.500M12 7a11 11 0 0 1 8 3.500"/>',
+  flame: '<path d="M12 3c1 4 5 5.500 5 10.500a5 5 0 0 1-10 0c0-2 1-3.500 2-4.500.3 1.500 1 2 1.500 2C10.500 8.500 11 5.500 12 3z" fill="currentColor" stroke="none"/>',
+  star: '<path d="m12 4 2.500 5 5.500.8-4 3.900.9 5.500-4.900-2.600-4.900 2.600.9-5.500-4-3.900 5.500-.8z" fill="currentColor" stroke="none"/>',
+  expand: '<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>', clock: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3 2"/>',
+  search: '<circle cx="11" cy="11" r="6.500"/><path d="m16 16 4 4"/>', bell: '<path d="M12 8v5M12 16.500h.01"/><circle cx="12" cy="12" r="9"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+};
+const I = (n, c = "") => `<svg class="ico ${c}" viewBox="0 0 24 24">${P[n]}</svg>`;
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const hl = t => esc(t)
+  .replace(/\b(fn|let|match|true|false|if|return|self|pub|const|Some|None|Ok|Err|move)\b/g, '<span class="kw">$1</span>')
+  .replace(/(&quot;[^&]*?&quot;)/g, '<span class="st">$1</span>')
+  .replace(/\b([a-z_]+)(\()/g, '<span class="fn">$1</span>$2')
+  .replace(/\b(String|Option|Vec|Command)\b/g, '<span class="ty">$1</span>');
+
+const STATUS = `<div class="status"><span>9:41</span><span class="r"><svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect y="8" width="3" height="4" rx="1"/><rect x="5" y="5" width="3" height="7" rx="1"/><rect x="10" y="2.500" width="3" height="9.500" rx="1"/><rect x="15" width="3" height="12" rx="1"/></svg><svg width="26" height="12" viewBox="0 0 26 12"><rect x=".5" y=".5" width="22" height="11" rx="3.200" fill="none" stroke="currentColor" opacity=".5"/><rect x="2" y="2" width="16" height="8" rx="2" fill="currentColor"/><rect x="24" y="4" width="2" height="4" rx="1" fill="currentColor" opacity=".5"/></svg></span></div>`;
+const TABS = [["chat", "Chat"], ["shelf", "Shelf"], ["quiz", "Quiz"], ["stats", "Stats"], ["mach", "Machines"]];
+const tabs = on => `<div class="tabs">${TABS.map(([k, l]) => `<div class="${k === on ? "on" : ""}">${I(k)}${l}</div>`).join("")}</div>`;
+const CHIP = { lan: ["direct", "Direct · LAN"], net: ["direct", "Direct · internet"], relay: ["relay", "Relayed"], off: ["off", "Offline"] };
+const chip = (k, on) => `<span class="chip ${k} ${on ? "on" : ""}">${I(CHIP[k][0])}${CHIP[k][1]}</span>`;
+const nav = (o = {}) => `<div class="nav"><div class="who"><span class="repo">${o.repo || "kanna"}${I("chev")}</span>${o.sub ? `<div class="sub">${o.sub}</div>` : ""}</div>${chip(o.path || "lan", o.chipOn)}</div>`;
+const title = (back, path = "lan") => `<div class="nav title"><span class="back">${I("back")}${back}</span>${chip(path)}</div>`;
+const me = (t, st) => `<div class="me">${t}</div>${st ? `<div class="state">${st}</div>` : ""}`;
+const pl = t => `<div class="pl">${t}</div>`;
+const when = t => `<div class="when">${t}</div>`;
+const work = t => `<div class="work"><span class="pulse"><i></i><i></i><i></i></span>${t}</div>`;
+const comp = (ph = "Message the planner", typed) => `<div class="comp"><div class="in ${typed ? "typed" : ""}">${ph}</div><div class="send ${typed ? "" : "idle"}">${I("up")}</div></div>`;
+const hang = t => { const n = t.length - t.trimStart().length + 2; return `padding-left:${n}ch;text-indent:-${n}ch`; };
+const code = (file, range, lines, o = {}) => `<div class="code"><div class="hd"><span>${file.replace(/([^/]+)$/, "<b>$1</b>")}:${range}</span>${I("expand")}</div><div class="ls">${lines.map(([n, t, c, note]) => `<div class="ln ${c || ""}"><span class="n">${n}</span><span class="t" style="${hang(t)}">${hl(t) || " "}</span></div>${note ? `<div class="note">${note}</div>` : ""}`).join("")}</div></div>`;
+const row = (st, n, s, end = I("right")) => `<div class="row"><span class="dot ${st}"></span><div class="t"><div class="n">${n}</div><div class="s">${s}</div></div>${end}</div>`;
+
+const CODEX = [[160, "fn in_its_terminal(agent: &str) -> String {"], [161, "    match program(agent) == \"codex\" && !agent.split_whitespace().any(|w| w == \"--no-daemon\") {", "on"], [162, "        true => format!(\"{agent} --no-daemon\"),", "on"], [163, "        false => agent.to_string(),"], [164, "    }"], [165, "}"]];
+
+function phone(f) {
+  const tags = (f.d || []).map(n => `<a class="d" href="#d${n}">D${n}</a>`).join("");
+  const inner = f.raw ? f.body : `${f.nav || ""}${f.banner || ""}<div class="body">${f.body}</div>${f.comp || ""}${f.tab === null ? "" : tabs(f.tab)}`;
+  return `<figure id="${f.id}"><div class="phone"><div class="screen ${f.tab === null ? "notab" : ""}"><div class="island"></div>${f.nostatus ? "" : STATUS}${inner}${f.over || ""}<div class="home"></div></div></div><figcaption><b>${f.name}</b>${f.cap} ${tags}</figcaption></figure>`;
+}
+
+const T = { term: '<rect x="3.500" y="5" width="17" height="14" rx="2"/><path d="m7.500 10 2.500 2-2.500 2M12.500 14.500h4"/>' };
+Object.assign(P, T);
+const Q = [
+  { h: "Approach", q: "Which approach should the app take?", o: [["Native", "SwiftUI on the phone"], ["Web", "A page in Safari"]] },
+  { h: "Sign-in", q: "How do people sign in?", o: [["Passkeys", "No passwords at all"], ["Email link", "A link in their inbox"], ["Apple", "Sign in with Apple"]] },
+  { h: "Billing", q: "Which billing features?", multi: true, o: [["Trials", "Fourteen days free"], ["Coupons", "Codes at checkout"], ["Invoices", "PDFs by email"]] },
+  { h: "Target", q: "Who is it for first?", o: [["Teachers", "Classrooms"], ["Students", "Homework"]] },
+];
+const ANS = [["Web"], ["Passkeys"], ["Coupons", "Gift cards"], ["Teachers"]];
+const asked = (where = "pencilword's planner on studio") => `<div class="top">${I("term")}Asked in its terminal · ${where}</div>`;
+const steps = (on, done = []) => `<div class="steps">${Q.map((q, i) => `<span class="${i === on ? "on" : done.includes(i) ? "done" : ""}">${done.includes(i) && i !== on ? I("check") : ""}${q.h}</span>`).join("")}<span class="${on === 4 ? "on" : ""}">Submit</span></div>`;
+const opt = (label, ds, o = {}) => `<div class="o ${o.sel ? "sel" : ""} ${o.off ? "off" : ""}"><span class="mk ${o.multi ? "box" : ""}">${o.sel ? I("check") : ""}</span><div style="flex:1;min-width:0"><b>${label}</b>${ds ? `<span class="ds">${ds}</span>` : ""}${o.text !== undefined ? `<div class="tx ${o.text ? "typed" : ""}">${o.text || "Type your own answer"}</div>` : ""}</div></div>`;
+const question = (i, sel = [], text, o = {}) => { const q = Q[i]; return `<div class="qq">${q.q}${q.multi ? "<small>Choose any</small>" : ""}</div>${q.o.map(([l, d]) => opt(l, d, { sel: sel.includes(l), multi: q.multi, off: o.off })).join("")}${opt("Something else", "", { sel: text, multi: q.multi, text: text || (o.open ? "" : undefined), off: o.off })}`; };
+const foot = (back, next, o = {}) => `<div class="foot">${back ? `<div class="b ${o.off ? "off" : ""}">${back}</div>` : ""}<div class="b pri ${o.off ? "off" : ""}">${next}</div></div>`;
+const review = () => `<div class="qq">Review your answers</div><div class="rv">${Q.map((q, i) => `<div><small>${q.q}</small><b>${ANS[i].join(", ")}</b></div>`).join("")}</div>`;
+const fold = (cls, icon, head, answers = ANS) => `<div class="dlg"><div class="fold"><div class="h ${cls}">${I(icon)}${head}</div>${answers ? Q.map((q, i) => `<p><span>${q.h}:</span> ${answers[i].join(", ")}</p>`).join("") : ""}</div></div>`;
+const chatNav = s => nav({ repo: "pencilword", sub: s });
+const intro = `${when("Today 9:40")}${me("Plan the mobile app with me", "Read")}${pl("<p>Four things to settle before I write the tasks.</p>")}`;
+
+const ASK = [
+  { id: "ask-first", name: "The planner asks", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
+    cap: "What happened on 3 December: the planner opened its question dialog. The phone shows the same questions, from the agent's own session file, as one card in the chat. A tap on a single-choice option moves to the next question, as the digit does in the terminal.",
+    body: `<div class="chat">${intro}<div class="dlg">${asked()}${steps(0)}${question(0)}${foot("", "Next")}</div></div>` },
+  { id: "ask-multi", name: "Several choices and your own words", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
+    cap: "A question that takes several answers has boxes. <i>Something else</i> is the dialog's free-text choice (Claude's <i>Type something</i>, Codex's <i>None of the above</i> with a note); it opens a field. Back goes to an earlier question.",
+    body: `<div class="chat">${intro}<div class="dlg">${asked()}${steps(2, [0, 1])}${question(2, ["Coupons"], "Gift cards")}${foot("Back", "Next")}</div></div>` },
+  { id: "ask-review", name: "Submit", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
+    cap: "The last step lists every answer, as the terminal's review does. Submit is the only step that reaches the Mac: until then nothing is typed there, so your answers can't half-land.",
+    body: `<div class="chat">${intro}<div class="dlg">${asked()}${steps(4, [0, 1, 2, 3])}${review()}${foot("Back", "Submit")}</div></div>` },
+  { id: "ask-sending", name: "Answering", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
+    cap: "Kanna types the answers into the planner's terminal and waits for the agent to record them in its session, a few seconds at most.",
+    body: `<div class="chat">${intro}<div class="dlg">${asked()}<div class="spin"><span class="work"><span class="pulse"><i></i><i></i><i></i></span></span>Answering in its terminal on studio</div></div></div>` },
+  { id: "ask-message", name: "A message while it asks", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
+    cap: "A message still waits while the agent asks, as every Kanna message does. It says so plainly, and goes once the question is answered, here or at the Mac.",
+    body: `<div class="chat">${intro}<div class="dlg">${asked()}${steps(0)}${question(0)}${foot("", "Next")}</div>${me("Actually, can we talk about pricing first?", `${I("clock")}Waits until the question is answered`)}</div>` },
+];
+const OUT = [
+  { id: "out-phone", name: "Answered on the phone", tab: "chat", nav: chatNav(`<span class="dot working"></span>Planner · working`), comp: comp(),
+    cap: "The card folds to its answers, as the agent recorded them, and the planner works on.",
+    body: `<div class="chat">${intro}${fold("ok", "check", "You answered on the phone · 9:46")}${work("Working")}</div>` },
+  { id: "out-mac", name: "Answered at the Mac meanwhile", tab: "chat", nav: chatNav(`<span class="dot working"></span>Planner · working`), comp: comp(),
+    cap: "Someone answered in the terminal first. The card says so, with what was chosen there, and any choices you'd made on the phone go. A Submit that arrives after it changes nothing.",
+    body: `<div class="chat">${intro}${fold("mac", "term", "Answered at the Mac · 9:45", [["Native"], ["Apple"], ["Trials"], ["Students"]])}${work("Working")}</div>` },
+  { id: "out-declined", name: "Declined at the Mac", tab: "chat", nav: chatNav(`<span class="dot idle"></span>Planner · idle`), comp: comp(),
+    cap: "Esc, or Cancel on the review, declines the dialog. The agent stops and waits to be told what to do, which a message from here can do now.",
+    body: `<div class="chat">${intro}${fold("mac", "x", "Declined at the Mac · 9:45", null)}</div>` },
+  { id: "out-started", name: "Being answered at the Mac", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
+    cap: "Someone typed in the planner's terminal after it asked. Keys from the phone would land on a half-answered dialog, so the phone stops offering to answer and says why. It's finished at the Mac, or declined there and asked again.",
+    body: `<div class="chat">${intro}<div class="dlg">${asked()}${steps(0)}${question(0, [], undefined, { off: true })}<div class="note2">Someone has started answering this in the terminal on studio. Finish it there.</div></div></div>` },
+  { id: "out-failed", name: "It didn't take", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
+    cap: "The keys went in but the agent recorded no answer, or a different one. That's an agent whose dialog changed under Kanna. The card says so and Kanna logs what it sent.",
+    body: `<div class="chat">${intro}<div class="dlg">${asked()}<div class="fold"><div class="h bad">${I("x")}Couldn't answer from here</div><p>The terminal on studio didn't take the answers. Answer it there.</p></div></div></div>` },
+];
+const TASK = [
+  { id: "task-asks", name: "A task that asks", tab: "shelf", nav: title("Shelf"), comp: comp(),
+    banner: `<div class="banner needs">${I("bell")}<div>Asks you<small>In its terminal on dev-1, 4 questions</small></div></div>`,
+    cap: "A task's question shows on its page, in the same card, after its last words. Here a Codex task in Plan mode: Codex has no multiple-choice questions, and its own last choice, <i>None of the above</i>, is Something else with a note.",
+    body: `<div class="hero"><h3>Plan billing</h3><div class="meta"><span class="dot needs"></span>Asks you · dev-1 · codex</div></div><div class="pad" style="display:flex;flex-direction:column;gap:10px"><div class="dlg">${asked("on dev-1")}${steps(1, [0])}${question(1, ["Email link"])}${foot("Back", "Next")}</div></div>` },
+];
+
+const term = (title, body, cap) => `<figure class="macfig"><div class="term"><div class="tb"><i></i><i></i><i></i>${title}</div><pre>${body}</pre></div><figcaption>${cap}</figcaption></figure>`;
+const MAC = term("pencilword · planner", `<span class="a">❯</span> Plan the mobile app with me
+
+<span class="g">⏺</span> Answered Claude's questions:
+  ⎿  · Which approach should the app take? → Web
+     · How do people sign in? → Passkeys
+     · Which billing features? → Coupons, Gift cards
+     · Who is it for first? → Teachers
+
+<span class="g">⏺</span> Good: a web app, passkeys, coupons and gift cards, teachers first.`,
+  "<b>The Mac's terminal</b>The dialog closes as it does for keys typed at the Mac, and the agent's own record of the answers stays in its terminal. Nothing marks it as the phone's: the phone's card is where that shows.");
+
+const part = (id, h, p, phones, extra = "") => `<section class="part" id="${id}"><h2>${h}</h2><p>${p}</p><div class="wall">${phones.map(phone).join("")}${extra}</div></section>`;
+document.getElementById("stage").innerHTML =
+  part("ask", "Asking", "The planner's chat while its agent waits on a question dialog.", ASK) +
+  part("outcomes", "Outcomes", "The card ends answered, answered elsewhere, declined, taken over at the Mac, or refused by the terminal.", OUT) +
+  part("task", "A task", "The same card on a task's page.", TASK) +
+  part("mac", "The Mac", "What the terminal shows after the phone answered.", [], MAC);
+document.getElementById("theme").onclick = () => {
+  const d = document.documentElement;
+  d.dataset.theme = d.dataset.theme === "light" ? "dark" : "light";
+};
+if (location.hash.includes("light")) document.documentElement.dataset.theme = "light";
+</script>
+</body>
+</html>
