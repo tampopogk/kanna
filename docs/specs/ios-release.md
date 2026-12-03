@@ -1,6 +1,6 @@
 # iPhone Release
 
-**Status:** draft, decisions open (§1) · **Builds on:** [Kanna on the phone](mobile-app.md), [link and pairing](mobile-link.md), [release](release.md), [release candidates](release-candidates.md) · **Listing:** [App Store checklist](ios-store-listing.md) · **Why:** Kanna v2's phone app is on the App Store; v4's native app replaces it there, and nothing yet takes a v4 commit to a build in that record
+**Status:** built up to a checked archive; nothing uploaded · **Decided:** with the user, 2026-12-03 · **Builds on:** [Kanna on the phone](mobile-app.md), [link and pairing](mobile-link.md), [release](release.md), [release candidates](release-candidates.md) · **Listing:** [App Store checklist](ios-store-listing.md) · **Why:** Kanna v2's phone app is on the App Store; v4's native app replaces it there, and nothing yet takes a v4 commit to a build in that record
 
 Kanna v2 shipped a React Native app to the App Store as **Kanna**, `build.kanna.app`, team `EA4J68749Z`: version 1.0.0, build 3 live since 2026-08-17 ([v2's release](https://github.com/tampopogk/kanna2/blob/main/docs/dev/release.md), [its listing](https://github.com/tampopogk/kanna2/blob/main/docs/2026-08-09-mobile-app-store-listing.md)). v4's SwiftUI app ships as the next version of that record, so every v2 install gets it as an update.
 
@@ -21,7 +21,7 @@ Kanna v2 shipped a React Native app to the App Store as **Kanna**, `build.kanna.
 
 ## 1. Decisions
 
-| | Question | Recommended | Why |
+| | Question | Decided | Why |
 |---|---|---|---|
 | R1 | Where first | **TestFlight, internal testing,** then the App Store | Internal testers get a build minutes after it processes, with no review: the user tries v4 from the store's own record on the iPhone 15 before any v2 user gets it |
 | R2 | Bundle IDs | **Release builds `build.kanna.app`, *Kanna*; dev builds stay `dev.kanna.phone`, *Kanna Dev*** | The record's ID is fixed. The dev install keeps its key and pairing, and both sit on one phone |
@@ -29,6 +29,8 @@ Kanna v2 shipped a React Native app to the App Store as **Kanna**, `build.kanna.
 | R4 | How a phone release goes with the Mac's | **Its own command, from a Mac tag** | A Mac candidate ships daily if need be; a review takes days. The phone stream's version (§4) lets them move apart |
 | R5 | Signing | **Automatic, as v2's:** an Apple Distribution certificate and Xcode's account for the team; the profile from `-allowProvisioningUpdates` | v2 did this; this Mac has no Apple Distribution certificate yet. With cloud signing, the API key alone would do |
 | R6 | A reviewer's way in | **A demo on the pairing screen,** the `FixtureBackend` the UI tests use | v2's reviewer signed in to a demo account paired with a review iMac. v4 has no account, and pairing needs a QR scanned within 5 minutes |
+
+- **The demo:** *Try the demo* under *Scan the code* runs the app on a `Store` over `FixtureBackend`, kept beside the live one, which goes on unpaired. Every tab's chip reads *Demo*; its pop-over and the repo sheet end it. Nothing of the demo is kept. Tested by `testTheDemoRunsOnSampleDataAndEnds`.
 
 ## 2. From v2 to v4
 
@@ -77,7 +79,7 @@ What decides whether a phone and a Kanna talk is the **phone stream's version** 
 | D < P | refused, `other_phone_version`: *… update Kanna on this machine* |
 | D > P+1 | refused, *… update this phone's app* |
 
-- **The app shows the refusal's words** in the chip and stays readable offline. Today `LiveBackend.dial` keeps only `revoked` and turns every other refusal into *Can't reach*, so a mismatch reads as a sleeping Mac: it has to come through as `revoked` does.
+- **The app shows the refusal's words:** the banner reads *Kanna versions don't match* over the daemon's message, and the chip's pop-over gives it in place of *It may be asleep*; the cache stays readable and messages wait. `LiveBackend.dial` passes `other_phone_version` through as it does `revoked` (`Refused.final`). Tested by `testAPhoneTooOldForItsMacSaysToUpdate`.
 - **A TestFlight build** speaks its Mac candidate's D, which Kanna Staging runs.
 - **An App Store build** must speak a D the production Mac serves; `release-ios.sh` refuses one whose P is above the production tag's.
 - **A Mac release that raises D** cuts off phones at D−2: `release.sh --promote` warns when the App Store's phone (its `ios/` tag, §5) would be one.
@@ -101,11 +103,13 @@ flowchart TB
 | `scripts/release-ios.sh …` | Does |
 |---|---|
 | `[--dry-run] [TAG]` | builds at a Mac tag (default: the open version's latest candidate) and uploads after the prompt; `--dry-run` stops before it |
+| `--dry-run --at REF TAG` | a rehearsal: builds REF as TAG would be, e.g. a branch before its candidate; `--upload` refuses its output |
 | `--upload DIR` | uploads a build already made and checked, after the same prompt |
 | `--submitted VERSION` | records that the user submitted that version for the App Store: the tag `ios/vX.Y.Z` |
 | `--status` | builds made and uploaded, with tag, build number and stream version |
 
-- **Only the upload sends the app to Apple.** The export fetches the profile with `-allowProvisioningUpdates`, as v2's did.
+- **Only the upload sends the app to Apple.** The archive and export fetch profiles with `-allowProvisioningUpdates`, as v2's did, with the API key when it's set and Xcode's account otherwise.
+- **A dry run without the distribution certificate** archives and runs the checks that need no signing, and says it skipped export.
 - **The tag `ios/vX.Y.Z-staging.N`** marks an upload: the Mac tag, the build number, and `phone: P` in its message. v2's were `mobile-vX.Y.Z-B`.
 - **Its own worktree,** so a phone build and a Mac build can run at once.
 
