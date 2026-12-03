@@ -154,6 +154,16 @@ release_worktree() {
   [[ "$(git -C "$src" rev-parse HEAD)" == "$1" ]] || fail "the release worktree $src isn't at $1"
 }
 
+phone_cutoff() {
+  local served phone store
+  served="$(git show "$1:crates/kanna-net/src/phone.rs" 2>/dev/null | sed -n 's/^pub const VERSION: u64 = \([0-9]*\);$/\1/p')"
+  store="$(git tag -l 'ios/v*' | { grep -E '^ios/v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1)"
+  [[ -n "$served" && -n "$store" ]] || return 0
+  phone="$(tag_line "$store" Phone)"
+  [[ -n "$phone" && "$served" -gt $((phone + 1)) ]] || return 0
+  echo "    warning: this serves phone stream $served and the App Store's phone (${store#ios/v}) speaks $phone, which it refuses: ship a phone that speaks $((served - 1)) or later first (docs/specs/ios-release.md#4-versions-and-the-mac)"
+}
+
 problems=()
 check_lineage() {
   local cut each parents origin_commit
@@ -582,6 +592,7 @@ run_promote() {
   soaked "$age" || problems+=("$candidate is $(span "$age") old and the soak is $soak_days days: wait, or say --soak DAYS or --no-soak")
   later="$(candidates "$base" | tail -1)"
   [[ "$later" == "$candidate" ]] || echo "    note: $later is a later candidate of $base"
+  phone_cutoff "$commit"
   settle_problems
 
   preflight_credentials
