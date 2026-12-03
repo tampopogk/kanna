@@ -156,7 +156,17 @@ fn the_daemon_diffs_a_subscribed_folder_and_diffs_again_when_the_worktree_change
     std::fs::write(repo.join("a.txt"), "one\n2\n").unwrap();
     let folder = repo.to_string_lossy().to_string();
     app.send(json!({"id": 1, "cmd": "diff.subscribe", "args": {"view": "diff-1", "path": folder, "args": []}}));
-    let read = || app.heard.lock().unwrap().iter().rev().find(|m| !m["diff"].is_null()).cloned().unwrap_or(json!({}));
+    let read = || {
+        let heard = app.heard.lock().unwrap();
+        let Some(at) = heard.iter().rposition(|m| !m["diff"].is_null() && m.get("pieces").is_some()) else { return json!({}) };
+        let mut whole = heard[at].clone();
+        let pieces: Vec<&serde_json::Value> = heard[at..].iter().filter(|m| m["content"] == whole["content"] && m["serial"] == whole["serial"] && m.get("index").is_some()).collect();
+        if pieces.len() as u64 != whole["pieces"].as_u64().unwrap_or(0) {
+            return json!({});
+        }
+        whole["diff"]["files"] = serde_json::Value::Array(pieces.iter().flat_map(|p| p["files"].as_array().cloned().unwrap_or_default()).collect());
+        whole
+    };
     wait_for("the first diff", || read()["serial"] == 1);
     let first = read();
     assert_eq!(first["content"].as_str().map(|id| id.starts_with("diff-")), Some(true));

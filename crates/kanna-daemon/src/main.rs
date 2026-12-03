@@ -144,7 +144,7 @@ pub enum Event {
     Heads,
     Turn { token: u64 },
     Merged { task: String, merge: desk_news::Merge },
-    Diff { id: String, diff: Value },
+    Diff { id: String, diff: diffs::Loaded },
     DiffUpdating { id: String },
     Log { id: String, log: Value },
     File { id: String, read: files::Read },
@@ -157,6 +157,7 @@ pub enum Event {
     SessionLeft(i32),
     AppHello { conn: u64, hello: Value, out: Outbox, stream: UnixStream, remote: Option<String> },
     AppCaughtUp { conn: u64 },
+    AppDrained { conn: u64 },
     AppBehind { conn: u64, queued: usize },
     AppUsed { conn: u64, terminal: String },
     AppMessage { conn: u64, message: Value },
@@ -191,7 +192,7 @@ impl Event {
             Event::Sampled(_) => "loop.stats",
             Event::Covered(_) => "loop.coverage",
             Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) | Event::SessionLeft(_) => "loop.keeper",
-            Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
+            Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppDrained { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
             Event::AppMessage { .. } => "loop.app.message",
             Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
@@ -771,9 +772,9 @@ fn run() -> Result<(), String> {
     *crashes.show.borrow_mut() = Some(Box::new(move |record| banner_link.upgrade().is_some_and(|app| app.toast(record))));
     crashes.scan();
     let diff_link = Rc::downgrade(&app);
-    *diffs.on_diff.borrow_mut() = Some(Box::new(move |views, payload| {
+    *diffs.on_diff.borrow_mut() = Some(Box::new(move |views, note| {
         if let Some(app) = diff_link.upgrade() {
-            app.diff(views, payload);
+            app.diff(views, note);
         }
     }));
     app.connect_runs(&runs);
@@ -1140,6 +1141,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::AppCaughtUp { conn } => app.caught_up(conn),
+            Event::AppDrained { conn } => app.pump(conn),
             Event::AppBehind { conn, queued } => {
                 if app.is_current(conn) {
                     app.fell_behind(conn, queued);
