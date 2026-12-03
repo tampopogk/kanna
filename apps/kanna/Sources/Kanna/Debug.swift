@@ -40,6 +40,11 @@ extension AppController {
                 guard let text = args["text"]?.string, let window = keyWindow?["id"]?.string.flatMap({ controllers[$0]?.window }) else {
                     throw KannaError("bad_request", "debug.type needs text and a key window")
                 }
+                if args["marked"]?.bool == true {
+                    guard let client = window.firstResponder as? NSTextInputClient else { throw KannaError("bad_request", "the focused view takes no marked text") }
+                    client.setMarkedText(text, selectedRange: NSRange(location: (text as NSString).length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                    return ["marked": .bool(client.hasMarkedText())]
+                }
                 let events = SyntheticKey.typing(text, window: window)
                 for event in events { window.sendEvent(event) }
                 return ["keys": .number(Double(events.count / 2)), "responder": .string(window.firstResponder.map { String(describing: type(of: $0)) } ?? "")]
@@ -264,6 +269,7 @@ extension AppController {
             reply["marks"] = .object(markup.markRects.mapValues(point))
             reply["areas"] = .object(markup.areaRects.mapValues(point))
             reply["box"] = markup.commentBoxThread.map { .string($0) } ?? .null
+            reply["box_text"] = markup.commentBoxText.map { .string($0) } ?? .null
             reply["box_parts"] = Self.boxParts(markup.commentBoxParts)
             reply["box_shown"] = .bool(markup.commentBoxShown)
             reply["active"] = markup.activeThread.map { .string($0) } ?? .null

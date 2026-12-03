@@ -102,9 +102,15 @@ print(len(v) if isinstance(v, list) else v)' "$1" "$2"; }
   md_comments_md ",\"select\":[$at,6]" >/dev/null
   key cmd+return; check test "$(md_comments_md | field box)" == new || return 1
   sleep 0.3; md_comments_shot md_comments-composer
-  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Please fix"}}' >/dev/null
-  check test "$(md_comments_md | field box_text)" == "Please fix" || return 1
-  key cmd+return
+  key return; check test "$(md_comments_md | field box)" == new || { echo "Return in an empty box should not post"; return 1; }
+  check test "$(md_comments_count)" == 3 || return 1
+  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Please"}}' >/dev/null
+  key shift+return
+  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"fix"}}' >/dev/null
+  check test "$(md_comments_md | field box)" == new || { echo "Shift-Return should not post"; return 1; }
+  check test "$(md_comments_md | field box_text)" == $'Please\nfix' || { md_comments_md; return 1; }
+  check test "$(md_comments_count)" == 3 || return 1
+  key return
   check wait_for 5 eval '[[ "$(md_comments_thread c4 status)" == sent ]]' || { md_comments_md; return 1; }
   check test "$(md_comments_md | field cards.c4.typing)" == True || { md_comments_md; return 1; }
   check wait_for 8 eval '[[ "$(md_comments_md | field cards.c4.waiting)" == "Not answered · the agent stopped" ]]' || { md_comments_md; return 1; }
@@ -116,8 +122,10 @@ print(len(v) if isinstance(v, list) else v)' "$1" "$2"; }
   check test "$(md_comments_md | field box)" == c1 || return 1
   check test "$(md_comments_md | field active)" == c1 || return 1
   sleep 0.3; md_comments_shot md_comments-thread
+  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"  "}}' >/dev/null
+  key return; check test "$(md_comments_thread c1 messages)" == 2 || { echo "Return in a blank reply should not post"; return 1; }
   raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Thanks"}}' >/dev/null
-  key cmd+return
+  key return
   check wait_for 5 eval '[[ "$(md_comments_thread c1 messages)" == 3 ]]' || return 1
   check wait_for 5 eval 'kanna read agent | sed "s/^IN //" | tr -d "\\n " | grep -qF "Thanks^[201~"' || return 1
   key escape; check test "$(md_comments_md | field box)" == None || return 1
@@ -127,6 +135,10 @@ print(len(v) if isinstance(v, list) else v)' "$1" "$2"; }
   raw "{\"id\":1,\"cmd\":\"debug.type\",\"args\":{\"focused\":true,\"text\":\"$long_comment\"}}" >/dev/null
   check eval 'md_comments_md | box_fits' || return 1
   sleep 0.3; md_comments_shot md_comments-long
+  check test "$(raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"marked":true,"text":"にほん"}}' | field marked)" == True || return 1
+  key return; check test "$(md_comments_md | field box)" == new || { echo "Return while composing should not post"; return 1; }
+  check test "$(md_comments_count)" == 4 || return 1
+  [[ "$(md_comments_md | field box_text)" == *にほん* ]] || { echo "Return while composing should confirm it"; md_comments_md; return 1; }
   key escape; check test "$(md_comments_md | field box)" == None || return 1
   xy="$(md_comments_md ',"mark":"c3"')"
   md_comments_md ",\"scroll\":$(python3 -c 'import sys; print(max(0, float(sys.argv[1]) + float(sys.argv[2]) - 34 - 60))' "$(md_comments_md | field scroll)" "$(echo "$xy" | field y)")" >/dev/null
@@ -464,11 +476,15 @@ print(len(t) if isinstance(t, list) else t)' "$1" "$2"; }
   raw "{\"id\":1,\"cmd\":\"debug.type\",\"args\":{\"focused\":true,\"text\":\"$long_comment\"}}" >/dev/null
   check eval 'page_comments_web | box_fits' || return 1
   sleep 0.3; page_comments_shot page_comments-long
+  check test "$(raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"marked":true,"text":"にほん"}}' | field marked)" == True || return 1
+  key return; check test "$(page_comments_web | field box)" == new || { echo "Return while composing should not post"; return 1; }
+  [[ "$(page_comments_web | field box_text)" == *にほん* ]] || { echo "Return while composing should confirm it"; page_comments_web; return 1; }
+  [[ "$(page_comments_web | field threads)" == "[]" ]] || { page_comments_web; return 1; }
   key escape; check wait_for 5 eval '[[ "$(page_comments_web | field box)" == None ]]' || return 1
   page_comments_click "\"command\":true,\"at\":$xy"
   check wait_for 5 eval '[[ "$(page_comments_web | field box)" == new ]]' || { page_comments_web; return 1; }
   raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Bigger"}}' >/dev/null
-  key cmd+return
+  key return
   check wait_for 5 eval '[[ "$(page_comments_thread c1 status)" == sent ]]' || { page_comments_web; return 1; }
   check wait_for 3 eval 'page_comments_web | field dot_typing | grep -q c1' || { page_comments_web; return 1; }
   check test "$(page_comments_thread c1 page.selector)" == "#go" || return 1
@@ -482,8 +498,13 @@ print(len(t) if isinstance(t, list) else t)' "$1" "$2"; }
   check wait_for 5 eval 'kanna read agent | sed "s/^IN //" | tr -d "\\n " | grep -qF ">markedup:.kanna/docs/marks/page.html-c1.pngBigger^[201~"' || { kanna read agent; return 1; }
   page_comments_click '"command":true,"at":[300,330],"to":[500,420]'
   check wait_for 5 eval '[[ "$(page_comments_web | field box)" == new ]]' || return 1
-  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Too empty"}}' >/dev/null
-  key cmd+return
+  key return; check test "$(page_comments_web | field box)" == new || { echo "Return in an empty box should not post"; return 1; }
+  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Too"}}' >/dev/null
+  key shift+return
+  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"empty"}}' >/dev/null
+  check test "$(page_comments_web | field box)" == new || { echo "Shift-Return should not post"; return 1; }
+  check test "$(page_comments_web | field box_text)" == $'Too\nempty' || { page_comments_web; return 1; }
+  key return
   check wait_for 5 eval '[[ "$(page_comments_thread c2 status)" == sent ]]' || { page_comments_web; return 1; }
   check test "$(page_comments_thread c2 page.selector)" == "" || return 1
   check wait_for 5 eval 'kanna read agent | sed "s/^IN //" | tr -d "\\n " | grep -qF "[kannacommentc2·page.html:1]>thepage,abox>box"' || { kanna read agent; return 1; }
@@ -494,8 +515,9 @@ print(len(t) if isinstance(t, list) else t)' "$1" "$2"; }
   check wait_for 5 eval '[[ "$(page_comments_web | field box)" == c1 ]]' || { page_comments_web; return 1; }
   check test "$(page_comments_web | field active)" == c1 || return 1
   sleep 0.3; page_comments_shot page_comments-thread
+  key return; check test "$(page_comments_thread c1 messages)" == 1 || { echo "Return in an empty reply should not post"; return 1; }
   raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Thanks"}}' >/dev/null
-  key cmd+return
+  key return
   check wait_for 5 eval '[[ "$(page_comments_thread c1 messages)" == 2 ]]' || return 1
   key escape; check wait_for 5 eval '[[ "$(page_comments_web | field box)" == None ]]' || return 1
   page_comments_click "\"at\":$xy"
