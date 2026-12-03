@@ -252,14 +252,14 @@ run_build() {
   (cd "$src" && KANNA_VERSION="$full" scripts/build-ios-ffi.sh release) >"$dist/ffi.log" 2>&1 || fail "the Rust library didn't build: $dist/ffi.log"
   (cd "$src/apps/kanna-ios" && xcodegen generate --quiet) || fail "xcodegen failed"
   (cd "$src/apps/kanna-ios" && KANNA_VERSION="$full" xcodebuild archive -project Kanna.xcodeproj -scheme Kanna -configuration Release \
-    -destination 'generic/platform=iOS' -archivePath "$dist/Kanna.xcarchive" -allowProvisioningUpdates "${flags[@]}") >"$dist/archive.log" 2>&1 ||
+    -destination 'generic/platform=iOS' -archivePath "$dist/Kanna.xcarchive" -allowProvisioningUpdates ${flags[@]+"${flags[@]}"}) >"$dist/archive.log" 2>&1 ||
     fail "the archive failed: $dist/archive.log"
 
   if $export_ok; then
     step "Export"
     write_export_options "$dist/ExportOptions.plist"
     xcodebuild -exportArchive -archivePath "$dist/Kanna.xcarchive" -exportOptionsPlist "$dist/ExportOptions.plist" \
-      -exportPath "$dist/export" -allowProvisioningUpdates "${flags[@]}" >"$dist/export.log" 2>&1 || fail "the export failed: $dist/export.log"
+      -exportPath "$dist/export" -allowProvisioningUpdates ${flags[@]+"${flags[@]}"} >"$dist/export.log" 2>&1 || fail "the export failed: $dist/export.log"
     mkdir -p "$dist/ipa"
     ditto -x -k "$dist/export/Kanna.ipa" "$dist/ipa"
   fi
