@@ -42,9 +42,11 @@ struct OfflineDot: View {
 struct Chip: View {
     var path: LinkPath
     var on = false
+    var demo = false
 
     private var content: (String, String) {
-        switch path {
+        if demo { return ("play.circle", "Demo") }
+        return switch path {
         case .lan: ("circle.fill", "Direct · LAN")
         case .net: ("circle.fill", "Direct · internet")
         case .relay: ("point.3.connected.trianglepath.dotted", "Relayed")
@@ -75,7 +77,7 @@ struct ChipButton: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        Button { store.showChipPop.toggle() } label: { Chip(path: store.plannerPath, on: store.showChipPop) }
+        Button { store.showChipPop.toggle() } label: { Chip(path: store.plannerPath, on: store.showChipPop, demo: store.demo) }
             .buttonStyle(.plain)
             .accessibilityIdentifier("chip")
             .accessibilityValue(store.checking ? "checking" : "live")
@@ -84,6 +86,7 @@ struct ChipButton: View {
 
 struct ConnectionPop: View {
     @Environment(Store.self) private var store
+    @Environment(\.demo) private var demo
 
     private var machine: String { store.repo.plannerMachine }
 
@@ -101,22 +104,21 @@ struct ConnectionPop: View {
         case .lan: "On the same network as this phone, with nothing between you."
         case .net: "A direct path across the internet, encrypted end to end."
         case .relay: "Through your relay, encrypted end to end: it passes bytes on and can't read them."
-        case .off: store.noNetwork ? "This phone has no network." : "It may be asleep. Last seen \(store.asOf)."
+        case .off: store.noNetwork ? "This phone has no network." : store.outdated ?? "It may be asleep. Last seen \(store.asOf)."
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("\(machine) · \(title)").font(.system(size: 15, weight: .semibold))
-            Text(about).font(.system(size: 13.5)).foregroundStyle(K.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
-            if store.plannerPath != .off {
-                KeyValue(key: "Round trip", value: "\(store.milliseconds(machine)) ms")
-                KeyValue(key: "Direct path", value: store.plannerPath == .relay ? "Trying" : "In use")
-            }
-            if store.fixture {
-                Button(store.offline ? "Bring the link back" : "Drop the link") { store.flipFixtureLink() }
+            if store.demo {
+                Text("A demo").font(.system(size: 15, weight: .semibold))
+                Text("Sample repos, tasks and answers, on this phone: no machine is connected. Pair with one of your machines to use your own.")
+                    .font(.system(size: 13.5)).foregroundStyle(K.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
+                Button("End the demo") { demo(false) }
                     .font(.system(size: 13))
-                    .accessibilityIdentifier("fixture-link")
+                    .accessibilityIdentifier("end-demo")
+            } else {
+                status
             }
         }
         .padding(.horizontal, 13)
@@ -125,6 +127,20 @@ struct ConnectionPop: View {
         .background(K.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(K.line))
         .shadow(color: .black.opacity(0.35), radius: 14, y: 12)
+    }
+
+    @ViewBuilder private var status: some View {
+        Text("\(machine) · \(title)").font(.system(size: 15, weight: .semibold))
+        Text(about).font(.system(size: 13.5)).foregroundStyle(K.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
+        if store.plannerPath != .off {
+            KeyValue(key: "Round trip", value: "\(store.milliseconds(machine)) ms")
+            KeyValue(key: "Direct path", value: store.plannerPath == .relay ? "Trying" : "In use")
+        }
+        if store.fixture {
+            Button(store.offline ? "Bring the link back" : "Drop the link") { store.flipFixtureLink() }
+                .font(.system(size: 13))
+                .accessibilityIdentifier("fixture-link")
+        }
     }
 }
 
@@ -242,8 +258,8 @@ struct OfflineBanner: View {
     var body: some View {
         if store.offline {
             Banner(icon: "wifi.slash", color: K.bad, background: K.badTint,
-                   title: store.noNetwork ? "No network" : "Can't reach \(store.repo.plannerMachine)",
-                   detail: detail ?? (store.noNetwork ? "This phone is offline. What you write waits." : "Last seen \(store.asOf). It may be asleep."))
+                   title: store.noNetwork ? "No network" : store.outdated != nil ? "Kanna versions don't match" : "Can't reach \(store.repo.plannerMachine)",
+                   detail: detail ?? (store.noNetwork ? "This phone is offline. What you write waits." : store.outdated.map { "\($0). What you write waits." } ?? "Last seen \(store.asOf). It may be asleep."))
         }
     }
 }
@@ -502,6 +518,7 @@ struct Card<Content: View>: View {
 
 struct RepoSheet: View {
     @Environment(Store.self) private var store
+    @Environment(\.demo) private var demo
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -512,7 +529,7 @@ struct RepoSheet: View {
                     .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
-            Button("Pair with another machine") { store.showRepos = false; store.forgetPairing() }
+            Button(store.demo ? "End the demo" : "Pair with another machine") { store.showRepos = false; if store.demo { demo(false) } else { store.forgetPairing() } }
                 .font(.system(size: 15))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)

@@ -312,6 +312,28 @@ final class FlowTests: XCTestCase {
         shot("no-network")
     }
 
+    func testTheDemoRunsOnSampleDataAndEnds() {
+        app.launch()
+        tap("Try the demo")
+        see("Demo")
+        tabBar("Shelf")
+        see("Demo")
+        app.buttons["chip"].tap()
+        see("no machine is connected")
+        shot("demo")
+        app.buttons["end-demo"].tap()
+        see("Pair with one of your machines")
+    }
+
+    func testAPhoneTooOldForItsMacSaysToUpdate() {
+        chip("lan", more: ["-outdated", "YES"])
+        see("Kanna versions don't match")
+        see("update this phone's app")
+        app.buttons["chip"].tap()
+        see("speaks phone stream 3")
+        shot("outdated")
+    }
+
     func testADayOldMessageAsksBeforeItGoes() {
         chip("lan", more: ["-dayOld", "kanna"])
         see("A day old, not sent")

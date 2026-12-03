@@ -18,6 +18,7 @@ final class FixtureBackend: Backend {
     private let writerFails: Bool
     private var unseen: Set<String> = []
     private let slowDial = UserDefaults.standard.bool(forKey: "slowDial")
+    private let outdated = UserDefaults.standard.bool(forKey: "outdated")
     private var missed = false
     private var written = 0
     private var paths: [LinkPath]
@@ -65,6 +66,7 @@ final class FixtureBackend: Backend {
     func connect(to machine: Reach?) async throws -> Hello {
         if down, slowDial { try? await Task.sleep(for: .seconds(4)) }
         if down { throw Refused(code: "unreachable", message: "down") }
+        if outdated { throw Refused(code: "other_phone_version", message: "\(machine?.name ?? "studio") speaks phone stream 3: update this phone's app") }
         let name = machine?.name ?? "studio"
         guard ups[name] == true else { throw Refused(code: "unreachable", message: "Can't reach \(name)") }
         linked = name
