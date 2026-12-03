@@ -746,7 +746,7 @@ function showComposer(left, bottom) {
   const reader = document.getElementById("reader");
   const box = document.createElement("div");
   box.className = "composer";
-  box.innerHTML = `<textarea placeholder="Comment"></textarea><div class="row"><span>↵ posts · ⇧↵ new line · Esc cancels</span><button class="primary">Post</button></div>`;
+  box.innerHTML = `<textarea placeholder="Comment"></textarea><div class="row"><span>⇧↵ new line</span><button class="primary">Post</button></div>`;
   reader.appendChild(box);
   box.style.left = Math.max(8, Math.min(left, reader.scrollLeft + reader.clientWidth - box.offsetWidth - 8)) + "px";
   box.style.top = (bottom + 6) + "px";

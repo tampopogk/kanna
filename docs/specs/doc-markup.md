@@ -77,7 +77,7 @@ Every doc works the same way; only what you can point at differs.
 - **The thread list** floats over the right of the page without moving it ([comments overlay](comments-overlay.md)); in a pane narrower than twice its width it hides until you press **Threads**.
 - **Writing a comment or reply.** The new-comment box and every thread's reply box post the way an agent's chat does: Return posts, ⇧Return starts a new line, and ⌘↵ posts too (the reply's ↵ button and the composer's Post do as well). Return in an empty or blank box does nothing. While an input method is composing (Japanese, say), Return confirms the composition and doesn't post. Esc closes a box that floats over the doc. A box grows with its text up to 8 lines, then scrolls inside itself. A reply box takes the card's full width, with ↵ and the resolve ✓ in a row below it, and the thread list scrolls to keep the box and its caret in view as it grows.
 
-![The new-comment box: its hint reads ↵ posts · ⇧↵ new line · Esc cancels, beside Post](doc-markup-keys.png)
+![The new-comment box: its hint reads ⇧↵ new line, beside Post](doc-markup-keys.png)
 
 ![The thread list: each reply box across its card, with ↵ and ✓ in a row below it](doc-markup-reply.png)
 

@@ -541,7 +541,7 @@ package final class CommentBox: FlippedView {
         decorate()
         grow.frame.origin = NSPoint(x: 8, y: 8)
         addSubview(grow)
-        let hint = NSTextField(labelWithString: "↵ posts · ⇧↵ new line · Esc cancels")
+        let hint = NSTextField(labelWithString: "⇧↵ new line")
         hint.identifier = NSUserInterfaceItemIdentifier("hint")
         hint.font = DocTheme.tiny
         hint.textColor = DocTheme.dim

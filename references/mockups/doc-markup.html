@@ -195,7 +195,7 @@ function render() {
   if (s.composer) {
     const box = document.createElement("div");
     box.className = "composer";
-    box.innerHTML = `<div class="q">${s.composer.quote}</div><textarea placeholder="Comment"></textarea><div class="row"><span>↵ posts · ⇧↵ new line · Esc cancels</span><button class="primary" id="post">Post</button></div>`;
+    box.innerHTML = `<div class="q">${s.composer.quote}</div><textarea placeholder="Comment"></textarea><div class="row"><span>⇧↵ new line</span><button class="primary" id="post">Post</button></div>`;
     const blocks = [...m.querySelectorAll("p, li, h2, h3")];
     const target = blocks.find(b => b.textContent === s.composer.block) || blocks[blocks.length - 1];
     (target.closest("ul") || target).after(box);
