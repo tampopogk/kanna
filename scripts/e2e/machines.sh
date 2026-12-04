@@ -296,6 +296,52 @@ machine_task_by_id() {
   wait_for 10 eval 'vmk task list >/dev/null 2>&1' || { echo "machine_task_by_id: vm's daemon didn't start again to stop its keeper"; return 1; }
 }
 
+scenario machine_remote_messages M4
+machine_remote_messages() {
+  local vm vm_pid
+  machine_vm machine_remote_messages || return 1
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/talk" agent="$KANNA_STATE_DIR/bin/claude"
+  mkdir -p "$repo" "${agent%/*}/mock" && ln -sf "$mock_agent" "${agent%/*}/mock/claude" && printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "${agent%/*}/mock/claude" >"$agent" && chmod +x "$agent" || { echo "machine_remote_messages line $LINENO"; return 1; }
+  git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first && git -C "$repo" remote add origin https://example.com/team/talk.git || { echo "machine_remote_messages line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  held_pane() { "$1" task list --all --json | python3 -c 'import json, sys; print([t["held"] for t in json.load(sys.stdin)["shelf"] if t["id"] == sys.argv[1] and t.get("held")][0])' "$2"; }
+  local task; task="$(cd "$repo" && vmk task new "Listener" "listening" --agent "$agent" --json | field task.id)" || { echo "machine_remote_messages line $LINENO"; return 1; }
+  vmk task start "$task" >/dev/null || { echo "machine_remote_messages line $LINENO"; return 1; }
+  local short="${task:5:4}" pane; check wait_for 10 eval 'pane="$(held_pane vmk "$task" 2>/dev/null)"' || { echo "machine_remote_messages: vm's task has no pane"; return 1; }
+  heard() { vmk read "$pane" | tr -d '\r\n' | grep -q -- "$1"; }
+  check wait_for 15 heard "listening" || { vmk read "$pane"; return 1; }
+
+  local yes; yes="$(cd "$repo" && kanna task new "Sender" "sending" --agent "$agent" --json | field task.id)" && kanna task start "$yes" >/dev/null || { echo "machine_remote_messages line $LINENO"; return 1; }
+  local asker; asker="$(cd "$repo" && kanna task new "Asker" "asking" --agent "$agent --permission-mode default" --json | field task.id)" && kanna task start "$asker" >/dev/null || { echo "machine_remote_messages line $LINENO"; return 1; }
+  local yterm aterm; check wait_for 10 eval 'yterm="$(held_pane kanna "$yes" 2>/dev/null)" && aterm="$(held_pane kanna "$asker" 2>/dev/null)"' || { echo "machine_remote_messages: this Mac's tasks have no panes"; kanna task list --all; return 1; }
+  check wait_for 15 eval 'shows "$yterm" sending && shows "$aterm" asking' || { kanna read "$yterm"; kanna read "$aterm"; return 1; }
+
+  local sent; sent="$(cd "$repo" && KANNA_TERMINAL="$yterm" kanna task send "$short" "from a task on this Mac" 2>&1)" || { echo "machine_remote_messages: a task's message to vm: $sent"; return 1; }
+  [[ "$sent" != *warning* ]] || { echo "machine_remote_messages: a task's message to vm warned: $sent"; return 1; }
+  check wait_for 15 heard "peer: \[message from task-[0-9a-f]*[^]]*\] from a task on this Mac" || { echo "machine_remote_messages: vm's agent didn't read a task's message from this Mac"; vmk read "$pane"; vmk task messages "$task"; return 1; }
+  sent="$(kanna task send "$short" "from you on this Mac" 2>&1)" || { echo "machine_remote_messages: your message to vm: $sent"; return 1; }
+  check wait_for 15 heard "peer: \[message from user\] from you on this Mac" || { echo "machine_remote_messages: vm's agent didn't read your message"; vmk read "$pane"; return 1; }
+
+  local opened; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "machine_remote_messages: a Desk on this Mac: $opened"; return 1; }
+  local d="${BASH_REMATCH[1]}" planner
+  check wait_for 10 eval 'planner="$(raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$d\"}}" | field lead)"; [[ "$planner" == term-* ]]' || { echo "machine_remote_messages: no planner on this Mac"; return 1; }
+  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
+  check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
+  kanna send "$planner" "$agent --dangerously-skip-permissions" >/dev/null || { echo "machine_remote_messages line $LINENO"; return 1; }
+  check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }
+  sent="$(cd "$repo" && KANNA_TERMINAL="$planner" kanna task send "$short" "from the planner on this Mac" 2>&1)" || { echo "machine_remote_messages: the planner's message to vm: $sent"; return 1; }
+  [[ "$sent" != *warning* ]] || { echo "machine_remote_messages: the planner's message to vm warned: $sent"; return 1; }
+  check wait_for 15 heard "peer: \[message from planner\] from the planner on this Mac" || { echo "machine_remote_messages: vm's agent didn't read the planner's message"; vmk read "$pane"; vmk task messages "$task"; return 1; }
+
+  sent="$(cd "$repo" && KANNA_TERMINAL="$aterm" kanna task send "$short" "from a prompting task" 2>&1)" || { echo "machine_remote_messages: a prompting task's message to vm: $sent"; return 1; }
+  [[ "$sent" == *"warning: Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"* ]] || { echo "machine_remote_messages: the sender wasn't told vm's Claude holds it: $sent"; return 1; }
+  check wait_for 15 heard "held peer message" || { echo "machine_remote_messages: vm's Claude didn't hold the prompting task's message"; vmk read "$pane"; return 1; }
+  ! heard "peer: \[message from task-[0-9a-f]*[^]]*\] from a prompting task" || { echo "machine_remote_messages: vm's Claude read a message it should hold"; return 1; }
+  local list; check wait_for 10 eval 'list="$(kanna task messages "$short")"; grep -q "held .*from a prompting task" <<<"$list"' || { echo "machine_remote_messages: task messages doesn't say it's held: $list"; return 1; }
+  [[ "$list" == *"held for "*": Claude holds it for your approval in its terminal: its sender runs prompting"* ]] || { echo "machine_remote_messages: task messages doesn't say why: $list"; return 1; }
+  [[ "$(grep -c delivered <<<"$list")" == 3 ]] || { echo "machine_remote_messages: the three it read aren't delivered: $list"; return 1; }
+}
+
 scenario project_import M4
 project_import() {
   start_daemon && start_app || { echo "project_import line $LINENO"; return 1; }

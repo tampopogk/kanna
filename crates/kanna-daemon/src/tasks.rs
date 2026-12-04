@@ -3327,7 +3327,18 @@ impl Tasks {
 
     fn sending_as(&self, args: &Value) -> Result<Map, KmuxError> {
         let (from, repo) = self.sender(args);
-        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref()))]))
+        let mode = self.sender_mode(args, &from);
+        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref())), ("mode".to_string(), opt(mode))]))
+    }
+
+    fn sender_mode(&self, args: &Value, from: &str) -> Option<&'static str> {
+        if from == USER {
+            return None;
+        }
+        if string(args, "sender").is_some_and(|sender| sender == from) {
+            return [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode));
+        }
+        who(args).and_then(|pane| self.permissions(pane))
     }
 
     pub fn sender(&self, args: &Value) -> (String, Option<String>) {
@@ -3370,7 +3381,7 @@ impl Tasks {
         if self.unstarted(&recipient) {
             return self.note_for(&recipient, &from, text, client);
         }
-        let mode = if from == USER { None } else { who(args).and_then(|pane| self.permissions(pane)) };
+        let mode = self.sender_mode(args, &from);
         let message = self.queue(&recipient, &repo, &from, text, mode, None)?;
         if let Some(client) = client {
             self.db.set_message_client(message.id, client).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
@@ -3391,8 +3402,12 @@ impl Tasks {
         if let Some(why) = &warning {
             log!("kanna-daemon: warning: the message for {recipient} waits: {why}");
         }
+        let held = channel.as_ref().zip(pane.as_deref()).and_then(|(channel, pane)| self.claude_holds(pane, channel, std::slice::from_ref(&message)));
+        if let Some(why) = &held {
+            log!("kanna-daemon: warning: the message for {recipient} will be held: {why}");
+        }
         let to = if recipient == PLANNER { json!(PLANNER) } else { json!({ "id": recipient, "short": self.short(&recipient) }) };
-        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref()))]))
+        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
     }
 
     fn comment(&self, args: &Value, responder: Responder) {
@@ -3487,7 +3502,7 @@ impl Tasks {
             return None;
         }
         let repo = core.pane(pane).and_then(|p| project(p.cwd.as_deref()))?.to_string_lossy().into_owned();
-        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None };
+        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None };
         (self.recipient_pane(&probe, &self.planners()).as_deref() == Some(pane)).then_some((PLANNER.into(), repo))
     }
 
@@ -3567,11 +3582,11 @@ impl Tasks {
         let list = self.db.messages(task.as_deref()).map_err(|error| KmuxError::new("failed", format!("couldn't read the messages: {error}")))?;
         let named = |who: &str| if db::is_task_id(who) { json!({ "id": who, "short": self.short(who) }) } else { json!(who) };
         let planners = self.planners();
-        let warning = |m: &Message| m.delivered.is_none().then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned());
+        let warning = |m: &Message| m.held.clone().or_else(|| m.delivered.is_none().then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
         let notes = task.as_deref().and_then(|id| self.entry(id)).filter(|e| !e.notes.is_empty()).map(|e| self.notes_listed(&e, &named));
         let mut list: Vec<Value> = list
             .iter()
-            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": named(&m.sender), "to": named(&m.recipient), "repo": m.repo, "delivered": m.delivered.map(num), "warning": warning(m), "text": m.text }))
+            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": named(&m.sender), "to": named(&m.recipient), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "text": m.text }))
             .collect();
         list.extend(notes.into_iter().flatten());
         Ok(Map::from_iter([("task".to_string(), opt(task.as_deref())), ("messages".to_string(), Value::Array(list))]))
@@ -3642,7 +3657,10 @@ impl Tasks {
                         }
                         next = Some(next.map_or(retry, |n: Instant| n.min(retry)));
                     }
-                    None => self.hand_over(pane, list, channel, true),
+                    None => {
+                        let list = self.attested_first(&pane, &channel, list);
+                        self.hand_over(pane, list, channel, true)
+                    }
                 },
                 Some(at) => next = Some(next.map_or(at, |n: Instant| n.min(at))),
                 None => match self.undeliverable(&channel) {
@@ -3659,6 +3677,7 @@ impl Tasks {
                     },
                     None if messages::mid_turn(&channel, ready.status(), self.attested(&pane, &list)) => {
                         if ready.since() <= now {
+                            let list = self.attested_first(&pane, &channel, list);
                             self.hand_over(pane, list, channel, false);
                         } else {
                             next = Some(next.map_or(ready.since(), |n: Instant| n.min(ready.since())));
@@ -3757,6 +3776,31 @@ impl Tasks {
         modes.map(|modes| if modes.iter().all(|mode| *mode == messages::BYPASS) { messages::BYPASS } else { messages::PROMPTING })
     }
 
+    fn claude_holds(&self, pane: &str, channel: &Channel, list: &[Message]) -> Option<String> {
+        matches!(channel, Channel::Claude(_)).then(|| messages::held(self.permissions(pane), self.mode(pane, list))).flatten()
+    }
+
+    fn attested_first(&self, pane: &str, channel: &Channel, list: Vec<Message>) -> Vec<Message> {
+        let (taken, held): (Vec<Message>, Vec<Message>) = list.into_iter().partition(|m| self.claude_holds(pane, channel, std::slice::from_ref(m)).is_none());
+        if taken.is_empty() { held } else { taken }
+    }
+
+    fn held_in_claude(self: &Rc<Self>, pane: &str, list: &[Message], why: &str) {
+        let ids: Vec<i64> = list.iter().map(|m| m.id).collect();
+        if let Err(error) = self.db.held(&ids, why) {
+            log!("kanna-daemon: couldn't mark {pane}'s messages held in {}: {error}", db::FILE);
+        }
+        self.waiting.borrow_mut().retain(|m| !ids.contains(&m.id));
+        log!("kanna-daemon: warning: {pane} holds {} message(s): {why}", ids.len());
+        if let Some(on_warn) = self.on_warn.borrow().as_ref() {
+            let name = self.task_of(pane).and_then(|id| self.known(&id)).and_then(|e| e.name).unwrap_or_else(|| pane.to_string());
+            on_warn(pane, &name, why);
+        }
+        for m in list {
+            self.note(pane, Change::new("held").by(Some(&m.sender)).with("message", json!(m.id)).with("why", json!(why)));
+        }
+    }
+
     fn attested(&self, pane: &str, list: &[Message]) -> bool {
         self.permissions(pane).is_some_and(|theirs| self.mode(pane, list) == Some(theirs))
     }
@@ -3843,6 +3887,9 @@ impl Tasks {
         if let messages::Posted::Queued { thread, submission } = posted {
             self.queued.borrow_mut().insert(submission, Queued { thread, list });
             return;
+        }
+        if let Some(why) = self.claude_holds(&pane, &channel, &list) {
+            return self.held_in_claude(&pane, &list, &why);
         }
         if status == Some(Status::Working) {
             let mut unread = self.unread.borrow_mut();
@@ -6966,7 +7013,7 @@ esac"#, protocol.display()));
         let new_new = task("task-new-new", 6.0, None);
         let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited];
         for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old")] {
-            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
         }
         let handle = tasks.core.upgrade().unwrap();
         let mut waiting = tasks.candidates(&handle, "/r", &mine, &HashSet::new(), &tasks.machines(), true, &HashSet::new(), Instant::now());
@@ -6979,7 +7026,7 @@ esac"#, protocol.display()));
         }).collect();
         let wake = |id: &str| Candidate::Wake(task(id, 0.0, Some("/r/9")));
         assert!(tasks.told_by_you(&wake("task-stopped-new")), "what you typed passes the runners' limit");
-        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
         assert!(!tasks.told_by_you(&wake("task-quiet")), "a task's message takes its turn");
         assert!(!tasks.told_by_you(&Candidate::Here(task("task-new-old", 0.0, None))));
         assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you or exited task isn't in it");
@@ -7185,7 +7232,67 @@ esac"#, protocol.display()));
         assert!(t.posted().is_empty(), "the approval dialog would open over its turn");
         t.status(Some("idle"));
         assert_eq!(t.posted().len(), 1);
+        assert_eq!(t.delivered(), 0, "Claude holds it for your approval, so it isn't delivered");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!(listed[0].held.as_deref(), Some("Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"));
+        assert!(t.tasks.waiting.borrow().is_empty() && t.posted().is_empty(), "it's in Claude's hands, so it isn't sent again");
+        assert_eq!(t.warned.borrow().as_slice(), [listed[0].held.clone().unwrap()], "the toast says why");
+    }
+
+    fn send_as(t: &Inbox, args: Value) -> Value {
+        let mut args = args;
+        args["action"] = json!("send");
+        args["to"] = json!("task-1dfb12c2");
+        args["repo"] = json!(t.state.to_str().unwrap());
+        t.core.handle_blocking(json!({ "cmd": "tasks", "args": args }))
+    }
+
+    #[test]
+    fn a_message_from_another_machine_keeps_its_senders_mode() {
+        let t = Inbox::new("remote-mode", Some("idle"), messages::BYPASS);
+        let reply = send_as(&t, json!({ "text": "from the other planner", "sender": "planner", "mode": "bypass" }));
+        assert_eq!(reply["held"], Value::Null, "{reply}");
+        let posted = t.posted();
+        assert_eq!(posted, [format!("<cross-session-message from-mode=\"bypass\">\n[message from planner] from the other planner\n</cross-session-message>")]);
         assert_eq!(t.delivered(), 1);
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!((listed[0].sender.as_str(), listed[0].mode.as_deref()), ("planner", Some(messages::BYPASS)));
+    }
+
+    #[test]
+    fn a_message_from_another_machine_with_no_mode_is_reported_held_not_delivered() {
+        let t = Inbox::new("remote-held", Some("idle"), messages::BYPASS);
+        let reply = send_as(&t, json!({ "text": "who am I", "sender": "planner", "mode": "root" }));
+        let why = "Claude holds it for your approval in its terminal: its sender's permission mode isn't known and this Claude bypasses prompts";
+        assert_eq!(reply["held"], json!(why), "the sender hears at once: {reply}");
+        assert_eq!(t.posted(), ["[message from planner] who am I"], "no mode Kanna can vouch for, so none is stated");
+        assert_eq!(t.delivered(), 0);
+        let listed = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2" } }));
+        assert_eq!((listed["messages"][0]["held"].clone(), listed["messages"][0]["warning"].clone(), listed["messages"][0]["delivered"].clone()), (json!(why), json!(why), Value::Null), "{listed}");
+    }
+
+    #[test]
+    fn a_users_message_from_another_machine_takes_the_recipients_mode() {
+        let t = Inbox::new("remote-user", Some("idle"), messages::BYPASS);
+        let reply = send_as(&t, json!({ "text": "hi from the mac" }));
+        assert_eq!(reply["held"], Value::Null, "{reply}");
+        assert_eq!(t.posted(), ["<cross-session-message from-mode=\"bypass\">\n[message from user] hi from the mac\n</cross-session-message>"]);
+        assert_eq!(t.delivered(), 1);
+    }
+
+    #[test]
+    fn a_message_claude_takes_goes_ahead_of_one_it_would_hold() {
+        let t = Inbox::new("mixed", Some("idle"), messages::BYPASS);
+        t.leave("held", Some(messages::PROMPTING));
+        t.leave("taken", Some(messages::BYPASS));
+        let mut posted = t.posted();
+        t.again();
+        posted.extend(t.posted());
+        assert_eq!(posted.len(), 2, "{posted:?}");
+        assert!(posted[0].contains("from-mode=\"bypass\"") && posted[0].contains("taken") && !posted[0].contains("held"), "{posted:?}");
+        assert!(posted[1].contains("from-mode=\"prompting\"") && posted[1].contains("held"), "{posted:?}");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!(listed.iter().map(|m| (m.text.as_str(), m.delivered.is_some(), m.held.is_some())).collect::<Vec<_>>(), [("held", false, true), ("taken", true, false)]);
     }
 
     #[test]
@@ -8245,7 +8352,7 @@ esac"#, protocol.display()));
         let other = Entry { id: OTHER.into(), repo: repo.clone(), agent: "claude".into(), made_at: 1.0, folder: Some(repo.clone()), session: Some("theirs".into()), held: Some(pane.clone()), stopped: Some("finished".into()), ..Default::default() };
         t.tasks.store(&other, Place::Shelf, Some(&pane), None).unwrap();
         t.tasks.entries.borrow_mut().push(other);
-        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
         t.tasks.refill();
         t.settle(|| t.tasks.contended.borrow().for_repo(&t.state.to_string_lossy()));
         pane
