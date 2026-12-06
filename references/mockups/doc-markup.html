@@ -195,7 +195,7 @@ function render() {
   if (s.composer) {
     const box = document.createElement("div");
     box.className = "composer";
-    box.innerHTML = `<div class="q">${s.composer.quote}</div><textarea placeholder="Comment"></textarea><div class="row"><span>⌘↵ posts · Esc cancels</span><button class="primary" id="post">Post</button></div>`;
+    box.innerHTML = `<div class="q">${s.composer.quote}</div><textarea placeholder="Comment"></textarea><div class="row"><span>⇧↵ new line</span><button class="primary" id="post">Post</button></div>`;
     const blocks = [...m.querySelectorAll("p, li, h2, h3")];
     const target = blocks.find(b => b.textContent === s.composer.block) || blocks[blocks.length - 1];
     (target.closest("ul") || target).after(box);
@@ -203,7 +203,7 @@ function render() {
     ta.focus();
     ta.onkeydown = e => {
       e.stopPropagation();
-      if (e.key === "Enter" && e.metaKey) post(ta.value);
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (ta.value.trim()) post(ta.value); }
       if (e.key === "Escape") { s.composer = null; render(); document.getElementById("doc").focus(); }
     };
     box.querySelector("#post").onclick = () => post(ta.value);
@@ -252,7 +252,7 @@ function renderThreads() {
     card.innerHTML = `<div class="quote">${t.quote}</div>
       ${t.messages.map(m => `<div class="msg"><b class="${m.who}">${m.who}</b> ${m.text}</div>`).join("")}
       ${chip(t)}
-      <div class="reply"><textarea rows="1" placeholder="Reply"></textarea><div class="row"><button class="send">⌘↵</button><button class="res" title="Resolve">✓</button></div></div>`;
+      <div class="reply"><textarea rows="1" placeholder="Reply"></textarea><div class="row"><button class="send">↵</button><button class="res" title="Resolve">✓</button></div></div>`;
     card.querySelector(".quote").onclick = () => {
       s.active = t.id; render();
       const mk = document.querySelector(`mark[data-t="${t.id}"]`);
@@ -264,7 +264,7 @@ function renderThreads() {
     const send = () => { const text = ta.value.trim(); if (!text) return; t.messages.push({ who: "you", text }); t.status = "sent"; t.draft = ""; render(); };
     const fit = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; };
     ta.oninput = () => { t.draft = ta.value; fit(); ta.scrollIntoView({ block: "nearest" }); };
-    ta.onkeydown = e => { if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send(); } };
+    ta.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
     card.querySelector(".send").onclick = send;
     panel.appendChild(card);
     fit();

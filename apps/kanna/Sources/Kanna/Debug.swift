@@ -40,6 +40,11 @@ extension AppController {
                 guard let text = args["text"]?.string, let window = keyWindow?["id"]?.string.flatMap({ controllers[$0]?.window }) else {
                     throw KannaError("bad_request", "debug.type needs text and a key window")
                 }
+                if args["marked"]?.bool == true {
+                    guard let client = window.firstResponder as? NSTextInputClient else { throw KannaError("bad_request", "the focused view takes no marked text") }
+                    client.setMarkedText(text, selectedRange: NSRange(location: (text as NSString).length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                    return ["marked": .bool(client.hasMarkedText())]
+                }
                 let events = SyntheticKey.typing(text, window: window)
                 for event in events { window.sendEvent(event) }
                 return ["keys": .number(Double(events.count / 2)), "responder": .string(window.firstResponder.map { String(describing: type(of: $0)) } ?? "")]
@@ -264,6 +269,7 @@ extension AppController {
             reply["marks"] = .object(markup.markRects.mapValues(point))
             reply["areas"] = .object(markup.areaRects.mapValues(point))
             reply["box"] = markup.commentBoxThread.map { .string($0) } ?? .null
+            reply["box_text"] = markup.commentBoxText.map { .string($0) } ?? .null
             reply["box_parts"] = Self.boxParts(markup.commentBoxParts)
             reply["box_shown"] = .bool(markup.commentBoxShown)
             reply["active"] = markup.activeThread.map { .string($0) } ?? .null
@@ -337,6 +343,7 @@ extension AppController {
             guard let self, let id = args["pane"]?.string, let code = contents.code(id) else { throw KannaError("wrong_type", "not a running code pane") }
             if let line = args["reveal"]?.number { code.reveal(line: Int(line)) }
             if let line = args["pick"]?.number { code.reveal(line: Int(line), toTop: true) }
+            if let offset = args["offset_x"]?.number { code.scrollAcross(to: CGFloat(offset)) }
             if case .array(let pick)? = args["select"], pick.count == 3, let line = pick[0].number, let column = pick[1].number, let length = pick[2].number {
                 code.select(line: Int(line), column: Int(column), length: Int(length))
             }
@@ -393,6 +400,7 @@ extension AppController {
             if let step = args["zoom"]?.number { diff.zoom(by: Int(step)) }
             if let path = args["fold"]?.string { diff.toggle(file: path, all: false) }
             if let path = args["show"]?.string { diff.showFolded(path) }
+            if let path = args["pick"]?.string { diff.pick(path) }
             if args["refresh"]?.bool == true { diff.refresh() }
             let overview = self.overview(diff.overview, wanted: diff.overviewWanted, args: args)
             let rows: [JSON] = diff.debugRows.map { row in
@@ -404,11 +412,12 @@ extension AppController {
             }
             let files: [JSON] = (diff.result?.files ?? []).map { file in
                 ["path": .string(file.path), "status": .string(file.status), "added": .number(Double(file.added)), "removed": .number(Double(file.removed)),
-                 "fold": file.fold.map { .string($0) } ?? .null, "untracked": .bool(file.untracked == true)]
+                 "fold": file.fold.map { .string($0) } ?? .null, "untracked": .bool(file.untracked == true), "size": file.size.map { .number(Double($0)) } ?? .null]
             }
             return ["command": .string(diff.result?.command ?? ""), "error": diff.result?.error.map { .string($0) } ?? .null, "files": .array(files), "rows": .array(rows),
                     "current": diff.current.map { .number(Double($0)) } ?? .null, "view": .string(diff.view.rawValue), "updating": .bool(diff.updating),
                     "serial": .number(Double(diff.serial)), "stale": .bool(diff.stale), "latest": diff.pending.map { .number(Double($0.serial)) } ?? .null, "notice": diff.notice.map { .string($0) } ?? .null,
+                    "bound": diff.boundMessage.map { .string($0) } ?? .null, "receipts": .number(Double(diff.receipts)), "rowCount": .number(Double(diff.document.rows.count)),
                     "fresh": .array(diff.fresh.sorted().map { .number(Double($0)) }), "zoom": .number(Double(diff.zoom)),
                     "highlighted": .number(Double(diff.highlightedFiles)), "list": .bool(diff.listShown), "width": .number(diff.bounds.width),
                     "selected": diff.selectedFile.map { .string($0) } ?? .null, "sticky": diff.stickyFile.map { .string($0) } ?? .null,
@@ -702,11 +711,12 @@ extension AppController {
         let area = view.visibleRect.intersection(view.bounds)
         let point = view.convert(NSPoint(x: area.midX, y: area.midY), to: nil)
         let height = NSScreen.screens.first?.frame.height ?? 0
-        let delta = Int32(args["delta"]?.number ?? -40)
+        let across = Int32(args["delta_x"]?.number ?? 0)
+        let delta = Int32(args["delta"]?.number ?? (across == 0 ? -40 : 0))
         let count = Int(args["count"]?.number ?? 10)
         let pause = Int(args["every_ms"]?.number ?? 16)
         for index in 0..<count {
-            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else { continue }
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: delta, wheel2: across, wheel3: 0) else { continue }
             cg.location = CGPoint(x: point.x, y: height - point.y)
             cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: index == 0 ? 1 : index == count - 1 ? 4 : 2)
             guard let event = NSEvent(cgEvent: cg) else { continue }

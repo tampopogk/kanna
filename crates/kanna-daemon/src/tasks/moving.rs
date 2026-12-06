@@ -336,7 +336,7 @@ impl Tasks {
         self.send_transfer(saved, Some(responder));
     }
 
-    fn send_transfer(&self, saved: Saved, responder: Option<Responder>) {
+    pub(super) fn send_transfer(&self, saved: Saved, responder: Option<Responder>) {
         let path = transfer::outbox(&self.state).join(format!("{}.bin", saved.id));
         let epoch = Replica::authority(&self.db, &saved.task, saved.text("birth").unwrap_or_default()).ok().flatten().map_or(0, |a| a.epoch);
         let mut args = saved.doc.clone();
@@ -357,11 +357,12 @@ impl Tasks {
     }
 
     pub(super) fn resend_transfers(&self) {
-        let sending: HashSet<String> = self.asked.borrow().values().filter_map(|a| if let Asked::Transfer(s) = a { Some(s.id.clone()) } else { None }).collect();
+        let sending: HashSet<String> = self.asked.borrow().values().filter_map(|a| match a { Asked::Transfer(s) => Some(s.id.clone()), Asked::Supplied(id) => Some(id.clone()), _ => None }).collect();
         let machines = self.machines();
         let now = Instant::now();
         for saved in transfer::under_way(&self.db, OUT) {
-            if !sending.contains(&saved.id) && machines.peers.iter().any(|p| p.key == saved.peer) && !self.is_away(&saved.peer, now) {
+            let reachable = machines.peers.iter().any(|p| p.key == saved.peer) || machines.vm(&saved.peer).is_some() || machines.tenant.as_ref().is_some_and(|t| t.home == saved.peer);
+            if !sending.contains(&saved.id) && reachable && !self.is_away(&saved.peer, now) {
                 self.send_transfer(saved, None);
             }
         }
@@ -371,13 +372,20 @@ impl Tasks {
         let Some(saved) = transfer::saved(&self.db, &sending.id).filter(|s| s.state == "sending") else { return };
         let name = self.machines().name_of(&saved.peer);
         match reply {
-            Ok(reply) => {
-                let out = self.moved_away(&saved, &name, &reply);
+            Ok(reply) if saved.doc["home"] == true => {
+                let out = self.went_home(&saved, &reply);
                 if let Some(responder) = sending.responder {
                     responder.reply(Ok(out));
                 }
             }
-            Err(why) if why.ends_with("[unreachable]") => {
+            Ok(reply) => {
+                let out = self.moved_away(&saved, &name, &reply);
+                self.cloud_running(&saved);
+                if let Some(responder) = sending.responder {
+                    responder.reply(Ok(out));
+                }
+            }
+            Err(why) if why.ends_with("[unreachable]") && !self.cloud_gives_up(&saved) => {
                 log!("kanna-daemon: {} waits to move to {name}: {why}", saved.task);
                 self.went_away(saved.peer.clone());
                 if let Some(responder) = sending.responder {
@@ -387,6 +395,7 @@ impl Tasks {
             }
             Err(why) => {
                 self.call_off(&saved, &name, &why);
+                self.cloud_called_off(&saved);
                 if let Some(responder) = sending.responder {
                     responder.reply(Err(KmuxError::new("refused", format!("{name} didn't take {}: {why}", saved.task))));
                 }
@@ -472,6 +481,9 @@ impl Tasks {
     pub(super) fn take_transfer(self: &Rc<Self>, args: &Value, responder: Responder) {
         let Some(peer) = string(args, kanna_net::PEER).map(String::from) else { return responder.reply(Err(bad("a transfer comes from another machine's daemon, over a transfer stream"))) };
         self.came_back(&peer);
+        if let Some(vm) = self.machines().vm(&peer).cloned() {
+            return self.take_home(vm, args, responder);
+        }
         let (id, file) = (string(args, "id").unwrap_or_default().to_string(), string(args, "file").unwrap_or_default().to_string());
         if let Some(saved) = transfer::saved(&self.db, &id).filter(|s| s.role == IN) {
             match saved.state.as_str() {
@@ -491,18 +503,20 @@ impl Tasks {
         if !valid_task(&task) {
             return responder.reply(Err(bad(format!("\"{task}\" isn't a task ID"))));
         }
-        let Some(repo) = self.clone_of(project) else { return responder.reply(Err(KmuxError::new("no_clone", format!("{} has no clone of {project}", self.machines().me.name)))) };
+        let planting = self.seed_args(args, project);
+        let fresh = planting.is_some();
+        let Some(repo) = planting.or_else(|| self.clone_of(project)) else { return responder.reply(Err(KmuxError::new("no_clone", format!("{} has no clone of {project}", self.machines().me.name)))) };
         if self.held_here(&task) {
             return responder.reply(Err(KmuxError::new("there", format!("{task} is on this machine already"))));
         }
         let agent = agent_name(string(args, "agent").unwrap_or_default());
-        let (Some(_), Some(branch), Some(packed)) = (agent, string(args, "branch").map(String::from), Saved { doc: args.clone(), ..Default::default() }.packed()) else {
+        let (true, Some(branch), Some(packed)) = (fresh || agent.is_some(), string(args, "branch").map(String::from), Saved { doc: args.clone(), ..Default::default() }.packed()) else {
             return responder.reply(Err(bad("a transfer needs the task's agent, branch and commits")));
         };
-        let Some(_) = handed_over(args) else {
+        if !fresh && handed_over(args).is_none() {
             return responder.reply(Err(bad("a transfer needs its agent's handoff")));
-        };
-        if !valid_branch(Path::new(&repo), &branch) {
+        }
+        if !valid_branch(&self.state, &branch) {
             return responder.reply(Err(bad(format!("\"{branch}\" isn't a branch name"))));
         }
         let name = self.machines().name_of(&peer);
@@ -524,8 +538,10 @@ impl Tasks {
         self.asked.borrow_mut().insert(token, Asked::Unbundled(Taking { id: id.clone(), responder }));
         let events = self.events.clone();
         log!("kanna-daemon: {task} comes from {name} into {repo}");
+        let (seed_args, project) = (args.clone(), project.to_string());
         std::thread::spawn(move || {
-            let taken = transfer::unbundle(Path::new(&repo), &id, Path::new(&file), &task, &branch, &packed, base.as_deref()).map(|(folder, branch)| json!({ "folder": folder, "branch": branch }));
+            let planted = if fresh { cloud::plant(Path::new(&repo), Path::new(&file), &seed_args, &project) } else { Ok(()) };
+            let taken = planted.and_then(|()| transfer::unbundle(Path::new(&repo), &id, Path::new(&file), &task, &branch, &packed, base.as_deref())).map(|(folder, branch)| json!({ "folder": folder, "branch": branch }));
             let _ = fs::remove_file(&file);
             let _ = events.send(Event::Replica { token, reply: taken });
         });
@@ -585,7 +601,11 @@ impl Tasks {
                 return responder.reply(Ok(Self::taken_out(&saved, Some(&pane))));
             }
         }
-        let Some(first) = handed_over(&doc) else { return responder.reply(Err(bad("a transfer needs its agent's handoff"))) };
+        let fresh = doc["fresh"] == true;
+        let first = if fresh { text("message") } else { handed_over(&doc) };
+        if !fresh && first.is_none() {
+            return responder.reply(Err(bad("a transfer needs its agent's handoff")));
+        }
         let entry = Entry {
             id: saved.task.clone(),
             name: text("name"),
@@ -626,7 +646,7 @@ impl Tasks {
             let _ = this.db.atomically(|conn| transfer::save(conn, &saved));
             responder.reply(Ok(Self::taken_out(&saved, pane.as_deref())))
         }));
-        if let Some(folder) = &entry.folder {
+        if let Some(folder) = entry.folder.as_ref().filter(|_| !fresh) {
             let scratch = Path::new(folder).join(SCRATCH);
             let linked = [Path::new(folder).join(".kanna"), scratch.clone(), scratch.join("handoff.md")].iter().any(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
             if linked {
@@ -639,13 +659,13 @@ impl Tasks {
         self.start_handed_over(entry, first, then);
     }
 
-    fn start_handed_over(self: &Rc<Self>, entry: Entry, first: String, then: Answer) {
+    fn start_handed_over(self: &Rc<Self>, entry: Entry, first: Option<String>, then: Answer) {
         let folder = entry.folder.clone().unwrap_or_default();
         let message = entry.message.clone();
         let id = entry.id.clone();
         let this = Rc::downgrade(self);
         let starting = Starting {
-            entry: Entry { folder: None, session: None, message: Some(first), ..entry },
+            entry: Entry { folder: None, session: None, message: first, ..entry },
             app: None,
             by: Some("daemon".into()),
             responder: Answer::Then(Box::new(move |result| {

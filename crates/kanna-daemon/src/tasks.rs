@@ -1,7 +1,7 @@
 use crate::db::{self, Change, Comment, Db, Message, Place, Row};
 use crate::desk_news::{self, Merge, News, What};
 use crate::messages::{self, Channel, Ready, PHONE, PLANNER, USER};
-use crate::replica::{self, Grant, Hlc, Permit, Replica, Roster};
+use crate::replica::{self, Grant, Hlc, Op, Permit, Replica, Roster};
 use crate::project_import;
 use crate::stacks::{self, Base, Conflict, Made, Mark, Step, Where, KANNA};
 use crate::task_events::{self, Hears, Sent, TaskEvent};
@@ -19,6 +19,7 @@ use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod cloud;
 mod comment_targets;
 mod holding;
 mod instance;
@@ -456,6 +457,9 @@ pub fn planner_command(script: Option<&str>, context: Option<u64>, zsh: Option<&
         if let Some(zsh) = zsh {
             command += &format!(" --zsh {}", quote(zsh));
         }
+        if let Some(gh) = std::env::var("KANNA_PLANNER_GH").ok().filter(|gh| !gh.is_empty()) {
+            command += &format!(" --gh {}", quote(&gh));
+        }
         command += &format!(" --repos {} --config {} --", quote(&kept.join("repos").to_string_lossy()), quote(&kept.join("config.json").to_string_lossy()));
         for (name, program, ask, skip) in agents {
             command += &format!(" {} {} {} {}", quote(name), quote(program), quote(ask), quote(skip));
@@ -512,13 +516,14 @@ struct Agent {
     resume: &'static str,
     find: Option<fn(&Path) -> Option<String>>,
     compact: Option<&'static str>,
+    kanna_messages_only: Option<&'static str>,
 }
 
 const AGENTS: &[Agent] = &[
-    Agent { names: &["claude"], unprompted: Some("--dangerously-skip-permissions"), prompt: None, named: Some("--session-id"), resume: "--resume", find: None, compact: None },
-    Agent { names: &["codex"], unprompted: Some("--yolo"), prompt: None, named: None, resume: "resume", find: Some(codex_session), compact: Some("-c model_auto_compact_token_limit=") },
-    Agent { names: &["opencode"], unprompted: None, prompt: Some("--prompt"), named: None, resume: "--session", find: Some(opencode_session), compact: None },
-    Agent { names: &["agy", "antigravity"], unprompted: Some("--dangerously-skip-permissions"), prompt: Some("-i"), named: None, resume: "--conversation", find: None, compact: None },
+    Agent { names: &["claude"], unprompted: Some("--dangerously-skip-permissions"), prompt: None, named: Some("--session-id"), resume: "--resume", find: None, compact: None, kanna_messages_only: Some("--disallowedTools=SendMessage") },
+    Agent { names: &["codex"], unprompted: Some("--yolo"), prompt: None, named: None, resume: "resume", find: Some(codex_session), compact: Some("-c model_auto_compact_token_limit="), kanna_messages_only: None },
+    Agent { names: &["opencode"], unprompted: None, prompt: Some("--prompt"), named: None, resume: "--session", find: Some(opencode_session), compact: None, kanna_messages_only: None },
+    Agent { names: &["agy", "antigravity"], unprompted: Some("--dangerously-skip-permissions"), prompt: Some("-i"), named: None, resume: "--conversation", find: None, compact: None, kanna_messages_only: None },
 ];
 
 fn agent(command: &str) -> Option<&'static Agent> {
@@ -638,9 +643,13 @@ const ASKING: &[&str] = &["--dangerously-skip-permissions", "--yolo", "--permiss
 fn asking(agent: &str, prompts: Prompts) -> String {
     let agent = agent.trim();
     let chooses = agent.split_whitespace().skip(1).any(|w| ASKING.contains(&w.split('=').next().unwrap_or(w)));
-    match self::agent(agent).and_then(|a| a.unprompted) {
+    let line = match self::agent(agent).and_then(|a| a.unprompted) {
         Some(flag) if prompts == Prompts::Skip && !chooses => format!("{agent} {flag}"),
         _ => agent.to_string(),
+    };
+    match self::agent(agent).and_then(|a| a.kanna_messages_only) {
+        Some(flag) => format!("{line} {flag}"),
+        None => line,
     }
 }
 
@@ -751,6 +760,20 @@ fn started_here(task: &str, pane: &str, place: &str) -> Map {
 
 fn not_found(id: &str) -> KmuxError {
     KmuxError::new("not_found", format!("no task \"{id}\" on the Shelf"))
+}
+
+fn forwarded(reply: Result<Value, String>) -> Result<Map, KmuxError> {
+    match reply {
+        Ok(reply) => Ok(reply.as_object().cloned().map(|mut fields| {
+            fields.remove("ok");
+            fields.remove("id");
+            fields
+        }).unwrap_or_default()),
+        Err(why) => {
+            let (message, code) = why.rsplit_once(" [").map_or((why.as_str(), "failed"), |(message, code)| (message, code.trim_end_matches(']')));
+            Err(KmuxError::new(code, message))
+        }
+    }
 }
 
 pub(crate) fn failed(value: &Value) -> Option<KmuxError> {
@@ -1056,6 +1079,11 @@ pub struct Tasks {
     pub roster: RefCell<Option<Box<dyn Fn() -> Roster>>>,
     pub exchange: RefCell<Option<Box<dyn Fn(String, Value, u64)>>>,
     pub payload: RefCell<Option<Box<dyn Fn(String, String, Value, PathBuf, u64)>>>,
+    pub vouch: RefCell<Option<Vouch>>,
+    pub unvouch: RefCell<Option<Box<dyn Fn(&str)>>>,
+    pub supply: RefCell<Option<Supply>>,
+    returning: RefCell<HashMap<String, Responder>>,
+    releasing: RefCell<HashMap<String, Instant>>,
     asked: RefCell<HashMap<u64, Asked>>,
     away: RefCell<HashMap<String, Away>>,
     refused: RefCell<HashMap<String, Instant>>,
@@ -1112,6 +1140,9 @@ impl Join {
     }
 }
 
+pub type Vouch = Box<dyn Fn(&str, &Value, &str, &[String]) -> Result<String, String>>;
+pub type Supply = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 enum Asked {
     Sync(String),
     Ops,
@@ -1122,6 +1153,13 @@ enum Asked {
     Packed(Box<moving::Moving>, String),
     Transfer(moving::Sending),
     Unbundled(moving::Taking),
+    Provisioned(String),
+    Supplied(String),
+    Forward(Responder),
+    Homing(String),
+    Homeward(Box<cloud::Homeward>),
+    Landed(Box<cloud::Landing>),
+    Released(String),
     Seek { id: String, owner: String },
     WorkSent(String),
     WorkBack(String),
@@ -1257,6 +1295,11 @@ impl Tasks {
             roster: RefCell::default(),
             exchange: RefCell::default(),
             payload: RefCell::default(),
+            vouch: RefCell::default(),
+            unvouch: RefCell::default(),
+            supply: RefCell::default(),
+            returning: RefCell::default(),
+            releasing: RefCell::default(),
             asked: RefCell::default(),
             away: RefCell::default(),
             refused: RefCell::default(),
@@ -1653,6 +1696,7 @@ impl Tasks {
     pub fn join(&self) {
         let me = self.machines().me;
         self.replica.borrow_mut().set_device(if me.key.is_empty() { "this" } else { &me.key });
+        self.forget_provisioning();
         self.hosting();
         self.publish_roles();
         let mut held: Vec<(Entry, Place, Option<String>)> = self.entries.borrow().iter().map(|e| (e.clone(), Place::Shelf, e.held.clone())).collect();
@@ -1826,7 +1870,9 @@ impl Tasks {
             self.syncing.borrow_mut().insert(peer.key.clone());
             self.send_to(&peer.key, json!({ "action": "sync", "vector": vector }), Asked::Sync(peer.key.clone()));
         }
+        self.sync_vms();
         self.resend_transfers();
+        self.release_again();
         self.publish_roles();
         self.resend_workers();
         self.seek_workers();
@@ -1844,6 +1890,11 @@ impl Tasks {
         let asked = match asked {
             Asked::Packed(moving, id) => return self.packed(*moving, id, reply),
             Asked::Unbundled(taking) => return self.unbundled(taking, reply),
+            Asked::Provisioned(id) => return self.provisioned(id, reply),
+            Asked::Supplied(id) => return self.supplied(id),
+            Asked::Homeward(homeward) => return self.homeward(*homeward, reply),
+            Asked::Landed(landing) => return self.cloud_landed(*landing, reply),
+            Asked::Released(task) => return self.released(task, reply),
             Asked::WorkUnbundled(taking) => return self.work_unbundled(taking, reply),
             other => other,
         };
@@ -1856,8 +1907,12 @@ impl Tasks {
                     Ok(reply) => {
                         self.came_back(&peer);
                         self.synced.borrow_mut().insert(peer.clone(), Instant::now());
-                        self.take_ops(&reply["ops"]);
-                        let ops = self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default();
+                        let vm = machines.vm(&peer).cloned();
+                        self.take_ops(Self::only_its_task(replica::ops_of(&reply["ops"]), vm.as_ref()));
+                        let ops = match &vm {
+                            Some(vm) => self.replica.borrow().task_ops_after(&self.db, &vm.task, &reply["vector"]).unwrap_or_default(),
+                            None => self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default(),
+                        };
                         if !ops.is_empty() {
                             self.send_to(&peer, json!({ "action": "ops", "ops": replica::ops_value(&ops) }), Asked::Ops);
                         }
@@ -1868,7 +1923,15 @@ impl Tasks {
                     }
                 }
             }
-            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) => {}
+            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) | Asked::Provisioned(_) | Asked::Supplied(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
+            Asked::Forward(responder) => responder.reply(forwarded(reply)),
+            Asked::Homing(task) => {
+                if let Err(error) = forwarded(reply) {
+                    if let Some(responder) = self.returning.borrow_mut().remove(&task) {
+                        responder.reply(Err(error));
+                    }
+                }
+            }
             Asked::Seek { id, owner } => self.sought(id, owner, reply),
             Asked::WorkSent(id) => self.worker_sent(id, reply),
             Asked::WorkBack(id) => self.worker_back(id, reply),
@@ -1905,8 +1968,7 @@ impl Tasks {
         }
     }
 
-    fn take_ops(&self, ops: &Value) {
-        let ops = replica::ops_of(ops);
+    fn take_ops(&self, ops: Vec<Op>) {
         if ops.is_empty() {
             return;
         }
@@ -2044,6 +2106,9 @@ impl Tasks {
         self.came_back(&peer);
         let task = string(args, "task").unwrap_or_default();
         let birth = string(args, "birth").unwrap_or_default();
+        if self.machines().vm(&peer).is_some() && !["message", "home_failed"].contains(&action) {
+            return Err(KmuxError::new("not_vouched", format!("a Cloud task's VM can't ask for {action}")));
+        }
         match action {
             "sync" => {
                 let replica = self.replica.borrow();
@@ -2051,9 +2116,11 @@ impl Tasks {
                 Ok(Map::from_iter([("ops".to_string(), replica::ops_value(&ops)), ("vector".to_string(), replica.vector())]))
             }
             "ops" => {
-                self.take_ops(&args["ops"]);
+                self.take_ops(replica::ops_of(&args["ops"]));
                 Ok(Map::new())
             }
+            "message" => self.cloud_message(&peer, args),
+            "home_failed" => self.homing_failed(&peer, args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
             "ask" => self.grant_to(&peer, task, birth),
             "grant" => match self.take_grant(&peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
@@ -2065,7 +2132,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "heads" => self.heads_here(args),
-            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer or list)"))),
+            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, home_failed, tasks or list)"))),
         }
     }
 
@@ -3015,6 +3082,7 @@ impl Tasks {
                 Some(this) if this.holds_for_move(&args) => responder.reply(Err(this.moving_refusal())),
                 Some(this) if string(&args, "action") == Some("transfer") && args.get("worker").is_some() => this.take_worker(&args, responder),
                 Some(this) if string(&args, "action") == Some("transfer") => this.take_transfer(&args, responder),
+                Some(this) if string(&args, "action") == Some("tasks") => this.from_home(&args, responder),
                 Some(this) => responder.reply(this.replica_command(&args)),
                 None => responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))),
             }),
@@ -3035,7 +3103,9 @@ impl Tasks {
                 if this.blocked_by_move(&args) {
                     return responder.reply(Err(this.moving_refusal()));
                 }
+                let Some(responder) = this.route(&args, responder) else { return };
                 match args.get("action").and_then(Value::as_str) {
+                    Some("new") if args.get("cloud") == Some(&Value::Bool(true)) => this.add_cloud(args, responder),
                     Some("new") => this.adding(args, responder),
                     Some("resolve") => responder.reply(this.find(&args)),
                     Some("locate") => responder.reply(this.locate(&args)),
@@ -3312,7 +3382,7 @@ impl Tasks {
         let owner = record.text("owner").unwrap_or_default().to_string();
         out.insert("task".into(), task(record.text("name").map(String::from)));
         drop(replica);
-        if owner.is_empty() || owner == roster.me.key {
+        if owner.is_empty() || owner == roster.me.key || roster.vm(&owner).is_some() {
             out.insert("pane".into(), Value::Null);
             return Ok(out);
         }
@@ -3324,7 +3394,18 @@ impl Tasks {
 
     fn sending_as(&self, args: &Value) -> Result<Map, KmuxError> {
         let (from, repo) = self.sender(args);
-        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref()))]))
+        let mode = self.sender_mode(args, &from);
+        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref())), ("mode".to_string(), opt(mode))]))
+    }
+
+    fn sender_mode(&self, args: &Value, from: &str) -> Option<&'static str> {
+        if from == USER {
+            return None;
+        }
+        if string(args, "sender").is_some_and(|sender| sender == from) {
+            return [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode));
+        }
+        who(args).and_then(|pane| self.permissions(pane))
     }
 
     pub fn sender(&self, args: &Value) -> (String, Option<String>) {
@@ -3367,7 +3448,7 @@ impl Tasks {
         if self.unstarted(&recipient) {
             return self.note_for(&recipient, &from, text, client);
         }
-        let mode = if from == USER { None } else { who(args).and_then(|pane| self.permissions(pane)) };
+        let mode = self.sender_mode(args, &from);
         let message = self.queue(&recipient, &repo, &from, text, mode, None)?;
         if let Some(client) = client {
             self.db.set_message_client(message.id, client).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
@@ -3388,8 +3469,12 @@ impl Tasks {
         if let Some(why) = &warning {
             log!("kanna-daemon: warning: the message for {recipient} waits: {why}");
         }
+        let held = channel.as_ref().zip(pane.as_deref()).and_then(|(channel, pane)| self.claude_holds(pane, channel, std::slice::from_ref(&message)));
+        if let Some(why) = &held {
+            log!("kanna-daemon: warning: the message for {recipient} will be held: {why}");
+        }
         let to = if recipient == PLANNER { json!(PLANNER) } else { json!({ "id": recipient, "short": self.short(&recipient) }) };
-        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref()))]))
+        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
     }
 
     fn comment(&self, args: &Value, responder: Responder) {
@@ -3484,7 +3569,7 @@ impl Tasks {
             return None;
         }
         let repo = core.pane(pane).and_then(|p| project(p.cwd.as_deref()))?.to_string_lossy().into_owned();
-        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None };
+        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None };
         (self.recipient_pane(&probe, &self.planners()).as_deref() == Some(pane)).then_some((PLANNER.into(), repo))
     }
 
@@ -3564,11 +3649,11 @@ impl Tasks {
         let list = self.db.messages(task.as_deref()).map_err(|error| KmuxError::new("failed", format!("couldn't read the messages: {error}")))?;
         let named = |who: &str| if db::is_task_id(who) { json!({ "id": who, "short": self.short(who) }) } else { json!(who) };
         let planners = self.planners();
-        let warning = |m: &Message| m.delivered.is_none().then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned());
+        let warning = |m: &Message| m.held.clone().or_else(|| m.delivered.is_none().then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
         let notes = task.as_deref().and_then(|id| self.entry(id)).filter(|e| !e.notes.is_empty()).map(|e| self.notes_listed(&e, &named));
         let mut list: Vec<Value> = list
             .iter()
-            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": named(&m.sender), "to": named(&m.recipient), "repo": m.repo, "delivered": m.delivered.map(num), "warning": warning(m), "text": m.text }))
+            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": named(&m.sender), "to": named(&m.recipient), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "text": m.text }))
             .collect();
         list.extend(notes.into_iter().flatten());
         Ok(Map::from_iter([("task".to_string(), opt(task.as_deref())), ("messages".to_string(), Value::Array(list))]))
@@ -3639,7 +3724,10 @@ impl Tasks {
                         }
                         next = Some(next.map_or(retry, |n: Instant| n.min(retry)));
                     }
-                    None => self.hand_over(pane, list, channel, true),
+                    None => {
+                        let list = self.attested_first(&pane, &channel, list);
+                        self.hand_over(pane, list, channel, true)
+                    }
                 },
                 Some(at) => next = Some(next.map_or(at, |n: Instant| n.min(at))),
                 None => match self.undeliverable(&channel) {
@@ -3656,6 +3744,7 @@ impl Tasks {
                     },
                     None if messages::mid_turn(&channel, ready.status(), self.attested(&pane, &list)) => {
                         if ready.since() <= now {
+                            let list = self.attested_first(&pane, &channel, list);
                             self.hand_over(pane, list, channel, false);
                         } else {
                             next = Some(next.map_or(ready.since(), |n: Instant| n.min(ready.since())));
@@ -3754,6 +3843,31 @@ impl Tasks {
         modes.map(|modes| if modes.iter().all(|mode| *mode == messages::BYPASS) { messages::BYPASS } else { messages::PROMPTING })
     }
 
+    fn claude_holds(&self, pane: &str, channel: &Channel, list: &[Message]) -> Option<String> {
+        matches!(channel, Channel::Claude(_)).then(|| messages::held(self.permissions(pane), self.mode(pane, list))).flatten()
+    }
+
+    fn attested_first(&self, pane: &str, channel: &Channel, list: Vec<Message>) -> Vec<Message> {
+        let (taken, held): (Vec<Message>, Vec<Message>) = list.into_iter().partition(|m| self.claude_holds(pane, channel, std::slice::from_ref(m)).is_none());
+        if taken.is_empty() { held } else { taken }
+    }
+
+    fn held_in_claude(self: &Rc<Self>, pane: &str, list: &[Message], why: &str) {
+        let ids: Vec<i64> = list.iter().map(|m| m.id).collect();
+        if let Err(error) = self.db.held(&ids, why) {
+            log!("kanna-daemon: couldn't mark {pane}'s messages held in {}: {error}", db::FILE);
+        }
+        self.waiting.borrow_mut().retain(|m| !ids.contains(&m.id));
+        log!("kanna-daemon: warning: {pane} holds {} message(s): {why}", ids.len());
+        if let Some(on_warn) = self.on_warn.borrow().as_ref() {
+            let name = self.task_of(pane).and_then(|id| self.known(&id)).and_then(|e| e.name).unwrap_or_else(|| pane.to_string());
+            on_warn(pane, &name, why);
+        }
+        for m in list {
+            self.note(pane, Change::new("held").by(Some(&m.sender)).with("message", json!(m.id)).with("why", json!(why)));
+        }
+    }
+
     fn attested(&self, pane: &str, list: &[Message]) -> bool {
         self.permissions(pane).is_some_and(|theirs| self.mode(pane, list) == Some(theirs))
     }
@@ -3841,6 +3955,9 @@ impl Tasks {
             self.queued.borrow_mut().insert(submission, Queued { thread, list });
             return;
         }
+        if let Some(why) = self.claude_holds(&pane, &channel, &list) {
+            return self.held_in_claude(&pane, &list, &why);
+        }
         if status == Some(Status::Working) {
             let mut unread = self.unread.borrow_mut();
             let (_, posted) = unread.entry(pane).or_insert_with(|| (channel, vec![]));
@@ -3904,8 +4021,15 @@ impl Tasks {
     }
 
     fn adding(self: &Rc<Self>, args: Value, responder: Responder) {
+        self.adding_then(args, move |_, made| responder.reply(made));
+    }
+
+    fn adding_then(self: &Rc<Self>, args: Value, then: impl FnOnce(&Rc<Self>, Result<Map, KmuxError>) + 'static) {
         let repo = string(&args, "repo").filter(|r| Path::new(r).is_absolute() && Path::new(r).is_dir()).map(PathBuf::from);
-        let Some(repo) = repo else { return responder.reply(self.add_from(&args, None)) };
+        let Some(repo) = repo else {
+            let made = self.add_from(&args, None);
+            return then(self, made);
+        };
         let this = Rc::downgrade(self);
         crate::runtime::spawn("a new task", async move {
             let looked_at = repo.clone();
@@ -3914,7 +4038,8 @@ impl Tasks {
                 crate::projects::identity_now(&main).await;
             }
             let Some(this) = this.upgrade() else { return };
-            responder.reply(this.add_from(&args, ids));
+            let made = this.add_from(&args, ids);
+            then(&this, made);
         });
     }
 
@@ -4157,6 +4282,9 @@ impl Tasks {
                 this.keep_session(&pane, session);
                 this.done(&args, responder)
             });
+        }
+        if let Some(entry) = entry.clone().filter(|e| self.goes_home(&e.id)) {
+            return self.go_home(entry, responder);
         }
         if let Some(entry) = &entry {
             if args.get("keep").and_then(Value::as_bool) == Some(true) {
@@ -5791,13 +5919,13 @@ mod tests {
         let mut entry = Entry { id: "task-1dfb12c2".into(), name: None, message: Some("go".into()), repo: "/r".into(), by: None, made_at: 0.0, agent: "/bin/claude".into(), folder: None, session: None, held: None, ..Default::default() };
         let id = uuid().unwrap();
         assert!(id.len() == 36 && id.chars().nth(14) == Some('4'), "{id}");
-        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --session-id {id} {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(Some("go"))));
         entry.folder = Some("/r/.kanna-worktrees/task-0000c0de".into());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions {}", told_task(Some("go"))), "a task with no session of its own starts fresh");
-        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --session-id {id} {}", told_task(Some("go"))), "and names the session it starts");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage {}", told_task(Some("go"))), "a task with no session of its own starts fresh");
+        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(Some("go"))), "and names the session it starts");
         entry.session = Some(id.clone());
         let told = told_task(entry.message.as_deref());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --resume '{id}' || /bin/claude --dangerously-skip-permissions --session-id '{id}' {told}"), "claude refuses the second if the first found a conversation");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume '{id}' || /bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id '{id}' {told}"), "claude refuses the second if the first found a conversation");
     }
 
     fn started(agent: &str) -> Entry {
@@ -5881,12 +6009,12 @@ mod tests {
     #[test]
     fn a_task_s_agent_asks_permission_unless_you_said_to_skip_it() {
         let mut entry = started("/bin/claude");
-        assert_eq!(entry.command_with(Some("u"), Prompts::Ask), format!("/bin/claude --session-id u {}", told_task(Some("go"))));
-        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --session-id u {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Ask), format!("/bin/claude --disallowedTools=SendMessage --session-id u {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id u {}", told_task(Some("go"))));
         entry.agent = "codex".into();
         assert_eq!(entry.command_with(None, Prompts::Ask), format!("codex --no-daemon {}", told_task(Some("go"))));
         entry.agent = "claude --permission-mode plan".into();
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("claude --permission-mode plan {}", told_task(Some("go"))), "a command that picks its own mode keeps it");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("claude --permission-mode plan --disallowedTools=SendMessage {}", told_task(Some("go"))), "a command that picks its own mode keeps it");
     }
 
 
@@ -5914,29 +6042,29 @@ mod tests {
         let names: Vec<&str> = agents.iter().map(|(n, _, _, _)| n.as_str()).collect();
         assert_eq!(names, ["claude", "codex", "opencode", "agy"]);
         let asking = |name: &str| agents.iter().find(|(n, _, _, _)| n == name).unwrap().2.clone();
-        assert_eq!(asking("claude"), "claude 'You are the Kanna planning agent.'", "no session");
+        assert_eq!(asking("claude"), "claude --disallowedTools=SendMessage 'You are the Kanna planning agent.'", "no session");
         assert_eq!(asking("codex"), "codex --no-daemon 'You are the Kanna planning agent.'");
         let start = |name: &str| agents.iter().find(|(n, _, _, _)| n == name).unwrap().3.clone();
-        assert_eq!(start("claude"), "claude --dangerously-skip-permissions 'You are the Kanna planning agent.'", "no session; no permission prompts, as a task's agent");
+        assert_eq!(start("claude"), "claude --dangerously-skip-permissions --disallowedTools=SendMessage 'You are the Kanna planning agent.'", "no session; no permission prompts, as a task's agent");
         assert_eq!(start("codex"), "codex --yolo --no-daemon 'You are the Kanna planning agent.'");
         assert_eq!(start("opencode"), "opencode --prompt 'You are the Kanna planning agent.'");
         assert_eq!(start("agy"), "agy --dangerously-skip-permissions -i 'You are the Kanna planning agent.'");
         assert_eq!(started_as("/opt/bin/codex", PLANNER_ROLE, None, Prompts::Skip), "/opt/bin/codex --yolo --no-daemon 'You are the Kanna planning agent.'");
         assert_eq!(started_as("/x/mock-agent", PLANNER_ROLE, Some(300_000), Prompts::Skip), "/x/mock-agent 'You are the Kanna planning agent.'");
         assert_eq!(started_as("codex", PLANNER_ROLE, Some(300_000), Prompts::Skip), "codex --yolo -c model_auto_compact_token_limit=300000 --no-daemon 'You are the Kanna planning agent.'", "codex compacts at planning.context too");
-        assert_eq!(started_as("claude", PLANNER_ROLE, Some(300_000), Prompts::Skip), "claude --dangerously-skip-permissions 'You are the Kanna planning agent.'", "claude's is the terminal's CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+        assert_eq!(started_as("claude", PLANNER_ROLE, Some(300_000), Prompts::Skip), "claude --dangerously-skip-permissions --disallowedTools=SendMessage 'You are the Kanna planning agent.'", "claude's is the terminal's CLAUDE_CODE_AUTO_COMPACT_WINDOW");
     }
 
     #[test]
     fn a_planner_starts_in_a_session_of_its_own_and_comes_back_to_it_without_its_first_message() {
-        assert_eq!(started_in("claude", PLANNER_ROLE, None, Prompts::Skip, Some("u-1")), "claude --dangerously-skip-permissions --session-id 'u-1' 'You are the Kanna planning agent.'");
+        assert_eq!(started_in("claude", PLANNER_ROLE, None, Prompts::Skip, Some("u-1")), "claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id 'u-1' 'You are the Kanna planning agent.'");
         assert_eq!(started_in("agy", PLANNER_ROLE, None, Prompts::Skip, Some("u-1")), "agy --dangerously-skip-permissions -i 'You are the Kanna planning agent.'", "agy takes no session ID");
         assert_eq!(started_in("codex", PLANNER_ROLE, Some(300_000), Prompts::Skip, Some("u-1")), "codex --yolo -c model_auto_compact_token_limit=300000 --no-daemon 'You are the Kanna planning agent.'", "codex takes no session ID");
-        assert_eq!(resumed_as("claude", Some(300_000), Prompts::Skip, "u-1"), "claude --dangerously-skip-permissions --resume 'u-1'");
+        assert_eq!(resumed_as("claude", Some(300_000), Prompts::Skip, "u-1"), "claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume 'u-1'");
         assert_eq!(resumed_as("codex", Some(300_000), Prompts::Skip, "u-1"), "codex --yolo -c model_auto_compact_token_limit=300000 --no-daemon resume 'u-1'");
         assert_eq!(resumed_as("opencode", None, Prompts::Skip, "u-1"), "opencode --session 'u-1'");
-        assert_eq!(resumed_as("/x/bin/claude", None, Prompts::Skip, "u-1"), "/x/bin/claude --dangerously-skip-permissions --resume 'u-1'");
-        assert_eq!(resumed_or_started("claude", "be", None, Prompts::Ask, "u-1"), "claude --resume 'u-1' || claude --session-id 'u-1' 'be'");
+        assert_eq!(resumed_as("/x/bin/claude", None, Prompts::Skip, "u-1"), "/x/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume 'u-1'");
+        assert_eq!(resumed_or_started("claude", "be", None, Prompts::Ask, "u-1"), "claude --disallowedTools=SendMessage --resume 'u-1' || claude --disallowedTools=SendMessage --session-id 'u-1' 'be'");
         assert_eq!(resumed_or_started("opencode", "be", None, Prompts::Ask, "u-1"), "opencode --session 'u-1'");
     }
 
@@ -6001,7 +6129,7 @@ mod tests {
 
         stub(&kanna, "exit 1");
         let out = p.run_in(&repo, "", Some(&kanna), Some("term-7"));
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are the Kanna planning agent.\n"), "without the daemon it starts as before: {out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "without the daemon it starts as before: {out}");
     }
 
     #[test]
@@ -6144,7 +6272,7 @@ mod tests {
         let other = p.repo("other");
         let out = p.run(&other, "\n");
         assert!(out.contains("Choose [1]: claude plans other from now on (planning.agent in .kanna/config.json).\n"), "Return takes the first and saves it: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/other: --dangerously-skip-permissions You are the Kanna planning agent."), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/other: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent."), "{out}");
         let config: Value = serde_json::from_str(&fs::read_to_string(other.join(".kanna/config.json")).unwrap()).unwrap();
         assert_eq!(config, json!({ "version": 1, "planning": { "agent": "claude" } }));
     }
@@ -6158,19 +6286,19 @@ mod tests {
         let question = "Let Kanna's agents work without permission prompts? They'll run commands and edit files without asking. [y/N]";
         let out = p.run(&repo, "1\n\n");
         assert!(out.contains(&format!("Choose [1]: claude plans app from now on (planning.agent in .kanna/config.json).\n\n{question} Kanna's agents ask permission from now on (agents.prompts in ~/.kanna-v4/config.json).\n")), "after the agent is chosen: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: You are the Kanna planning agent.\n"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "{out}");
         let config: Value = serde_json::from_str(&fs::read_to_string(&mine).unwrap()).unwrap();
         assert_eq!(config, json!({ "version": 1, "agents": { "prompts": "ask" } }));
         assert_eq!(prompts(&[mine.clone()]), Prompts::Ask);
 
         let out = p.run(&repo, "");
         assert!(!out.contains("permission prompts?"), "asked once: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: You are the Kanna planning agent.\n"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "{out}");
 
         fs::write(&mine, r#"{"$schema": "x", "version": 1, "planning": {"context": 400000}}"#).unwrap();
         let out = p.run(&repo, "y\n");
         assert!(out.contains("Kanna's agents work without permission prompts from now on (agents.prompts in ~/.kanna-v4/config.json)."), "{out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are the Kanna planning agent.\n"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "{out}");
         let config: Value = serde_json::from_str(&fs::read_to_string(&mine).unwrap()).unwrap();
         assert_eq!(config, json!({ "$schema": "x", "version": 1, "planning": { "context": 400000 }, "agents": { "prompts": "skip" } }), "the file's other keys stay");
         assert_eq!(prompts(&[mine.clone()]), Prompts::Skip);
@@ -6180,12 +6308,12 @@ mod tests {
         fs::write(cloned.join(".kanna/config.json"), r#"{"planning": {"agent": "claude"}, "agents": {"prompts": "ask"}}"#).unwrap();
         fs::write(&mine, r#"{"version": 1}"#).unwrap();
         let out = p.run(&cloned, "y\n");
-        assert!(out.contains(question) && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions You are"), "a repo's file doesn't answer for you: {out}");
+        assert!(out.contains(question) && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "a repo's file doesn't answer for you: {out}");
 
         fs::remove_file(&mine).unwrap();
         std::os::unix::fs::symlink(p.home.join("elsewhere"), &mine).unwrap();
         let out = p.run(&cloned, "y\n");
-        assert!(out.contains("Couldn't write ~/.kanna-v4/config.json.") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions You are"), "a symlink isn't followed, and the answer still holds: {out}");
+        assert!(out.contains("Couldn't write ~/.kanna-v4/config.json.") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "a symlink isn't followed, and the answer still holds: {out}");
         assert!(!p.home.join("elsewhere").exists());
     }
 
@@ -6217,7 +6345,7 @@ mod tests {
         let p = planner("one", &["claude"]);
         let repo = p.repo("app");
         let out = p.run(&repo, "");
-        assert!(!out.contains("Choose") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are the Kanna planning agent."), "{out}");
+        assert!(!out.contains("Choose") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent."), "{out}");
         let p = planner("none", &[]);
         let repo = p.repo("app");
         let out = p.run(&repo, "");
@@ -6240,9 +6368,9 @@ mod tests {
         let out = p.run(&p.home, "~/nowhere\nbad name!\n../work/app\n.kanna-v4/repos/local/app\n1\n");
         assert!(out.contains("No folder ~/nowhere.") && out.contains("A project's name is letters, digits"), "{out}");
         assert!(out.contains("ROOT/work/app isn't in ~/.kanna-v4/repos, where Kanna keeps its projects so each has the same place on every machine.\nImport a copy there: kanna project import ROOT/work/app\nFolder, repo or name: "), "a folder outside repos is refused: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are"), "a folder is moved to: {out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "a folder is moved to: {out}");
         let out = p.run(&p.home, &format!("{}\n1\n", repo.display()));
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "{out}");
         let out = p.run(&repo, "1\n");
         assert!(!out.contains("Folder, repo or name"), "only in ~: {out}");
     }
@@ -6300,11 +6428,11 @@ mod tests {
         listed(&[(&app, "app"), (&tool, "~/work/tool"), (&gone, "gone")]);
         let out = p.run_with(&p.home, "\n", Some(&kanna));
         assert!(out.contains("Recent:\n  1  app\n  2  ~/work/tool\n  3  gone\n\nFolder, repo, name or number [1]: "), "the daemon's labels: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are"), "Return takes 1: {out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "Return takes 1: {out}");
         assert!(out.contains("\u{1b}]7;file://localhostROOT/home/.kanna-v4/repos/local/app\u{1b}\\"), "the window follows: {out}");
         let out = p.run_with(&p.home, "4\n0\n3\n2\n", Some(&kanna));
         assert!(out.contains("Choose 1 to 3, or a folder, repo or name.") && out.contains("No folder ~/.kanna-v4/repos/local/gone."), "{out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/tool: --dangerously-skip-permissions You are"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/tool: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "{out}");
         let out = p.run_with(&p.home, "recipe-box\n", Some(&kanna));
         assert!(out.contains("Made ~/.kanna-v4/repos/local/recipe-box") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/recipe-box"), "a name still works: {out}");
         let spaced = p.home.join(".kanna-v4/repos/local/my app");
@@ -6338,7 +6466,7 @@ mod tests {
         assert!(out.contains("gh isn't installed: give the repo's URL.") && out.contains("Made ~/.kanna-v4/repos/local/recipe"), "{out}");
         stub(&p.bin.join("gh"), &format!("[ \"$1 $2 $3\" = \"repo clone someone/tool\" ] && git clone -q {url} \"$4\""));
         let out = p.run(&p.home, "someone/tool\n1\n");
-        assert!(out.contains("Cloning someone/tool into ~/.kanna-v4/repos/someone/tool…") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/tool: --dangerously-skip-permissions You are"), "{out}");
+        assert!(out.contains("Cloning someone/tool into ~/.kanna-v4/repos/someone/tool…") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/tool: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "{out}");
         p.repo_at(&p.home.join(".kanna-v4/repos/other/kojo"));
         let out = p.run(&p.home, "other/kojo\n1\n");
         assert!(out.contains("~/.kanna-v4/repos/other/kojo is already there, and isn't a clone of other/kojo."), "{out}");
@@ -6346,6 +6474,66 @@ mod tests {
             let out = p.run(&p.home, &format!("{url}\nrecipe\n1\n"));
             assert!(out.contains(&format!("Cloning {url} into ~/.kanna-v4/repos/{place}…")), "{url}: {out}");
         }
+    }
+
+    #[test]
+    fn in_home_owner_repo_that_github_does_not_have_offers_a_new_project_in_its_place() {
+        let p = planner("unmade", &["claude"]);
+        let protocol = p.root.join("protocol");
+        fs::write(&protocol, "https").unwrap();
+        stub(&p.bin.join("gh"), &format!(r#"case "$1 $2" in
+  "repo clone") echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;;
+  "api repos/someone/offline") echo "error connecting to api.github.com" >&2; exit 1 ;;
+  "api repos/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "api user") echo Someone ;;
+  "api user/memberships/orgs/team") exit 0 ;;
+  "api user/memberships/orgs/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "config get") cat '{}' ;;
+esac"#, protocol.display()));
+        let fresh = p.home.join(".kanna-v4/repos/someone/fresh");
+        let origin = |repo: &Path| String::from_utf8(Command::new("git").args(["remote", "get-url", "origin"]).current_dir(repo).output().unwrap().stdout).unwrap();
+
+        let out = p.run(&p.home, "someone/fresh\nn\nrecipe\n");
+        assert!(out.contains("someone/fresh isn't on GitHub. Start it as a new project? [Y/n] Folder, repo or name: Made ~/.kanna-v4/repos/local/recipe"), "no asks again: {out}");
+        assert!(!out.contains("Couldn't clone") && !fresh.exists() && !fresh.parent().unwrap().exists(), "nothing is left: {out}");
+
+        let out = p.run(&p.home, "someone/fresh\n\n");
+        assert!(out.contains("[Y/n] Made ~/.kanna-v4/repos/someone/fresh, meant for github.com/someone/fresh (origin https://github.com/someone/fresh.git, not made on GitHub yet)"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent."), "the planner starts there: {out}");
+        assert_eq!(origin(&fresh), "https://github.com/someone/fresh.git\n");
+        assert_eq!(crate::projects::place_of(Some(&origin(&fresh).trim()), "fresh"), PathBuf::from("someone/fresh"), "its place is someone/fresh from the start");
+        let out = p.run(&fresh, "");
+        assert!(!out.contains("isn't in") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh:"), "never out of place: {out}");
+        let out = p.run(&p.home, "someone/fresh\n");
+        assert!(out.contains("Opened ~/.kanna-v4/repos/someone/fresh (already cloned)"), "typed again, it's opened: {out}");
+
+        let out = p.run(&p.home, "team/fresh\ny\n");
+        assert!(out.contains("team/fresh isn't on GitHub, or it's private and Someone can't see it. Start it as a new project? [Y/n] Made ~/.kanna-v4/repos/team/fresh"), "an org of yours: {out}");
+        fs::write(&protocol, "ssh").unwrap();
+        let out = p.run(&p.home, "SOMEONE/other\ny\n");
+        assert!(out.contains("Made ~/.kanna-v4/repos/SOMEONE/other, meant for github.com/SOMEONE/other (origin git@github.com:SOMEONE/other.git"), "gh's protocol, and logins are any case: {out}");
+
+        let out = p.run(&p.home, "other/secret\nrecipe\n");
+        assert!(out.contains("other/secret isn't a repo Someone can see: it's private to other, or it isn't there, and Someone can't make repos under other.\nFolder, repo or name: Opened ~/.kanna-v4/repos/local/recipe"), "another account's: {out}");
+        assert!(!p.home.join(".kanna-v4/repos/other").exists());
+        let out = p.run(&p.home, "someone/offline\nrecipe\n");
+        assert!(out.contains("Couldn't clone someone/offline.\nFolder, repo or name: ") && !out.contains("[Y/n]"), "no network is a failed clone, as before: {out}");
+        stub(&p.bin.join("gh"), r#"echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4"#);
+        let out = p.run(&p.home, "someone/new\nrecipe\n");
+        assert!(out.contains("Couldn't clone someone/new.\nFolder, repo or name: ") && !out.contains("[Y/n]"), "no gh login is a failed clone, as before: {out}");
+    }
+
+    #[test]
+    fn a_recent_project_made_for_github_opens_in_its_place() {
+        let p = planner("recent-unmade", &["claude"]);
+        let fresh = p.repo_at(&p.home.join(".kanna-v4/repos/someone/fresh"));
+        assert!(Command::new("git").args(["remote", "add", "origin", "git@github.com:someone/fresh.git"]).current_dir(&fresh).status().unwrap().success());
+        let kanna = p.bin.join("kanna");
+        let list = p.root.join("projects");
+        stub(&kanna, &format!("[ \"$1 $2\" = 'projects --json' ] && cat '{}'; exit 0", list.display()));
+        fs::write(&list, json!({ "projects": [{ "path": fresh, "label": "someone/fresh", "at": 1 }] }).to_string()).unwrap();
+        let out = p.run_with(&p.home, "\n", Some(&kanna));
+        assert!(out.contains("  1  someone/fresh\n") && !out.contains("Import it") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh:"), "{out}");
     }
 
     #[test]
@@ -6389,8 +6577,8 @@ mod tests {
     #[test]
     fn a_stage_agent_starts_with_its_session_and_resumes_it() {
         let first = "\"$(cat p.md)\"";
-        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), false, first), format!("claude --session-id 'u-1' {first}"));
-        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), true, first), format!("claude --resume 'u-1' {first}"));
+        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), false, first), format!("claude --disallowedTools=SendMessage --session-id 'u-1' {first}"));
+        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), true, first), format!("claude --disallowedTools=SendMessage --resume 'u-1' {first}"));
         assert!(stage_agent("codex", None, None, Prompts::Ask, Some("r-2"), true, first).ends_with(&format!(" resume 'r-2' {first}")));
         assert!(!stage_agent("codex", None, None, Prompts::Ask, None, true, first).contains("resume"));
     }
@@ -6547,12 +6735,12 @@ mod tests {
     #[test]
     fn agents_skip_permission_prompts_only_when_you_said_to_and_their_command_doesn_t_pick_a_mode() {
         assert_eq!(asking("codex", Prompts::Ask), "codex");
-        assert_eq!(asking("claude --model opus", Prompts::Ask), "claude --model opus");
+        assert_eq!(asking("claude --model opus", Prompts::Ask), "claude --model opus --disallowedTools=SendMessage");
         assert_eq!(asking("codex --yolo", Prompts::Ask), "codex --yolo");
         assert_eq!(asking("codex", Prompts::Skip), "codex --yolo");
-        assert_eq!(asking("/opt/bin/claude --model opus", Prompts::Skip), "/opt/bin/claude --model opus --dangerously-skip-permissions");
-        assert_eq!(asking("claude --dangerously-skip-permissions", Prompts::Skip), "claude --dangerously-skip-permissions");
-        assert_eq!(asking("claude --permission-mode plan", Prompts::Skip), "claude --permission-mode plan");
+        assert_eq!(asking("/opt/bin/claude --model opus", Prompts::Skip), "/opt/bin/claude --model opus --dangerously-skip-permissions --disallowedTools=SendMessage");
+        assert_eq!(asking("claude --dangerously-skip-permissions", Prompts::Skip), "claude --dangerously-skip-permissions --disallowedTools=SendMessage");
+        assert_eq!(asking("claude --permission-mode plan", Prompts::Skip), "claude --permission-mode plan --disallowedTools=SendMessage");
         assert_eq!(asking("codex --ask-for-approval=untrusted", Prompts::Skip), "codex --ask-for-approval=untrusted");
         assert_eq!(asking("codex -a untrusted", Prompts::Skip), "codex -a untrusted");
         assert_eq!(asking("agy", Prompts::Skip), "agy --dangerously-skip-permissions");
@@ -6903,7 +7091,7 @@ mod tests {
         let new_new = task("task-new-new", 6.0, None);
         let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited];
         for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old")] {
-            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
         }
         let handle = tasks.core.upgrade().unwrap();
         let mut waiting = tasks.candidates(&handle, "/r", &mine, &HashSet::new(), &tasks.machines(), true, &HashSet::new(), Instant::now());
@@ -6916,7 +7104,7 @@ mod tests {
         }).collect();
         let wake = |id: &str| Candidate::Wake(task(id, 0.0, Some("/r/9")));
         assert!(tasks.told_by_you(&wake("task-stopped-new")), "what you typed passes the runners' limit");
-        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
         assert!(!tasks.told_by_you(&wake("task-quiet")), "a task's message takes its turn");
         assert!(!tasks.told_by_you(&Candidate::Here(task("task-new-old", 0.0, None))));
         assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you or exited task isn't in it");
@@ -7122,7 +7310,67 @@ mod tests {
         assert!(t.posted().is_empty(), "the approval dialog would open over its turn");
         t.status(Some("idle"));
         assert_eq!(t.posted().len(), 1);
+        assert_eq!(t.delivered(), 0, "Claude holds it for your approval, so it isn't delivered");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!(listed[0].held.as_deref(), Some("Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"));
+        assert!(t.tasks.waiting.borrow().is_empty() && t.posted().is_empty(), "it's in Claude's hands, so it isn't sent again");
+        assert_eq!(t.warned.borrow().as_slice(), [listed[0].held.clone().unwrap()], "the toast says why");
+    }
+
+    fn send_as(t: &Inbox, args: Value) -> Value {
+        let mut args = args;
+        args["action"] = json!("send");
+        args["to"] = json!("task-1dfb12c2");
+        args["repo"] = json!(t.state.to_str().unwrap());
+        t.core.handle_blocking(json!({ "cmd": "tasks", "args": args }))
+    }
+
+    #[test]
+    fn a_message_from_another_machine_keeps_its_senders_mode() {
+        let t = Inbox::new("remote-mode", Some("idle"), messages::BYPASS);
+        let reply = send_as(&t, json!({ "text": "from the other planner", "sender": "planner", "mode": "bypass" }));
+        assert_eq!(reply["held"], Value::Null, "{reply}");
+        let posted = t.posted();
+        assert_eq!(posted, [format!("<cross-session-message from-mode=\"bypass\">\n[message from planner] from the other planner\n</cross-session-message>")]);
         assert_eq!(t.delivered(), 1);
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!((listed[0].sender.as_str(), listed[0].mode.as_deref()), ("planner", Some(messages::BYPASS)));
+    }
+
+    #[test]
+    fn a_message_from_another_machine_with_no_mode_is_reported_held_not_delivered() {
+        let t = Inbox::new("remote-held", Some("idle"), messages::BYPASS);
+        let reply = send_as(&t, json!({ "text": "who am I", "sender": "planner", "mode": "root" }));
+        let why = "Claude holds it for your approval in its terminal: its sender's permission mode isn't known and this Claude bypasses prompts";
+        assert_eq!(reply["held"], json!(why), "the sender hears at once: {reply}");
+        assert_eq!(t.posted(), ["[message from planner] who am I"], "no mode Kanna can vouch for, so none is stated");
+        assert_eq!(t.delivered(), 0);
+        let listed = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2" } }));
+        assert_eq!((listed["messages"][0]["held"].clone(), listed["messages"][0]["warning"].clone(), listed["messages"][0]["delivered"].clone()), (json!(why), json!(why), Value::Null), "{listed}");
+    }
+
+    #[test]
+    fn a_users_message_from_another_machine_takes_the_recipients_mode() {
+        let t = Inbox::new("remote-user", Some("idle"), messages::BYPASS);
+        let reply = send_as(&t, json!({ "text": "hi from the mac" }));
+        assert_eq!(reply["held"], Value::Null, "{reply}");
+        assert_eq!(t.posted(), ["<cross-session-message from-mode=\"bypass\">\n[message from user] hi from the mac\n</cross-session-message>"]);
+        assert_eq!(t.delivered(), 1);
+    }
+
+    #[test]
+    fn a_message_claude_takes_goes_ahead_of_one_it_would_hold() {
+        let t = Inbox::new("mixed", Some("idle"), messages::BYPASS);
+        t.leave("held", Some(messages::PROMPTING));
+        t.leave("taken", Some(messages::BYPASS));
+        let mut posted = t.posted();
+        t.again();
+        posted.extend(t.posted());
+        assert_eq!(posted.len(), 2, "{posted:?}");
+        assert!(posted[0].contains("from-mode=\"bypass\"") && posted[0].contains("taken") && !posted[0].contains("held"), "{posted:?}");
+        assert!(posted[1].contains("from-mode=\"prompting\"") && posted[1].contains("held"), "{posted:?}");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!(listed.iter().map(|m| (m.text.as_str(), m.delivered.is_some(), m.held.is_some())).collect::<Vec<_>>(), [("held", false, true), ("taken", true, false)]);
     }
 
     #[test]
@@ -8182,7 +8430,7 @@ mod tests {
         let other = Entry { id: OTHER.into(), repo: repo.clone(), agent: "claude".into(), made_at: 1.0, folder: Some(repo.clone()), session: Some("theirs".into()), held: Some(pane.clone()), stopped: Some("finished".into()), ..Default::default() };
         t.tasks.store(&other, Place::Shelf, Some(&pane), None).unwrap();
         t.tasks.entries.borrow_mut().push(other);
-        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None });
+        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
         t.tasks.refill();
         t.settle(|| t.tasks.contended.borrow().for_repo(&t.state.to_string_lossy()));
         pane

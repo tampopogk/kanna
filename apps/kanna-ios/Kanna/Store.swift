@@ -15,6 +15,7 @@ private func log(_ text: String) {
 final class Store {
     private static let linkOutlives: TimeInterval = 25
     private static let reviveLimit = Duration.seconds(3)
+    private static let slowAfter = Duration.milliseconds(1500)
     @ObservationIgnored let backend: Backend
     @ObservationIgnored private let keep: Keep
     @ObservationIgnored private var items: [String: [Item]] = [:]
@@ -37,6 +38,7 @@ final class Store {
     @ObservationIgnored private var askedStats = Date.distantPast
     @ObservationIgnored private var asleep: Set<String> = []
     @ObservationIgnored private var triedPlanner: Date?
+    @ObservationIgnored private var linkKey = ""
 
     let fixture: Bool
     var demo = false
@@ -49,8 +51,8 @@ final class Store {
     var showChipPop = false
     var wrapByDefault = true
     var fullLine: Int?
-    var plannerPath = LinkPath.off
-    var checking = false
+    var link = LinkState(state: "offline", why: "unreachable", since: 0)
+    var slow = false
     var linked: Reach?
     var linkPath = LinkPath.off
     var machinePages: [String: MachinesPage] = [:]
@@ -59,7 +61,6 @@ final class Store {
     var noNetwork = false
     var outdated: String?
     var roundTrip = 0
-    var lastSeen: Date?
     var tab = AppTab.chat
     var shelfPath: [String] = []
     var pendingPick: String?
@@ -80,7 +81,7 @@ final class Store {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "fixture") {
             let store = Store(backend: FixtureBackend(paired: defaults.bool(forKey: "paired"), planner: defaults.string(forKey: "planner") ?? "idle", paths: defaults.string(forKey: "link")), fixture: true)
-            if defaults.bool(forKey: "noNetwork") { store.noNetwork = true }
+            if defaults.bool(forKey: "noNetwork") { store.network(up: false, changed: false) }
             if let repo = defaults.string(forKey: "dayOld") { store.ageMessage(repo: repo, task: defaults.string(forKey: "dayOldTask")) }
             return store
         }
@@ -112,16 +113,21 @@ final class Store {
             repos.append(Repo(id: kept.id, name: kept.name, plannerMachine: kept.machine, plannerKey: kept.key, planner: Planner(status: kept.status, since: kept.since)))
             rebuild(kept.id)
         }
-        lastSeen = UserDefaults.standard.object(forKey: "seen") as? Date
         kept = keep.page("quiz/kept") ?? QuizKept()
         plays = kept.plays
+        if paired { step(.dial) }
     }
 
     var repo: Repo {
         repos.first { $0.id == currentID } ?? repos.first ?? Repo(id: "", name: "Kanna", plannerMachine: machineName, planner: .stopped)
     }
 
-    var offline: Bool { plannerPath == .off }
+    var plannerPath: LinkPath { link.linkPath }
+    var offline: Bool { link.offline }
+    var connecting: Bool { link.connecting }
+    var live: Bool { link.connected }
+    var lastSeen: Date? { link.seen.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    var timedOut: Bool { link.why == "timed_out" }
     var phoneName: String { backend.phoneName }
     var machineName: String { backend.paired?.machine ?? "the Mac" }
     var asOf: String { lastSeen.map { Self.clock.string(from: $0) } ?? "never" }
@@ -143,6 +149,8 @@ final class Store {
     }
 
     func path(_ machine: String) -> LinkPath {
+        if machine == repo.plannerMachine { return plannerPath }
+        if connecting { return .connecting }
         guard linked != nil else { return .off }
         if machine == linked?.name { return linkPath }
         guard let found = machinesPage?.machines.first(where: { $0.name == machine }), found.up else { return .off }
@@ -177,7 +185,7 @@ final class Store {
     }
 
     private func revive() {
-        checking = true
+        step(.dial)
         let mine = generation
         let watchdog = Task {
             try? await Task.sleep(for: Self.reviveLimit)
@@ -188,7 +196,6 @@ final class Store {
             watchdog.cancel()
             guard mine == generation else { return }
             guard let hello else { return drop() }
-            checking = false
             arrived(hello, on: hello.key)
             await measure()
             try? await catchUp(currentID)
@@ -205,8 +212,6 @@ final class Store {
     }
 
     private func unlinked() {
-        checking = false
-        plannerPath = .off
         linkPath = .off
         linked = nil
     }
@@ -238,21 +243,25 @@ final class Store {
         self.monitor = monitor
     }
 
-    private func network(up: Bool, changed: Bool) {
+    func network(up: Bool, changed: Bool) {
         noNetwork = !up
         if changed { backend.networkChanged() }
         if !up {
-            plannerPath = .off
+            step(.networkDown)
             linkPath = .off
-        } else if linked != nil {
+        } else if link.why == "no_network" {
+            step(.networkUp)
+        }
+        if up, linked != nil {
             Task { await measure() }
         }
         if up { triedPlanner = nil }
         wake()
     }
 
-    private func wake() {
+    private func wake(retrying: Bool = false) {
         guard active, backend.paired != nil, linked == nil, !waking else { return }
+        step(retrying ? .retry : .dial)
         waking = true
         generation += 1
         let mine = generation
@@ -261,7 +270,7 @@ final class Store {
             guard mine == generation, waking, linked == nil else { return }
             generation += 1
             waking = false
-            wake()
+            wake(retrying: true)
         }
         Task {
             defer { if mine == generation { waking = false } }
@@ -271,6 +280,7 @@ final class Store {
                 guard mine == generation else { return }
                 outdated = nil
                 arrived(hello, on: hello.key)
+                if let target, hello.key != target.key, hello.key != repo.plannerKey { step(.failed) }
                 await measure()
                 try await catchUp(currentID)
                 flush()
@@ -282,6 +292,7 @@ final class Store {
                 guard mine == generation else { return }
                 outdated = (error as? Refused).flatMap { $0.code == "other_phone_version" ? $0.message : nil }
                 unlinked()
+                step(.failed)
                 retry()
             }
         }
@@ -296,6 +307,7 @@ final class Store {
             throw refused
         } catch {
             asleep.insert(target?.key ?? backend.paired?.key ?? "")
+            if mine == generation { step(.failed) }
             for other in others(than: target?.key ?? backend.paired?.key ?? "") {
                 guard mine == generation else { throw error }
                 if let hello = try? await backend.connect(to: other) { return hello }
@@ -311,7 +323,7 @@ final class Store {
     private func retry() {
         Task {
             try? await Task.sleep(for: .seconds(3))
-            wake()
+            wake(retrying: true)
         }
     }
 
@@ -340,29 +352,55 @@ final class Store {
     }
 
     private func measure() async {
-        let link = await backend.link()
-        guard link.path != .off, !noNetwork else { return }
-        linkPath = link.path
+        let reached = await backend.link()
+        guard reached.path != .off, reached.path != .connecting, !noNetwork else { return }
+        linkPath = reached.path
         if linked?.key == repo.plannerKey || repo.plannerKey.isEmpty {
-            plannerPath = link.path
-            roundTrip = link.milliseconds
+            roundTrip = reached.milliseconds
+            step(.answered(reached.path))
         }
-        seen()
     }
 
-    private func seen() {
-        lastSeen = Date()
-        UserDefaults.standard.set(lastSeen, forKey: "seen")
+    private func step(_ event: LinkEvent) {
+        let was = link
+        let key = repo.plannerKey
+        if key != linkKey || link.since == 0 {
+            linkKey = key
+            let seen = (UserDefaults.standard.dictionary(forKey: "seen-by")?[key] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+            if let started = Rust.link(nil, .start(seen: seen ?? (UserDefaults.standard.object(forKey: "seen") as? Date))) { link = started }
+        }
+        guard let next = Rust.link(link, event) else { return }
+        link = next
+        if next.connected, let seen = next.seen, seen != was.seen {
+            var all = UserDefaults.standard.dictionary(forKey: "seen-by") ?? [:]
+            all[linkKey] = seen
+            UserDefaults.standard.set(all, forKey: "seen-by")
+        }
+        if next.connecting, !was.connecting || was.since != next.since { watchConnecting(next) }
+        if !next.connecting { slow = false }
+        if next.state != was.state, !currentID.isEmpty { rebuild(currentID) }
+    }
+
+    private func watchConnecting(_ state: LinkState) {
+        slow = false
+        let since = state.since
+        Task {
+            try? await Task.sleep(for: Self.slowAfter)
+            if link.connecting, link.since == since { slow = true }
+        }
+        Task {
+            let wait = max(0, (state.until ?? 0) - Date().timeIntervalSince1970 * 1000)
+            try? await Task.sleep(for: .milliseconds(Int(wait) + 50))
+            if link.connecting, link.since == since { step(.tick) }
+        }
     }
 
     private func lost() {
-        checking = false
         unlinked()
         wake()
     }
 
     private func arrived(_ hello: Hello, on key: String) {
-        seen()
         linked = Reach(name: hello.name, key: key, addrs: hello.addrs)
         let previous = repos
         repos = hello.projects.map { project in
@@ -399,7 +437,7 @@ final class Store {
     }
 
     private func reread() {
-        guard !offline || onlyThroughOther else { return }
+        guard live || onlyThroughOther else { return }
         Task {
             guard let hello = try? await backend.hello(), let key = linked?.key else { return }
             arrived(hello, on: key)
@@ -444,7 +482,6 @@ final class Store {
     }
 
     private func notice(_ notice: Notice) {
-        seen()
         switch notice {
         case .chat(let repo, let item): merge([item], repo: repo)
         case .planner(let repo, let status, let since): change(repo) { $0.planner = Planner(status: status, since: since) }
@@ -505,7 +542,7 @@ final class Store {
         if let era, era != machine { moved(to: machine, id: "\(machine)-moved") }
         for message in queued where message.repo == id && message.task == nil {
             let old = Date().timeIntervalSince(message.at) > 86400
-            chat.append(ChatItem(id: message.id, kind: .me(message.text, old ? .dayOld : offline ? .waitingMachine(machine) : .sent)))
+            chat.append(ChatItem(id: message.id, kind: .me(message.text, old ? .dayOld : offline ? .waitingMachine(machine) : live ? .sent : .waitingLink)))
         }
         repos[index].chat = chat
         repos[index].lastLine = last
@@ -557,7 +594,7 @@ final class Store {
         let sent = Set((page?.thread ?? []).compactMap(\.client))
         for message in queued where message.task == task.id && !sent.contains(message.id) {
             let old = Date().timeIntervalSince(message.at) > 86400
-            thread.append(Message(id: message.id, from: "you", time: Self.clock.string(from: message.at), text: message.text, you: true, receipt: old ? .dayOld : offline ? .waitingMachine(machine) : .sent))
+            thread.append(Message(id: message.id, from: "you", time: Self.clock.string(from: message.at), text: message.text, you: true, receipt: old ? .dayOld : offline ? .waitingMachine(machine) : live ? .sent : .waitingLink))
         }
         item.thread = thread
         return item
@@ -608,7 +645,7 @@ final class Store {
     }
 
     func refreshShelf() {
-        guard !offline else { return }
+        guard live else { return }
         guard !listing else {
             relist = true
             return
@@ -709,7 +746,7 @@ final class Store {
 
     func openQuiz() {
         let id = currentID
-        guard !offline, !id.isEmpty else { return }
+        guard live, !id.isEmpty else { return }
         Task {
             await syncQuiz(id)
             guard id == currentID, repo.rounds.isEmpty, repo.writing == nil, repo.failed == nil, play == nil else { return }
@@ -803,7 +840,7 @@ final class Store {
         guard !syncing else { return }
         syncing = true
         defer { syncing = false }
-        while !offline, let next = kept.pending.first(where: { answer in repos.first { $0.id == answer.repo }?.plannerKey == linked?.key }) {
+        while live, let next = kept.pending.first(where: { answer in repos.first { $0.id == answer.repo }?.plannerKey == linked?.key }) {
             do {
                 try await backend.quizAnswer(round: next.round, n: next.n, pick: next.pick, again: next.again)
             } catch let refused as Refused where refused.code != "unreachable" {
@@ -850,13 +887,16 @@ final class Store {
         guard let fixtures = backend as? FixtureBackend else { return }
         fixtures.down.toggle()
         showChipPop = false
-        if fixtures.down { lost() } else { wake() }
+        if fixtures.down { return lost() }
+        generation += 1
+        waking = false
+        wake()
     }
 
     func deskCount(_ machine: String) -> Int { repo.tasks.filter { $0.desk == machine }.count }
 
     func pick(_ id: String) {
-        guard !offline else { return }
+        guard live else { return }
         if repo.desks.count > 1 {
             pendingPick = id
         } else if let desk = repo.desks.first {
@@ -925,8 +965,8 @@ final class Store {
             relink()
             return
         }
-        plannerPath = linkPath
-        guard !offline else { return }
+        if linkPath != .off { step(.answered(linkPath)) }
+        guard live else { return }
         Task { try? await catchUp(id) }
         afterTabChange()
     }
@@ -955,7 +995,7 @@ final class Store {
     }
 
     func refreshStats() {
-        guard !offline, Date().timeIntervalSince(askedStats) >= 60 else { return }
+        guard live, Date().timeIntervalSince(askedStats) >= 60 else { return }
         askedStats = Date()
         let id = currentID
         Task {
@@ -1009,7 +1049,7 @@ final class Store {
                 _ = try await backend.pair(scanned: code)
                 let hello = try await backend.connect(to: nil)
                 arrived(hello, on: hello.key)
-                plannerPath = .lan
+                step(.answered(.lan))
                 pairStep = .done
                 await measure()
             } catch {
@@ -1049,6 +1089,8 @@ final class Store {
         paired = false
         pairStep = .start
         unlinked()
+        link = LinkState(state: "offline", why: "unreachable", since: 0)
+        linkKey = ""
     }
 
     func send(_ text: String) {
@@ -1061,11 +1103,11 @@ final class Store {
     }
 
     private func flush() {
-        guard !offline, !flushing else { return }
+        guard live, !flushing else { return }
         flushing = true
         Task {
             defer { flushing = false }
-            while !offline, let next = queued.first(where: { message in Date().timeIntervalSince(message.at) <= 86400 && repos.first { $0.id == message.repo }?.plannerKey == linked?.key }) {
+            while live, let next = queued.first(where: { message in Date().timeIntervalSince(message.at) <= 86400 && repos.first { $0.id == message.repo }?.plannerKey == linked?.key }) {
                 do {
                     if let task = next.task {
                         try await backend.tell(task: task, id: next.id, text: next.text)

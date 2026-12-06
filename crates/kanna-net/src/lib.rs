@@ -1,10 +1,12 @@
 mod bonjour;
 mod client;
+pub mod link_state;
 pub mod log;
 mod node;
 pub mod pair;
 pub mod phone;
 pub mod protocol;
+pub mod voucher;
 
 pub use iroh::SecretKey;
 pub use bonjour::SERVICE as BONJOUR_SERVICE;

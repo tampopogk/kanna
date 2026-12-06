@@ -2,7 +2,7 @@
 
 Runnable reference for [Kanna Cloud §3 and §8](../../../docs/specs/kanna-cloud.md#3-provisioning), the
 Linux tenant VMs risk in the [build order](../../../docs/specs/machines-build-order.md#kanna-cloud). It
-must pass before Cloud takes a second tenant (C3), and **Cloud 9: Provisioning** copies what it found.
+must pass before Cloud takes a second tenant (V8), and **Cloud 9: Provisioning** copies what it found.
 
 Three parts:
 

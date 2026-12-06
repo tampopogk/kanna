@@ -1,6 +1,6 @@
 use crate::app_link::AppLink;
 use crate::db::Db;
-use crate::replica::{Peer, Roster};
+use crate::replica::{Peer, Roster, Tenancy, Vm};
 use crate::Event;
 use kanna_mux::json::{json, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
@@ -134,8 +134,14 @@ impl Caller {
 }
 
 pub fn refuse_remote(request: &Value) -> Option<Value> {
-    let certify = request.get("cmd").and_then(Value::as_str) == Some("machine") && request.pointer("/args/action").and_then(Value::as_str) == Some("certify");
-    certify.then(|| json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "local_only", "message": "only this machine's own Kanna.app can have its endpoint certified" } }))
+    let action = request.pointer("/args/action").and_then(Value::as_str).unwrap_or_default();
+    let machine = request.get("cmd").and_then(Value::as_str) == Some("machine");
+    let refused = |message: &str| Some(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "local_only", "message": message } }));
+    match (machine, action) {
+        (true, "certify") => refused("only this machine's own Kanna.app can have its endpoint certified"),
+        (true, "tenant") => refused("only Kanna Cloud's provisioning makes this machine a tenant's VM"),
+        _ => None,
+    }
 }
 
 pub fn refuse_link(request: &Value) -> Option<Value> {
@@ -214,6 +220,14 @@ impl Machines {
         let needs_host = |host: Option<String>| host.ok_or_else(|| KmuxError::new("bad_request", format!("machine {action} needs a machine: its name or key")));
         match action.as_str() {
             "status" => responder.reply(object(node.status())),
+            "tenant" => {
+                let task = string(&args, "task").unwrap_or_default();
+                let devices: Vec<String> = args.get("devices").and_then(Value::as_array).map(|d| d.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+                match task.is_empty() {
+                    true => responder.reply(Err(KmuxError::new("bad_request", "machine tenant needs a task"))),
+                    false => responder.reply(node.become_tenant(task, devices).map_err(error).and_then(object)),
+                }
+            }
             "certify" => responder.reply(string(&args, "key").ok_or_else(|| KmuxError::new("bad_request", "machine certify needs the app's endpoint KEY")).and_then(|key| node.certify(key).map_err(error)).and_then(|cert| object(json!({ "cert": cert })))),
             "name" => responder.reply(string(&args, "name").ok_or_else(|| KmuxError::new("bad_request", "machine name needs a NAME")).and_then(|name| node.rename(name).map_err(error)).and_then(object)),
             "offer" => responder.reply(node.offer().map_err(error).and_then(object)),
@@ -284,7 +298,7 @@ impl Machines {
                     })
                 });
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown machine action \"{other}\" (status, name, offer, wait, pair, revoke, addr, relay, ping, sync, certify, update or call)")))),
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown machine action \"{other}\" (status, name, offer, wait, pair, revoke, addr, relay, ping, sync, certify, tenant, update or call)")))),
         }
     }
 
@@ -307,7 +321,7 @@ impl Machines {
     }
 
     pub fn roster(&self) -> Roster {
-        let Ok(node) = &self.node else { return Roster { me: Peer { key: String::new(), name: hostname() }, peers: vec![] } };
+        let Ok(node) = &self.node else { return Roster { me: Peer { key: String::new(), name: hostname() }, ..Default::default() } };
         let status = node.status();
         let me = Peer { key: node.key(), name: status["name"].as_str().unwrap_or_default().to_string() };
         let peers = status["peers"]
@@ -317,7 +331,25 @@ impl Machines {
             .filter(|p| p["me"] != true && p["trusted"] == true && p["revoked"] != true && p["conflict"] != true)
             .map(|p| Peer { key: p["key"].as_str().unwrap_or_default().to_string(), name: p["name"].as_str().unwrap_or_default().to_string() })
             .collect();
-        Roster { me, peers }
+        let vms = status["cloud"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| Vm { key: v["key"].as_str().unwrap_or_default().to_string(), task: v["task"].as_str().unwrap_or_default().to_string() })
+            .collect();
+        let tenant = status["tenant"]["task"].as_str().zip(status["tenant"]["devices"][0].as_str()).map(|(task, home)| Tenancy { task: task.to_string(), home: home.to_string() });
+        Roster { me, peers, vms, tenant }
+    }
+
+    pub fn vouch(&self, pinned: &str, voucher: &Value, name: &str, addrs: &[String]) -> Result<Value, String> {
+        let Ok(node) = &self.node else { return Err("this daemon has no endpoint".into()) };
+        node.vouch(pinned, voucher, name, addrs).map_err(|failure| format!("{} [{}]", failure.message, failure.code))
+    }
+
+    pub fn withdraw_voucher(&self, key: &str) {
+        if let Ok(node) = &self.node {
+            node.withdraw(key);
+        }
     }
 
     pub fn exchange(&self, key: String, request: Value, done: Box<dyn FnOnce(Result<Value, String>) + Send>) {

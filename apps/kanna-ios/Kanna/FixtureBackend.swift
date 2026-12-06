@@ -19,6 +19,8 @@ final class FixtureBackend: Backend {
     private var unseen: Set<String> = []
     private let slowDial = UserDefaults.standard.bool(forKey: "slowDial")
     private let outdated = UserDefaults.standard.bool(forKey: "outdated")
+    private var slowAnswer = UserDefaults.standard.bool(forKey: "slowAnswer")
+    private var connects = 0
     private var missed = false
     private var written = 0
     private var paths: [LinkPath]
@@ -34,6 +36,7 @@ final class FixtureBackend: Backend {
         busy = planner == "busy"
         statuses = ["kanna": planner == "busy" ? "elsewhere" : "idle", "kmux": "not_running"]
         let defaults = UserDefaults.standard
+        down = defaults.bool(forKey: "gone")
         writerSeconds = defaults.bool(forKey: "slowWriter") ? nil : defaults.bool(forKey: "writerFails") ? 8 : 3
         emptyQuiz = defaults.bool(forKey: "emptyQuiz")
         writerFails = defaults.bool(forKey: "writerFails")
@@ -67,6 +70,11 @@ final class FixtureBackend: Backend {
         if down, slowDial { try? await Task.sleep(for: .seconds(4)) }
         if down { throw Refused(code: "unreachable", message: "down") }
         if outdated { throw Refused(code: "other_phone_version", message: "\(machine?.name ?? "studio") speaks phone stream 3: update this phone's app") }
+        connects += 1
+        if slowAnswer, connects > 1 {
+            slowAnswer = false
+            try? await Task.sleep(for: .seconds(19))
+        }
         let name = machine?.name ?? "studio"
         guard ups[name] == true else { throw Refused(code: "unreachable", message: "Can't reach \(name)") }
         linked = name
