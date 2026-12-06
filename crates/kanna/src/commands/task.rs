@@ -670,6 +670,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
         Some("send") => {
             let to = reply["to"]["id"].as_str().or(reply["to"].as_str()).unwrap_or("?");
             let warning = reply["warning"].as_str().map_or(String::new(), |why| format!("\nwarning: it waits: {why}"));
+            let warning = warning + &reply["held"].as_str().map_or(String::new(), |why| format!("\nwarning: {why}"));
             let said: String = match (to, reply["state"].as_str().unwrap_or("")) {
                 (to, _) if reply["soon"] == json!(true) => format!("queued for {to}: it reads it at the next step of its turn"),
                 ("planner", "no-planner") => "queued for this repo's planner: none is open, so it gets it when one is".into(),
@@ -726,7 +727,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 .map(|m| {
                     let text: String = m["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
                     let text = if text.chars().count() > 60 { format!("{}…", text.chars().take(59).collect::<String>()) } else { text };
-                    let state = match (m["delivered"].is_null(), m["warning"].is_string()) {
+                    let state = match (m["delivered"].is_null(), m["held"].is_string() || m["warning"].is_string()) {
                         (false, _) => "delivered",
                         (true, true) => "held",
                         (true, false) => "waiting",
