@@ -34,6 +34,7 @@ flowchart LR
 - **The place follows the origin.** A project made in `local/NAME` that gets an origin is out of place until it's imported to its new place, and so is a clone whose origin changes.
 - **One clone per place.** Two folders cloned from the same remote can't both have it: the import refuses the second, naming both ([4](#4-kanna-project-import)).
 - **The planner's prompt puts them there** ([new Desk](new-desk.md#2-its-planning-terminal)): a URL clones into its place, `owner/repo` into `owner/repo`, a name makes `local/NAME`.
+- **A project meant for GitHub starts in its place:** `owner/repo` that GitHub doesn't have yet is made in `owner/repo` with `origin` already set to the GitHub URL, so it's never `local/NAME` and never out of place ([new GitHub project](new-github-project.md#2-where-the-intended-origin-is-kept)).
 - **`~/.kanna/repos`** (the old Kanna's) isn't Kanna's any more: a project there is outside.
 
 ## 2. Outside it

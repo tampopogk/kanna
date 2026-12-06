@@ -43,6 +43,7 @@ final class Dial: @unchecked Sendable {
 @MainActor
 final class Links: TerminalLink {
     let local: DaemonLink
+    let replay = Replay()
     private(set) var remotes: [String: DaemonLink] = [:]
     private var dials: [String: Dial] = [:]
     private(set) var ports: [String: [Int: Int]] = [:]
@@ -179,22 +180,24 @@ final class Links: TerminalLink {
         link.start()
     }
 
-    func opened(_ terminal: ExternalTerminal) { link(for: terminal.id)?.opened(terminal) }
+    private func shower(of terminal: ExternalTerminal) -> TerminalLink? { Replay.shows(terminal.id) ? replay : link(for: terminal.id) }
+
+    func opened(_ terminal: ExternalTerminal) { shower(of: terminal)?.opened(terminal) }
 
     func input(_ bytes: Data, from terminal: ExternalTerminal) {
-        guard let link = link(for: terminal.id), link.attached else { return }
+        guard let link = link(for: terminal.id), link.attached, !Replay.shows(terminal.id) else { return }
         link.input(bytes, from: terminal)
     }
 
     func resizeRequested(_ terminal: ExternalTerminal, cols: UInt16, rows: UInt16, width: UInt32, height: UInt32) {
-        link(for: terminal.id)?.resizeRequested(terminal, cols: cols, rows: rows, width: width, height: height)
+        shower(of: terminal)?.resizeRequested(terminal, cols: cols, rows: rows, width: width, height: height)
     }
 
-    func closed(_ terminal: ExternalTerminal) { link(for: terminal.id)?.closed(terminal) }
+    func closed(_ terminal: ExternalTerminal) { shower(of: terminal)?.closed(terminal) }
 
-    func scrolledToTop(_ terminal: ExternalTerminal) -> Bool { link(for: terminal.id)?.scrolledToTop(terminal) ?? false }
+    func scrolledToTop(_ terminal: ExternalTerminal) -> Bool { shower(of: terminal)?.scrolledToTop(terminal) ?? false }
 
-    func used(_ terminal: ExternalTerminal) { link(for: terminal.id)?.used(terminal) }
+    func used(_ terminal: ExternalTerminal) { shower(of: terminal)?.used(terminal) }
 
     func settingsChanged(_ settings: TerminalSettings) {
         for link in all { link.settingsChanged(settings) }

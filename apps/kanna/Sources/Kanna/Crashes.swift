@@ -47,8 +47,8 @@ enum CrashHandlers {
         sigaltstack(&stack, nil)
         for signal in signals.keys {
             var action = sigaction()
-            action.__sigaction_u.__sa_handler = { signal in CrashHandlers.caught(signal) }
-            action.sa_flags = SA_ONSTACK
+            action.__sigaction_u.__sa_sigaction = { signal, _, context in CrashHandlers.caught(signal, context) }
+            action.sa_flags = SA_ONSTACK | SA_SIGINFO
             sigemptyset(&action.sa_mask)
             sigaction(signal, &action, nil)
         }
@@ -66,14 +66,51 @@ enum CrashHandlers {
         write(kind: "exception", reason: reason, stack: stack)
     }
 
-    static func caught(_ signal: Int32) {
+    static func caught(_ signal: Int32, _ context: UnsafeMutableRawPointer?) {
         if signal == SIGTRAP || signal == SIGABRT, let thrown, Date().timeIntervalSince(thrown.at) < thrownWithin {
             record(thrown.exception)
         } else if !kanna_crash_written() {
-            write(kind: "signal", reason: signals[signal] ?? "signal \(signal)", stack: Thread.callStackSymbols)
+            let stack = interrupted(context)
+            write(kind: "signal", reason: signals[signal] ?? "signal \(signal)", stack: stack.isEmpty ? Thread.callStackSymbols : stack)
         }
         Darwin.signal(signal, SIG_DFL)
         raise(signal)
+    }
+
+    static func interrupted(_ context: UnsafeMutableRawPointer?) -> [String] {
+        #if arch(arm64)
+        guard let context, let machine = context.assumingMemoryBound(to: ucontext_t.self).pointee.uc_mcontext else { return [] }
+        let state = machine.pointee.__ss
+        let pc = UInt(state.__pc)
+        var addresses = [pc]
+        if let back = call(UInt(state.__lr)), function(back) != function(pc) { addresses.append(back) }
+        let thread = pthread_self()
+        let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+        let bottom = top &- UInt(pthread_get_stacksize_np(thread))
+        var frame = UInt(state.__fp)
+        while addresses.count < 256, frame >= bottom, frame &+ 16 <= top, frame & 7 == 0, let pair = UnsafePointer<UInt>(bitPattern: frame) {
+            guard let back = call(pair[1]) else { break }
+            if addresses.count != 2 || back != addresses[1] { addresses.append(back) }
+            guard pair[0] > frame else { break }
+            frame = pair[0]
+        }
+        var pointers = addresses.map { UnsafeMutableRawPointer(bitPattern: $0) }
+        guard let symbols = backtrace_symbols(&pointers, Int32(pointers.count)) else { return [] }
+        defer { free(symbols) }
+        return (0..<pointers.count).compactMap { symbols[$0].map { String(cString: $0) } }
+        #else
+        return []
+        #endif
+    }
+
+    private static func call(_ returning: UInt) -> UInt? {
+        returning > 1 ? returning - 1 : nil
+    }
+
+    private static func function(_ address: UInt) -> UnsafeMutableRawPointer? {
+        var info = Dl_info()
+        guard let pointer = UnsafeRawPointer(bitPattern: address), dladdr(pointer, &info) != 0 else { return nil }
+        return info.dli_saddr
     }
 
     static func write(kind: String, reason: String, stack: [String]) {
@@ -93,6 +130,12 @@ final class CrashView: NSView {
     }
 }
 
+enum CrashOnAThread {
+    @inline(never) static func abortHere() -> Never {
+        abort()
+    }
+}
+
 extension AppController {
     func notePanes() {
         let named = Dictionary(names.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
@@ -103,8 +146,12 @@ extension AppController {
 
     func installCrashCommands() {
         guard debugCommands else { return }
-        commands["debug.crash"] = { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.crashInADraw() }
+        commands["debug.crash"] = { [weak self] args in
+            if args["abort"]?.bool == true {
+                Thread.detachNewThread { Thread.sleep(forTimeInterval: 0.3); CrashOnAThread.abortHere() }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.crashInADraw() }
+            }
             return ["crashing": true, "pid": .number(Double(ProcessInfo.processInfo.processIdentifier))]
         }
     }

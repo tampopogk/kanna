@@ -166,12 +166,17 @@ package final class BoxField: NSTextView {
     }
 
     package override func keyDown(with event: NSEvent) {
-        if onKey?(event) == true { return }
+        if !hasMarkedText(), onKey?(event) == true { return }
         super.keyDown(with: event)
     }
 
+    package override func doCommand(by selector: Selector) {
+        if hasMarkedText(), selector == #selector(insertNewline(_:)) { return unmarkText() }
+        super.doCommand(by: selector)
+    }
+
     package override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if window?.firstResponder === self, event.modifierFlags.contains(.command), onKey?(event) == true { return true }
+        if window?.firstResponder === self, event.modifierFlags.contains(.command), !hasMarkedText(), onKey?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -191,8 +196,12 @@ package final class BoxField: NSTextView {
     package var trimmed: String { string.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     package static func sends(_ event: NSEvent) -> Bool {
-        (event.keyCode == 36 || event.keyCode == 76) && event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+        guard isReturn(event) else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        return modifiers.isEmpty || modifiers == .command
     }
+
+    package static func isReturn(_ event: NSEvent) -> Bool { event.keyCode == 36 || event.keyCode == 76 }
 
     package static func cancels(_ event: NSEvent) -> Bool { event.keyCode == 53 }
 
@@ -470,7 +479,7 @@ package final class ReplyRow: FlippedView {
     private let box = FlippedView()
 
     package init(resolve: Bool, width: CGFloat) {
-        let act = ActButton(resolve: resolve), send = Chip("⌘↵"), field = BoxField(placeholder: "Reply")
+        let act = ActButton(resolve: resolve), send = Chip("↵"), field = BoxField(placeholder: "Reply")
         send.fill = DocTheme.button
         send.label.textColor = DocTheme.text
         send.identifier = NSUserInterfaceItemIdentifier("send")
@@ -532,7 +541,7 @@ package final class CommentBox: FlippedView {
         decorate()
         grow.frame.origin = NSPoint(x: 8, y: 8)
         addSubview(grow)
-        let hint = NSTextField(labelWithString: "⌘↵ posts · Esc cancels")
+        let hint = NSTextField(labelWithString: "⇧↵ new line")
         hint.identifier = NSUserInterfaceItemIdentifier("hint")
         hint.font = DocTheme.tiny
         hint.textColor = DocTheme.dim

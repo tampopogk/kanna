@@ -4,6 +4,7 @@ import AppKit
 final class PaneViews {
     private var views: [String: PaneView] = [:]
     private var running: [String: String] = [:]
+    private var own: Set<String> = []
     private let contents: Contents
     private let terminals: TerminalBackend
     var onFocus: ((String) -> Void)?
@@ -27,6 +28,16 @@ final class PaneViews {
         view.waiting = type == "term"
         view.grip.onDrag = { [weak self] _ in self?.onDrag?(id) }
         views[id] = view
+        return view
+    }
+
+    func view(_ id: String, type: String, holding content: NSView) -> PaneView {
+        if let view = views[id], view.content === content { return view }
+        views[id]?.removeFromSuperview()
+        let view = PaneView(id: id, type: type, content: content)
+        view.grip.isHidden = true
+        views[id] = view
+        own.insert(id)
         return view
     }
 
@@ -76,6 +87,7 @@ final class PaneViews {
             view.removeFromSuperview()
             views.removeValue(forKey: id)
             running.removeValue(forKey: id)
+            own.remove(id)
         }
     }
 
@@ -92,12 +104,12 @@ final class PaneViews {
 
     func keyView(_ id: String) -> NSView? {
         guard let view = views[id] else { return nil }
-        return view.terminal ?? contents.keyView(id)
+        return view.terminal ?? (own.contains(id) ? view.content : contents.keyView(id))
     }
 
     func isKeyView(_ responder: NSResponder?) -> Bool {
         guard let responder else { return false }
-        return views.contains { id, view in view.terminal === responder || contents.keyViews(id).contains { $0 === responder } }
+        return views.contains { id, view in view.terminal === responder || (own.contains(id) && view.content === responder) || contents.keyViews(id).contains { $0 === responder } }
     }
 
     func exited(_ id: String, code: Int32) { views[id]?.message = "exited (\(code))" }
