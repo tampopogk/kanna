@@ -525,6 +525,23 @@ mod tests {
     }
 
     #[test]
+    fn a_new_project_made_for_github_is_in_its_place_before_its_first_commit() {
+        let dir = folder("made-for-github");
+        let repos = dir.join("home").join(REPOS);
+        let projects = Projects::new(Rc::new(Db::open(&dir.join("state")).unwrap()), Some(dir.join("home")), Some(repos.clone()));
+        let fresh = repos.join("someone/fresh");
+        fs::create_dir_all(&fresh).unwrap();
+        git(&fresh, &["init", "-q"]);
+        git(&fresh, &["remote", "add", "origin", "https://github.com/someone/fresh.git"]);
+        assert!(outside(&repos, &fresh).is_ok(), "kanna PATH and the Shelf take it");
+        assert_eq!(identity(&fresh).as_deref(), Some("url:github.com/someone/fresh"), "known by its origin with no commit");
+        touch(&projects, &fresh);
+        let reply = Value::Object(projects.handle(&json!({})).unwrap());
+        assert_eq!((reply["projects"][0]["label"].clone(), reply["projects"][0]["outside"].clone()), (json!("someone/fresh"), Value::Null));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_worktree_or_a_subfolder_is_its_repo() {
         let dir = folder("worktree");
         let projects = Projects::new(Rc::new(Db::open(&dir.join("state")).unwrap()), None, None);

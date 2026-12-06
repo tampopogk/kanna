@@ -61,6 +61,7 @@ A range shows a past version, not the file on disk, so it **doesn't reload** (an
 | The file isn't in a git repo | `kanna open` fails: "notes.md isn't in a git repo, so it has nothing to be compared with" |
 | REF (or A or B) isn't a commit | `kanna open` fails: `no commit or branch "nope" in its repo` |
 | Either happens later (the branch is deleted) | the doc shows unmarked, the error in the header |
+| The doc, or its version in REF (or A or B), is over 1 MiB | the doc shows unmarked, the header says "notes.md is 1.4 MiB in main: too big to compare, over 1.0 MiB": the same per-file bound as a [diff pane](diff-viewer.md#bounds), checked with `git cat-file -s` before the old version is read |
 
 ## 3. CLI and keys
 
@@ -99,7 +100,7 @@ flowchart LR
 - **Matching** is a longest common subsequence of the blocks (as `git diff` matches lines), then, between each pair of matches, the best pairing of same-kind blocks by shared words. Sentences are matched the same way (equal first, then light edits between), and words within a light edit. It runs on the rendered text of the two blocks (`MarkdownDiff.edits`), which also says how much of the paragraph was kept, for the renderer to choose whole paragraphs. Past 4 million cells either step gives up pairing: the blocks show removed and added.
 - **The diff runs in the app** on the texts the daemon sends: the file's, and with it the base's or a range's two versions, which the daemon reads with `git` in the file's folder and checks again every 2 s ([files and threads](files-and-threads.md#2-messages)).
 - **Rendering:** the renderer walks the new doc with the diff's entries; a removed block is rendered from the old doc where it was, a changed one from both, merged word by word. Every changed block carries a `kanna.change` attribute (added, removed, changed); the bars and the count read it.
-- **Tests:** `MarkdownDiffTests` (added, removed and reworded paragraphs, a typo fix word by word, a rewritten sentence whole, a removed last sentence, the rewritten "Driven by events" item old above new, list items, table rows, headings, a changed diagram, a new file, the word diff); `files.rs` (the base, a range's two versions, a bad REF); `markdown_diff` in `scripts/e2e/markdown.sh` (a doc changed on a branch, the count before and after an edit, `]c` `[c`, `HEAD`, a new file, outside a repo, a bad REF, a range: B's text, no reload, no comments, a doc new in B, one missing from B).
+- **Tests:** `MarkdownDiffTests` (added, removed and reworded paragraphs, a typo fix word by word, a rewritten sentence whole, a removed last sentence, the rewritten "Driven by events" item old above new, list items, table rows, headings, a changed diagram, a new file, the word diff); `files.rs` (the base, a range's two versions, a bad REF, a base or doc over the bound); `markdown_diff` in `scripts/e2e/markdown.sh` (a doc changed on a branch, the count before and after an edit, `]c` `[c`, `HEAD`, a new file, outside a repo, a bad REF, a range: B's text, no reload, no comments, a doc new in B, one missing from B).
 
 The pane's [overview](markdown-overview.md) marks the changes down its right edge, in the bars' colours.
 

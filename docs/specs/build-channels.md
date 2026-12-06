@@ -35,7 +35,7 @@ So a change reaches the user's Kanna by a staging release (`scripts/release.sh -
 ├── kanna-staging/               staging's
 ├── kanna-dev/                   the main checkout's dev build
 ├── kanna-dev-task-3f9a1c2e/     the dev build of worktree task-3f9a1c2e
-│   └── instance.json            {channel, name, bundle, checkout, worktree, app, daemon}, written by its daemon
+│   └── instance.json            {channel, name, bundle, checkout, worktree, version, app, daemon}: which Kanna it belongs to (§4)
 └── kanna-dev-task-7c01d4aa/     another worktree's
 ```
 
@@ -68,11 +68,31 @@ flowchart TB
     I -->|no| W["this build's default instance<br/>(the worktree's, in a worktree)"]
 ```
 
-So in production's terminals every `kanna` talks to production; to reach the worktree's own Kanna from there, use `scripts/run-kanna.sh`, which clears `KANNA_SOCKET`, `KANNA_INSTANCE` and `KANNA_TERMINAL`.
+So in production's terminals every `kanna` talks to production; to open or reach the worktree's own Kanna from there, use `scripts/run-kanna.sh`, which clears `KANNA_SOCKET`, `KANNA_STATE_DIR`, `KANNA_INSTANCE` and `KANNA_TERMINAL` for the app it opens as for the CLI. A build started with another Kanna's socket or folder anyway refuses it (§4).
 
 Which `kanna` binary a shell runs (`KANNA_CLI` in a Kanna terminal, the global link `~/.local/bin/kanna` elsewhere): [which kanna a shell runs](cli-per-instance.md).
 
-## 4. Running and cleaning up
+## 4. A folder belongs to one Kanna
+
+An instance folder belongs to the Kanna its `instance.json` names, by bundle ID: the channel, and for a dev build in a worktree, the worktree (`dev.kanna.app.dev.task-3f9a1c2e`). No other build opens it, serves it or replaces its daemon or keeper, whatever `KANNA_SOCKET` and `KANNA_STATE_DIR` say; only a build of the same Kanna takes over, and only one at least as new, as an update does.
+
+| Who | Refuses | Says |
+|---|---|---|
+| The app, at launch | a state folder or socket folder whose `instance.json` names another bundle: it exits 1 before it reads or starts anything, with an alert unless it runs in the background | `FOLDER belongs to Kanna Staging (/Applications/Kanna Staging.app), and Kanna Dev task-3f9a1c2e doesn't open, serve or replace another Kanna's daemon or keeper: unset KANNA_SOCKET and KANNA_STATE_DIR, or start it with scripts/run-kanna.sh` |
+| The daemon, at start | the same, before it takes the folder's lock or writes `instance.json` (which it writes, with its `version`, only for its own folder) | the same line, in the log, exit 1 |
+| The daemon, at an app's hello | an app of another build that names another bundle, or none (`other_kanna`), or is the same Kanna at an older version (`older_build`). It replies, logs the refusal once per app, and runs on; it stops for the app, as before, only when the app is the same Kanna at the same or a newer version | `this is Kanna Staging's daemon, and the app is Kanna Dev task-5b95ee09: another Kanna doesn't use or replace it` |
+| The app, refused so | it stops reconnecting and quits with the daemon's reason, rather than retrying until no app is attached | |
+| The keeper, at an upgrade | a binary of another bundle than its folder's `instance.json`, or one that doesn't say (`--check-upgrade` prints `kanna-keeper: of BUNDLE` after it says it can resume). It keeps its code and its terminals, as for any upgrade that fails | `BINARY is BUNDLE, and this keeper holds the terminals of FOLDER, which belongs to Kanna Staging (…): a keeper becomes only its folder's Kanna` |
+
+So a keeper never swaps between Kannas: its daemon is always its folder's, and the keeper itself takes no other's code. An [instance move](instance-move.md) still carries a keeper to another folder (the move is the one way across), where the receiving Kanna's daemon upgrades it to its own build, which that folder's `instance.json` names. A folder with no `instance.json`, or one with no bundle (written before bundles were), belongs to the first Kanna that starts there.
+
+Versions compare as semver: `4.1.2-staging.3` is older than `4.1.2-staging.10` and than `4.1.2`. Two dev builds of one worktree have the same version, so a rebuild takes over its own Kanna as it always did.
+
+**Why, the incident of 2026-12-02.** On 2026-11-18 08:43 the agent of task-5b95ee09, in a Kanna Staging terminal, ran `scripts/run-kanna.sh` with no command. That ran `open target/Kanna.app` without clearing the terminal's variables, and `open` hands the caller's environment to the app, so the dev app started with Staging's `KANNA_SOCKET` (the CLI form of the script cleared them; the open form didn't). Its next command, `scripts/run-kanna.sh workspace list`, found no dev Kanna on its own socket and started a second copy of the app there, the one the agent used. The first sat on Staging's socket for 14 days, its hello refused as `app_attached` while Staging's app was attached. At 2026-12-02 10:24:00 Staging's app had just been dropped for falling 153 MiB behind; for that moment no app was attached, the old app's hello was the first, and Staging's daemon stopped itself for an app "from another build". Both apps then started their own daemons in turn, and each upgraded the keeper to its build: four swaps in 17 seconds, until Staging's daemon held the folder at 10:24:18. Nothing here was new code: the rule stopping a daemon for any other build's app dated from 2026-10-14, and `run-kanna.sh` had always opened the app so. `run-kanna.sh` now clears `KANNA_SOCKET`, `KANNA_STATE_DIR`, `KANNA_INSTANCE`, `KANNA_TERMINAL`, `KANNA_PANE` and `KANNA_MUX` for both forms, and the table above holds even for a build that is started with them anyway, or for an older build, once the folder's own Kanna has this rule.
+
+Tested by `another_kannas_folder` in `scripts/e2e/lifecycle.sh` (a dev build started with a staging-like folder's socket and state folder in its environment: its app and daemon refuse, an app of another Kanna is refused at hello, its keeper doesn't replace that folder's, and the folder's daemon, keeper and terminal run on), `an_app_of_another_kanna_or_an_older_build_is_refused_and_the_daemon_runs_on` in `crates/kanna-daemon/tests/restart.rs`, `a_keeper_becomes_only_a_build_of_the_kanna_its_folder_belongs_to` in `crates/kanna-keeper/tests/keeper.rs`, and `a_folder_belongs_to_the_kanna_its_record_names` and `versions_order_as_semver` in `crates/kanna-build`.
+
+## 5. Running and cleaning up
 
 | Command | Does |
 |---|---|
@@ -88,7 +108,7 @@ Any build can run with `KANNA_DEBUG=1` (the planner's dev Kanna does): it answer
 
 Production is the build that goes in /Applications (`ditto target/Kanna.app /Applications/Kanna.app`); its folder starts empty. To carry a Kanna's work to another build (its Shelf, history, schedules and machine key), run `scripts/move-instance.sh TO` in one of its terminals ([instance move](instance-move.md)): the receiving Kanna must be quit, and its terminals closed; the old one's terminals and agents move with its keeper.
 
-## 5. Open questions
+## 6. Open questions
 
 - **Pruning on `task done`:** the daemon removes a task's worktree; it could also prune that worktree's dev instance then, rather than waiting for `kanna instances prune`.
 - **The older apps' names:** `/Applications/Kanna.app` and `Kanna Staging.app` may still be Kanna v3 (`build.kanna`, `build.kanna.staging`, folder `Kanna`); channels use different bundle IDs and folders, so installing production replaces only the file.

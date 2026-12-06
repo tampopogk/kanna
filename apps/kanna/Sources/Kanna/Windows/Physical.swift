@@ -20,6 +20,7 @@ final class Physical {
     private var docks: [String: (width: Double, over: Double)] = [:]
     private var textSizes: [String: Double] = [:]
     private var pageZooms: [String: Double] = [:]
+    private var queueShares: [String: Double] = [:]
     private(set) var overview = true
     private let path: String?
     private var pending: DispatchWorkItem?
@@ -39,6 +40,7 @@ final class Physical {
         }
         if case .object(let list)? = saved["textSizes"] { textSizes = list.compactMapValues(\.number) }
         if case .object(let list)? = saved["pageZooms"] { pageZooms = list.compactMapValues(\.number) }
+        if case .object(let list)? = saved["queueShares"] { queueShares = list.compactMapValues(\.number).filter { $0.value > 0 && $0.value < 1 } }
         overview = saved["overview"]?.bool ?? true
         desks = (saved["desks"]?.array ?? []).compactMap { desk in
             desk["id"]?.string.map { DeskRecord(id: $0, project: desk["project"]?.string, shows: desk["shows"]?.string, planner: desk["planner"]?.string, active: desk["active"]?.string ?? desk["shows"]?.string,
@@ -73,8 +75,20 @@ final class Physical {
         setDesk(desk)
     }
 
+    static let queueShare = 0.45
+
+    func queueShare(_ desk: String) -> Double { queueShares[desk] ?? Self.queueShare }
+
+    func setQueueShare(_ desk: String, _ share: Double) {
+        let value: Double? = abs(share - Self.queueShare) < 1e-9 ? nil : share
+        guard share > 0, share < 1, queueShares[desk] != value else { return }
+        queueShares[desk] = value
+        changed()
+    }
+
     func closeDesk(_ id: String) {
         desks.removeAll { $0.id == id }
+        queueShares.removeValue(forKey: id)
         changed()
     }
 
@@ -186,6 +200,7 @@ final class Physical {
             "docks": .object(docks.mapValues { ["width": .number($0.width), "over": .number($0.over)] }),
             "textSizes": .object(textSizes.mapValues { .number($0) }),
             "pageZooms": .object(pageZooms.mapValues { .number($0) }),
+            "queueShares": .object(queueShares.mapValues { .number($0) }),
             "overview": .bool(overview),
             "desks": .array(desks.map { desk in
                 ["id": .string(desk.id), "project": desk.project.map { .string($0) } ?? .null, "shows": desk.shows.map { .string($0) } ?? .null, "planner": desk.planner.map { .string($0) } ?? .null, "active": desk.active.map { .string($0) } ?? .null,

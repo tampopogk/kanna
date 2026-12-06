@@ -63,6 +63,7 @@ final class Contents {
     private var diffSources: [String: (path: String, args: [String])] = [:]
     private var diffContents: [String: String] = [:]
     private var diffLatest: [String: JSON] = [:]
+    private var diffParts: [String: (message: JSON, pieces: [Int: [JSON]], count: Int)] = [:]
     private var logSources: [String: (path: String, args: [String])] = [:]
     private var logContents: [String: String] = [:]
     private var logLatest: [String: JSON] = [:]
@@ -517,7 +518,7 @@ final class Contents {
     }
 
     func subscribeDiffs(on machine: String?) {
-        diffLatest = diffLatest.filter { MachineIDs.machine(of: $0.key) != machine }
+        diffParts = diffParts.filter { MachineIDs.machine(of: $0.key) != machine }
         for id in ids where MachineIDs.machine(of: id) == machine {
             if let view = diff(id) { subscribe(diff: view, id) }
         }
@@ -525,7 +526,8 @@ final class Contents {
 
     private func subscribe(diff view: DiffPaneView, _ id: String) {
         guard let source = diffSources[id] else { return }
-        let args: [String: JSON] = ["view": .string(id), "path": .string(source.path), "args": .array(source.args.map { .string($0) })]
+        var args: [String: JSON] = ["view": .string(id), "path": .string(source.path), "args": .array(source.args.map { .string($0) })]
+        if let have = diffContents[id].flatMap({ diffLatest[$0]?["diff"]?["digest"] }) { args["have"] = have }
         guard let onCall else { return view.receive(DiffResult.failed(folder: source.path, args: source.args, error: "Kanna.app isn't connected to its daemon"), serial: 0) }
         onCall("diff.subscribe", args) { [weak self, weak view] answer in
             guard let self, let view, slots[id]?.content === view else { return }
@@ -534,12 +536,37 @@ final class Contents {
                 return view.receive(DiffResult.failed(folder: source.path, args: source.args, error: message), serial: 0)
             }
             diffContents[id] = content
-            let latest = diffLatest[content]
-            show(diff: (latest?["serial"]?.number ?? -1) > (answer["serial"]?.number ?? 0) ? latest ?? answer : answer, in: view)
+            if let latest = diffLatest[content], let digest = answer["digest"]?.string, latest["diff"]?["digest"]?.string == digest {
+                show(diff: latest, in: view)
+            } else {
+                show(diff: answer, in: view)
+            }
         }
     }
 
     func received(diff message: JSON, content: String) {
+        guard let count = message["pieces"]?.number.map(Int.init), message["diff"] != nil, message["diff"] != .null else { return deliver(diff: message, content: content) }
+        diffParts[content] = (message, [:], count)
+        if count == 0 { assembled(content) }
+    }
+
+    func received(diffPiece message: JSON, content: String) {
+        guard var part = diffParts[content], part.message["serial"]?.number == message["serial"]?.number,
+              let index = message["index"]?.number.map(Int.init), let files = message["files"]?.array else { return }
+        part.pieces[index] = files
+        diffParts[content] = part
+        if part.pieces.count == part.count { assembled(content) }
+    }
+
+    private func assembled(_ content: String) {
+        guard let part = diffParts.removeValue(forKey: content), case .object(var message) = part.message, case .object(var diff)? = message["diff"] else { return }
+        diff["files"] = .array((0..<part.count).flatMap { part.pieces[$0] ?? [] })
+        message["diff"] = .object(diff)
+        message.removeValue(forKey: "pieces")
+        deliver(diff: .object(message), content: content)
+    }
+
+    private func deliver(diff message: JSON, content: String) {
         if let found = message["diff"], found != .null { diffLatest[content] = message }
         for (id, shown) in diffContents where shown == content {
             if let view = diff(id) { show(diff: message, in: view) }

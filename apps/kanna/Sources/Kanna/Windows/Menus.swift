@@ -1,5 +1,6 @@
 import AppKit
 import GhosttyKit
+import KannaDocs
 import KannaOverview
 import KannaWindows
 import UniformTypeIdentifiers
@@ -301,12 +302,12 @@ extension AppController {
         case #selector(reloadPane): return contents.web(pane) != nil || contents.diff(pane) != nil || contents.log(pane) != nil
         case #selector(toggleComments):
             item.state = commentsOn(pane) ? .on : .off
-            return contents.web(pane) != nil || contents.markdown(pane) != nil
+            return commentsOn(pane) || takesComments(pane)
         case #selector(goBack), #selector(goForward): return contents.web(pane) != nil || contents.markdown(pane) != nil || contents.code(pane) != nil
         case #selector(nextPane), #selector(previousPane), #selector(toggleZoom):
             return focusedPane != nil
-        case #selector(movePaneToNewWindow): return focusedPane.map { !frozen($0) } ?? false
-        case #selector(closeFocusedPane): return focusedPane.map { !docked($0) } ?? false
+        case #selector(movePaneToNewWindow): return focusedPane.map { !frozen($0) && !fixed($0) } ?? false
+        case #selector(closeFocusedPane): return focusedPane.map { !docked($0) && !fixed($0) } ?? false
         case #selector(nextTab), #selector(previousTab), #selector(moveTabToNewWindow), #selector(closeWindow): return keyWindow != nil
         case #selector(nextWindow), #selector(previousWindow): return cyclable.count > 1
         case #selector(freeWindow): return keyWindow?["workspace"]?.string != nil
@@ -353,7 +354,8 @@ extension AppController {
 
     @objc func toggleZoom() {
         guard let pane = focusedPane else { return }
-        layoutCommand("zoom", ["pane": .string(pane)])
+        let lead = keyWindow?["queue"] != nil ? keyWindow?["lead"]?["pane"]?.string : nil
+        layoutCommand("zoom", ["pane": .string(lead ?? pane)])
     }
 
     @objc func goBack() { history(back: true) }
@@ -370,13 +372,19 @@ extension AppController {
     }
 
     func switchComments(_ pane: String) {
-        guard contents.web(pane) != nil || contents.markdown(pane) != nil else { return }
+        guard commentsOn(pane) || takesComments(pane) else { return }
         if commentsOn(pane) { return request("markup", ["pane": .string(pane), "off": true]) }
         turnOnComments(pane, under: nil)
     }
 
     private func commentsOn(_ pane: String) -> Bool {
         contents.markdown(pane)?.markup ?? contents.web(pane)?.markable ?? false
+    }
+
+    func takesComments(_ pane: String) -> Bool {
+        if let markdown = contents.markdown(pane) { return markdown.diffRange == nil }
+        if let web = contents.web(pane) { return PageMarkupView.page(for: web.webView.url ?? web.url) != nil }
+        return false
     }
 
     @objc func movePaneToNewWindow() {
@@ -402,7 +410,7 @@ extension AppController {
     }
 
     func closePane(_ pane: String) {
-        guard !docked(pane) else { return }
+        guard !docked(pane), !fixed(pane) else { return }
         request("close", ["pane": .string(pane)])
     }
     func closeTab(_ tab: String) { request("close", ["tab": .string(tab)]) }

@@ -9,6 +9,7 @@ Kanna builds both Ghosttys it uses, libghostty-vt in the daemon and GhosttyKit i
 1. [Following upstream](#1-following-upstream)
 2. [Rules](#2-rules)
 3. [Why](#3-why)
+4. [Kanna's fixes](#4-kannas-fixes)
 
 ## 1. Following upstream
 
@@ -48,3 +49,11 @@ git -C ~/work/ghostty push origin kanna4-merge:kanna4
 ## 3. Why
 
 The protocols Kanna reads (OSC 9;4 progress, [OSC 7501 program status](agent-status.md#3-the-report-osc-7501)) and fixes to the terminal keep landing in Ghostty's `main`. A cherry-pick brings one without what it builds on (OSC 7501 needed hand edits around the XTCHECKSUM options `kanna4` lacked), and every one makes the next merge harder. Following `main` keeps `kanna4` easy to rebase onto, and Kanna on the Ghostty everyone else tests.
+
+## 4. Kanna's fixes
+
+Fixes to Ghostty's own code that `kanna4` carries ahead of upstream. Each is a commit of its own on `kanna4`, offered upstream as a PR; once upstream has it, the next merge of `main` takes upstream's and the row goes.
+
+| Commit on `kanna4` | Fixes | Upstream | Spec |
+|---|---|---|---|
+| 7d7b0b79b | renderer: preedit ending on the left half of a wide character walked past a run's shaped cells (`index out of bounds` in `rebuildRow`) | not fixed in `main` a3d8530d2; no PR yet | [terminal preedit](terminal-preedit.md) |

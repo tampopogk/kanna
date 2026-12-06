@@ -309,6 +309,49 @@ print(sum(1 for l in lines if l.get("turn") and sys.argv[2] in l["prompt"] and (
   stop_agents
 }
 
+scenario another_kannas_folder M4
+another_kannas_folder() {
+  need "$bin/kanna-keeper" || return 1
+  start_daemon || return 1
+  kanna open --window new --name staging_like --cmd 'echo STAGING-LIKE; exec cat' >/dev/null || return 1
+  check wait_for 5 shows staging_like STAGING-LIKE || return 1
+  local daemon keeper pid keeper_command
+  daemon="$(cat "$KANNA_STATE_DIR/daemon.pid")" keeper="$(cat "$KANNA_STATE_DIR/keeper.pid")" pid="$(pane staging_like pid)"
+  keeper_command="$(ps -o command= -p "$keeper")"
+  python3 -I -c 'import json, sys
+path = sys.argv[1] + "/instance.json"
+record = json.load(open(path))
+record.update(channel="staging", name="Kanna Staging", bundle="dev.kanna.app.staging", checkout="/r/kanna/.worktrees/release", worktree=None, app="/Applications/Kanna Staging.app")
+json.dump(record, open(path, "w"))' "$KANNA_STATE_DIR" || { echo "another_kannas_folder line $LINENO"; return 1; }
+  local lines; lines="$(wc -l <"$out/daemon.log")"
+  "$app" --bg >"$KANNA_STATE_DIR/app.err" 2>&1 &
+  app_pid=$!
+  check wait_for 10 eval "! kill -0 $app_pid" || { echo "another_kannas_folder: the dev app opened Kanna Staging's folder"; return 1; }
+  wait "$app_pid"; local status=$?; app_pid=""
+  check test "$status" -eq 1 || return 1
+  check grep -q "belongs to Kanna Staging (/Applications/Kanna Staging.app), and Kanna Dev .* doesn't open, serve or replace" "$KANNA_STATE_DIR/app.err" || { cat "$KANNA_STATE_DIR/app.err"; return 1; }
+  KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >"$KANNA_STATE_DIR/daemon.err" 2>&1
+  check test $? -eq 1 || return 1
+  check grep -q "belongs to Kanna Staging" "$KANNA_STATE_DIR/daemon.err" || { cat "$KANNA_STATE_DIR/daemon.err"; return 1; }
+  hello() { raw "{\"id\":0,\"cmd\":\"app.hello\",\"args\":{\"pid\":68500,\"build\":\"0000\",\"protocol\":1,\"panes\":[]$1}}" | field error.code; }
+  check test "$(hello ',"bundle":"dev.kanna.app.dev.task-5b95ee09","name":"Kanna Dev task-5b95ee09","version":"9.9.9"')" == other_kanna || return 1
+  check test "$(hello '')" == other_kanna || return 1
+  "$bin/kanna-keeper" --state-dir "$KANNA_STATE_DIR" --upgrade >"$KANNA_STATE_DIR/keeper.err" 2>&1
+  check test $? -ne 0 || return 1
+  check grep -q "becomes only its folder's Kanna" "$KANNA_STATE_DIR/keeper.err" || { cat "$KANNA_STATE_DIR/keeper.err"; return 1; }
+  sleep 1
+  check kill -0 "$daemon" || { echo "another_kannas_folder: Kanna Staging's daemon stopped"; return 1; }
+  check test "$(cat "$KANNA_STATE_DIR/daemon.pid")" == "$daemon" || return 1
+  check test "$(cat "$KANNA_STATE_DIR/keeper.pid")" == "$keeper" || return 1
+  check test "$(ps -o command= -p "$keeper")" == "$keeper_command" || { echo "another_kannas_folder: the keeper runs $(ps -o command= -p "$keeper")"; return 1; }
+  check is staging_like pid "$pid" || return 1
+  check is staging_like state running || return 1
+  kanna send staging_like 'STILL-HERE' >/dev/null || return 1
+  check wait_for 5 shows staging_like STILL-HERE || return 1
+  tail -n +"$((lines + 1))" "$out/daemon.log" | grep -q "stopping so it starts its own\|upgraded the keeper" && { echo "another_kannas_folder: Kanna Staging's daemon or keeper was replaced"; return 1; }
+  check grep -q "refused an app (pid 68500): this is Kanna Dev .*'s daemon, and the app is Kanna Dev task-5b95ee09" <(tail -n +"$((lines + 1))" "$out/daemon.log") || return 1
+}
+
 scenario keeper_lost M4
 keeper_lost() {
   local me=keeper_lost repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" agent="$KANNA_STATE_DIR/bin/claude" ran="$KANNA_STATE_DIR/merge-ran"
@@ -437,6 +480,33 @@ print(len(m)); print(m[0]["repo"] if m else ""); print(m[0]["text"] if m else ""
   rm -f "$record" ${ips:+"$ips"}
 }
 
+scenario crash_app_abort M4
+crash_app_abort() {
+  start_daemon && start_app || { echo "crash_app_abort line $LINENO"; return 1; }
+  local crashed="$app_pid"
+  check test "$(raw '{"id":1,"cmd":"debug.crash","args":{"abort":true}}' | field crashing)" == True || return 1
+  local record=""
+  check wait_for 20 eval 'record="$(ls "$KANNA_STATE_DIR"/crashes/*-app.json 2>/dev/null | head -1)"; [[ -n "$record" ]]' || { echo "crash_app_abort: no crash record"; tail -5 "$out/app.log"; return 1; }
+  python3 - "$record" "$crashed" <<'PY' || { echo "crash_app_abort: the record"; cat "$record"; return 1; }
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert (r["process"], r["kind"], r["reason"], r["pid"]) == ("app", "signal", "SIGABRT", int(sys.argv[2])), r
+symbols = [f["symbol"] for f in r["stack"]]
+assert symbols[:3] == ["__pthread_kill", "pthread_kill", "abort"], symbols[:6]
+assert "CrashOnAThread.abortHere" in symbols[3], symbols[:6]
+assert not any("CrashHandlers" in s for s in symbols), symbols
+PY
+  check wait_for 30 eval '! kill -0 '"$crashed"' 2>/dev/null || [[ "$(ps -o stat= -p '"$crashed"')" == Z* ]]' || { echo "crash_app_abort: the app didn't die"; return 1; }
+  wait "$crashed" 2>/dev/null
+  check wait_for 40 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" =~ ^[0-9]+$ && "$(raw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" != "$crashed" ]]' || { echo "crash_app_abort: the app wasn't relaunched"; return 1; }
+  local listed; listed="$(kanna crashes)"
+  [[ "$listed" == *"  app (pid $crashed, dev "*")  SIGABRT"* && "$listed" == *"CrashOnAThread.abortHere"* ]] || { echo "crash_app_abort: kanna crashes: $listed"; return 1; }
+  local ips=""
+  wait_for 60 eval 'listed="$(kanna crashes)"; [[ "$listed" == *"  report  "*".ips"* ]]' && { ips="$(sed -n 's/^  report  //p' <<<"$listed" | head -1)"; ips="${ips/#\~/$HOME}"; }
+  stop_pid "$(raw '{"id":1,"cmd":"debug.app"}' | field pid)"
+  rm -f "$record" ${ips:+"$ips"}
+}
+
 scenario crash_daemon_panic M4
 crash_daemon_panic() {
   start_daemon && start_app || { echo "crash_daemon_panic line $LINENO"; return 1; }
@@ -491,4 +561,61 @@ crash_report_unheld() {
   check wait_for 40 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" =~ ^[0-9]+$ && "$(raw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" != "$crashed" ]]' || { echo "crash_report_unheld: the app wasn't relaunched"; return 1; }
   app_pid="$(raw '{"id":1,"cmd":"debug.app"}' | field pid)"
   rm -f "$KANNA_STATE_DIR"/crashes/*-app.json
+}
+
+scenario daemon_socket_lost M4
+daemon_socket_lost() {
+  need "$app" || return 1
+  "$app" --bg >>"$out/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 10 app_attached || { echo "daemon_socket_lost: the app did not start a daemon and attach to it"; return 1; }
+  local log="$KANNA_STATE_DIR/daemon.log" daemon pid panes taken
+  kanna open --window new --name kept --cmd 'echo KEPT-READY; exec cat' >/dev/null || return 1
+  check wait_for 5 shows kept KEPT-READY || return 1
+  daemon="$(cat "$KANNA_STATE_DIR/daemon.pid")" pid="$(pane kept pid)"
+  panes="$(kanna workspace list --all --json | field panes | count)"
+  answers() { kanna workspace list --all >/dev/null; }
+  kept() { [[ "$(pane kept pid)" == "$pid" && "$(kanna workspace list --all --json | field panes | count)" == "$panes" ]]; }
+
+  rm -f "$KANNA_SOCKET"
+  check wait_for 5 answers || { echo "daemon_socket_lost: an unlinked socket didn't answer again"; tail -5 "$log"; return 1; }
+  check grep -q "bound it again" "$log" || return 1
+  check test "$(cat "$KANNA_STATE_DIR/daemon.pid")" == "$daemon" || return 1
+  check kept || return 1
+  check wait_for 5 app_attached || return 1
+
+  rm -f "$KANNA_SOCKET"
+  python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()' "$KANNA_SOCKET" || return 1
+  check wait_for 5 answers || { echo "daemon_socket_lost: a socket replaced by one nobody serves didn't answer again"; tail -5 "$log"; return 1; }
+  check test "$(cat "$KANNA_STATE_DIR/daemon.pid")" == "$daemon" || return 1
+  check kept || return 1
+
+  rm -f "$KANNA_SOCKET"
+  python3 -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8); time.sleep(4)' "$KANNA_SOCKET" &
+  taken=$!
+  check wait_for 10 eval "! kill -0 $daemon" || { echo "daemon_socket_lost: the daemon didn't step down when another listener took its socket"; tail -5 "$log"; return 1; }
+  check grep -q "stepping down" "$log" || return 1
+  wait "$taken"
+  check wait_for 20 eval '[[ "$(cat "$KANNA_STATE_DIR/daemon.pid" 2>/dev/null)" != "$daemon" ]] && app_attached' || { echo "daemon_socket_lost: the app didn't get a daemon again"; tail -5 "$log"; return 1; }
+  check kept || return 1
+  kanna send kept 'typed-after-ok' || return 1
+  check wait_for 5 shows kept typed-after-ok
+}
+
+scenario daemon_unobtainable M4
+daemon_unobtainable() {
+  need "$app" || return 1
+  local lock="$KANNA_STATE_DIR/daemon.lock" holder
+  python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(600)' "$lock" >"$KANNA_STATE_DIR/holder.out" &
+  holder=$!
+  wait_for 5 grep -q held "$KANNA_STATE_DIR/holder.out" || { echo "daemon_unobtainable: couldn't hold the lock"; kill "$holder"; return 1; }
+  local before
+  before="$(wc -l <"$out/app.log")"
+  "$app" --bg >>"$out/app.log" 2>&1 &
+  app_pid=$!
+  told() { tail -n +"$((before + 1))" "$out/app.log" | grep -q "can't get a daemon after 3 tries: .*left alone"; }
+  check wait_for 60 told || { echo "daemon_unobtainable: the app didn't say it can't get a daemon"; tail -n +"$((before + 1))" "$out/app.log" | tail -5; kill "$holder"; return 1; }
+  kill "$holder"; wait "$holder" 2>/dev/null
+  check wait_for 20 app_attached || { echo "daemon_unobtainable: the app didn't get a daemon once the lock was free"; kill "$holder" 2>/dev/null; return 1; }
+  check wait_for 5 eval 'tail -n +"$((before + 1))" "$out/app.log" | grep -q "got a daemon again"'
 }

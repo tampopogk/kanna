@@ -189,7 +189,20 @@ impl Build {
             "bundle": self.bundle_id(),
             "checkout": self.checkout,
             "worktree": self.instance().map(|_| &self.checkout),
+            "version": VERSION,
             "app": app,
+        })
+    }
+
+    pub fn refusal(&self, folder: &Path) -> Option<String> {
+        let owner = Owner::of(folder)?;
+        (owner.bundle != self.bundle_id()).then(|| {
+            format!(
+                "{} belongs to {}, and {} doesn't open, serve or replace another Kanna's daemon or keeper: unset KANNA_SOCKET and KANNA_STATE_DIR, or start it with scripts/run-kanna.sh",
+                folder.display(),
+                owner.described(),
+                self.app_name()
+            )
         })
     }
 
@@ -211,6 +224,75 @@ impl Build {
 
 pub fn read_record(folder: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(folder.join(RECORD)).ok()?).ok()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owner {
+    pub bundle: String,
+    pub name: String,
+    pub place: Option<String>,
+}
+
+impl Owner {
+    pub fn of(folder: &Path) -> Option<Owner> {
+        let record = read_record(folder)?;
+        let text = |key: &str| record[key].as_str().filter(|v| !v.is_empty()).map(String::from);
+        let bundle = text("bundle")?;
+        Some(Owner { name: text("name").unwrap_or_else(|| bundle.clone()), place: text("app").or_else(|| text("checkout")), bundle })
+    }
+
+    pub fn described(&self) -> String {
+        match &self.place {
+            Some(place) => format!("{} ({place})", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+pub fn older(version: &str, than: &str) -> bool {
+    match (Version::parse(version), Version::parse(than)) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Identifier {
+    Number(u64),
+    Text(String),
+}
+
+#[derive(PartialEq, Eq)]
+struct Version {
+    core: [u64; 3],
+    pre: Vec<Identifier>,
+}
+
+impl Version {
+    fn parse(text: &str) -> Option<Version> {
+        let (core, pre) = text.split_once('-').map_or((text, None), |(c, p)| (c, Some(p)));
+        let numbers: Vec<u64> = core.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        let core: [u64; 3] = numbers.try_into().ok()?;
+        let pre = pre.map_or(vec![], |p| p.split('.').map(|i| i.parse().map_or_else(|_| Identifier::Text(i.to_string()), Identifier::Number)).collect());
+        Some(Version { core, pre })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.core.cmp(&other.core).then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => self.pre.cmp(&other.pre),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -265,6 +347,41 @@ mod tests {
         assert_eq!(instance_for_worktree("my feature.x"), "my-feature-x");
         assert_eq!(instance_for_worktree("default"), "worktree");
         assert_eq!(instance_for_worktree(&"a".repeat(40)).len(), 32);
+    }
+
+    #[test]
+    fn a_folder_belongs_to_the_kanna_its_record_names() {
+        let folder = std::env::temp_dir().join(format!("kanna-build-owner-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let dev = build(Channel::Dev, Some("task-5b95ee09"));
+        assert_eq!(dev.refusal(&folder), None);
+        std::fs::write(folder.join(RECORD), dev.record(None).to_string()).unwrap();
+        assert_eq!(dev.refusal(&folder), None);
+        assert_eq!(build(Channel::Dev, Some("task-5b95ee09")).refusal(&folder), None);
+        let staging = build(Channel::Staging, None);
+        let mut record = staging.record(Some(Path::new("/Applications/Kanna Staging.app")));
+        std::fs::write(folder.join(RECORD), record.to_string()).unwrap();
+        let refusal = dev.refusal(&folder).unwrap();
+        assert!(refusal.contains("belongs to Kanna Staging (/Applications/Kanna Staging.app)") && refusal.contains("Kanna Dev task-5b95ee09 doesn't open"), "{refusal}");
+        assert_eq!(staging.refusal(&folder), None);
+        assert!(build(Channel::Dev, Some("task-7c01d4aa")).refusal(&folder).is_some());
+        assert!(build(Channel::Production, None).refusal(&folder).is_some());
+        record["bundle"] = Value::Null;
+        std::fs::write(folder.join(RECORD), record.to_string()).unwrap();
+        assert_eq!(dev.refusal(&folder), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn versions_order_as_semver() {
+        assert!(older("4.1.1", "4.1.2"));
+        assert!(older("4.1.2-staging.3", "4.1.2-staging.10"));
+        assert!(older("4.1.2-staging.9", "4.1.2"));
+        assert!(older("4.1.1-dev", "4.1.2-dev"));
+        assert!(!older("4.1.2-dev", "4.1.2-dev"));
+        assert!(!older("4.2.0", "4.1.9"));
+        assert!(!older("unknown", "4.1.2"));
+        assert!(!older("4.1.2", "unknown"));
     }
 
     #[test]

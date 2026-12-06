@@ -20,7 +20,10 @@ struct QueueEntry: Equatable {
     let logOf: String?
     let needs: String?
     let told: String?
-    let answered: Bool
+    let kept: String?
+    let asks: String?
+    let outputOf: String?
+    let sectioned: Bool
     let resolved: Bool
     var after: String?
 
@@ -44,13 +47,14 @@ struct QueueEntry: Equatable {
         logOf = doc?["logOf"]?.string
         needs = state == "testing" ? doc?["needs"]?.string : nil
         told = doc?["told"]?.string
-        answered = doc?["result"]?["note"]?.string != nil || !(doc?["answers"]?.array?.isEmpty ?? true)
+        kept = doc?["kept"]?.string
+        asks = doc?["asks"]?.string
+        outputOf = doc?["outputOf"]?.string
+        sectioned = !(doc?["sections"]?.array?.isEmpty ?? true)
         resolved = doc?["resolved"]?.bool == true
     }
 
     var doing: String { label ?? stage ?? "testing" }
-
-    var log: String { "\(logOf ?? "its").log" }
 
     var live: Bool { ["queued", "testing", "landing"].contains(state) }
 
@@ -78,10 +82,73 @@ struct QueueEntry: Equatable {
     }
 }
 
-struct QueueLog: Equatable {
-    let id: String
-    let note: String?
-    let text: String?
+enum QueueShown: Equatable {
+    case terminal(String)
+    case log(String, String)
+    case doc(String, String)
+    case note(String)
+}
+
+struct QueuePanes: Equatable {
+    let tab: String
+    let entries: String
+    let entry: String
+    let type: String
+    var ended: String?
+
+    var ids: [String] { [entries] + (ended.map { [$0] } ?? []) + [entry] }
+
+    var mark: JSON { ["tab": .string(tab), "panes": .array(ids.map { .string($0) }), "entry": .string(entry), "type": .string(type)] }
+}
+
+@MainActor
+final class QueueNote: NSView {
+    private let label = NSTextField(wrappingLabelWithString: "")
+    var onFocus: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        label.alignment = .center
+        label.textColor = .secondaryLabelColor
+        label.font = .systemFont(ofSize: 13)
+        addSubview(label)
+        paint()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var text: String {
+        get { label.stringValue }
+        set {
+            guard label.stringValue != newValue else { return }
+            label.stringValue = newValue
+            needsLayout = true
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        paint()
+    }
+
+    private func paint() { layer?.backgroundColor = resolved(.textBackgroundColor) }
+
+    override func layout() {
+        super.layout()
+        let size = label.sizeThatFits(NSSize(width: max(100, bounds.width - 120), height: .greatestFiniteMagnitude))
+        label.frame = NSRect(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        onFocus?()
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
 }
 
 @MainActor
@@ -89,35 +156,21 @@ final class MergeQueuePage: NSView {
     static let title = "Merge queue"
     private let scroller = NSScrollView()
     private let document = QueueDocument()
-    private let rule = QueueRule()
-    private let head = NSTextField(labelWithString: "")
-    private let tail = NSTextField(labelWithString: "")
-    private let waiting = NSTextField(wrappingLabelWithString: "")
-    private let logScroller = NSScrollView()
-    private let logText = NSTextView()
     private var shown: [QueueEntry]?
     private var picked: String?
-    private var log: QueueLog?
-    private var hosted: PaneView?
-    private var asked: String?
-    private var body = NSRect.zero
     var onTakeOut: ((String) -> Void)?
     var onResume: ((String) -> Void)?
     var onPick: (() -> Void)?
-    var onLog: ((String) -> Void)?
+    var onFocus: (() -> Void)?
     let motion = RowAnimator("queue")
     private var fixtures: [(key: String, view: NSView)] = []
 
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        motion.appeared()
-    }
-
-    override func viewDidUnhide() {
-        super.viewDidUnhide()
-        motion.appeared(catchingUp: true)
+        if window != nil { motion.appeared(catchingUp: shown != nil) }
     }
 
     override init(frame frameRect: NSRect) {
@@ -127,27 +180,6 @@ final class MergeQueuePage: NSView {
         scroller.hasVerticalScroller = true
         scroller.documentView = document
         addSubview(scroller)
-        addSubview(rule)
-        for field in [head, tail] {
-            field.font = .systemFont(ofSize: 12)
-            field.textColor = .secondaryLabelColor
-            field.lineBreakMode = .byTruncatingTail
-            addSubview(field)
-        }
-        waiting.alignment = .center
-        waiting.textColor = .secondaryLabelColor
-        waiting.font = .systemFont(ofSize: 13)
-        addSubview(waiting)
-        logText.isEditable = false
-        logText.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        logText.textContainerInset = NSSize(width: 12, height: 10)
-        logText.drawsBackground = false
-        logText.autoresizingMask = [.width]
-        logText.isVerticallyResizable = true
-        logScroller.drawsBackground = false
-        logScroller.hasVerticalScroller = true
-        logScroller.documentView = logText
-        addSubview(logScroller)
         paint()
     }
 
@@ -162,14 +194,31 @@ final class MergeQueuePage: NSView {
 
     var entries: [QueueEntry] { shown ?? [] }
     var selected: QueueEntry? { entries.first { $0.id == picked } ?? entries.first }
-    var wantedTerminal: String? { isHidden || selected?.needs != nil ? nil : selected?.terminal }
-    var hostedTerminal: String? { hosted?.superview === self ? hosted?.id : nil }
-    var detail: String { head.stringValue }
-    var logShown: String? { logScroller.isHidden ? nil : logText.string }
-    var waitingText: String? { waiting.isHidden ? nil : waiting.stringValue }
+
+    var endedShown: (entry: String, path: String, version: String)? {
+        guard let entry = selected, entry.live, entry.sectioned, let kept = entry.kept else { return nil }
+        if case .log = entryShown { return nil }
+        return (entry.id, kept, entry.outputOf ?? "")
+    }
+
+    var entryShown: QueueShown {
+        guard let entry = selected else { return .note(shown == nil ? "" : "Nothing is merging. Tell a ready task's agent to merge and it shows here.") }
+        switch entry.state {
+        case "testing" where entry.needs != nil:
+            return entry.asks.map { .doc(entry.id, $0) } ?? .note(entry.told ?? entry.needs ?? "")
+        case "testing", "landing":
+            if let terminal = entry.terminal { return .terminal(terminal) }
+            if entry.state == "landing" { return .note(entry.why.map { "Its pipeline is done. It waits to land: \($0)" } ?? "Its pipeline is done. It's landing.") }
+            return .note("Its terminal shows here once \(entry.doing) starts, or when it runs a command it asked for.")
+        case "queued":
+            return .note(entry.after.map { "Waiting. Its pipeline starts once \u{201C}\($0)\u{201D} lands or fails, and its terminal shows here." } ?? "Waiting. Its pipeline starts next, and its terminal shows here.")
+        default:
+            return entry.kept.map { .log(entry.id, $0) } ?? .note([entry.state == "failed" ? entry.why : nil, "It kept no answer and no log."].compactMap { $0 }.joined(separator: "\n\n"))
+        }
+    }
 
     func center(of entry: String, takeOut: Bool = false, resume: Bool = false) -> NSPoint? {
-        guard let row = document.subviews.compactMap({ $0 as? QueueRowView }).first(where: { $0.entry.id == entry || $0.entry.task == entry }) else { return nil }
+        guard window != nil, let row = document.subviews.compactMap({ $0 as? QueueRowView }).first(where: { $0.entry.id == entry || $0.entry.task == entry }) else { return nil }
         if resume, row.entry.needs == nil { return nil }
         document.scrollToVisible(row.frame)
         return row.convert(resume ? row.resumeCenter : takeOut ? row.takeOutCenter : NSPoint(x: 40, y: row.bounds.midY), to: nil)
@@ -195,21 +244,26 @@ final class MergeQueuePage: NSView {
         onPick?()
     }
 
-    func show(log: QueueLog) {
-        self.log = log
-        asked = nil
-        layDetail()
+    private func step(_ by: Int) {
+        let order = entries.filter(\.live) + entries.filter { !$0.live }
+        guard let at = order.firstIndex(where: { $0.id == selected?.id }), order.indices.contains(at + by) else { return }
+        pick(order[at + by].id)
+        if let row = document.subviews.compactMap({ $0 as? QueueRowView }).first(where: { $0.entry.id == picked }) { document.scrollToVisible(row.frame) }
     }
 
-    func host(_ view: PaneView?) {
-        if hosted !== view, hosted?.superview === self { hosted?.removeFromSuperview() }
-        hosted = view
-        guard let view else { return }
-        if view.superview !== self { addSubview(view) }
-        view.grip.isHidden = true
-        view.focused = false
-        view.autoresizingMask = []
-        view.frame = body
+    override func becomeFirstResponder() -> Bool {
+        onFocus?()
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 125: step(1)
+        case 126: step(-1)
+        default: super.keyDown(with: event)
+        }
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
@@ -249,7 +303,7 @@ final class MergeQueuePage: NSView {
         let at = live.first.flatMap { QueueEntry.short($0.base) }.map { " \($0)" } ?? ""
         y = header("Merging", detail: "into \(main)\(at)", count: live.isEmpty ? "" : "\(live.count) in line", y: y, left: left, width: width)
         if live.isEmpty {
-            let none = label(shown == nil ? "Loading…" : "Nothing is merging.", color: .secondaryLabelColor)
+            let none = label(shown == nil ? "Loading\u{2026}" : "Nothing is merging.", color: .secondaryLabelColor)
             none.frame.origin = NSPoint(x: left, y: y + 4)
             fixtures.append(("none", none))
             y += none.frame.height + 12
@@ -259,7 +313,11 @@ final class MergeQueuePage: NSView {
                 y = header("Recent", detail: "", count: "landed or failed", y: y + 16, left: left, width: width)
             }
             let row = QueueRowView(entry: entry, width: width + 20, selected: entry.id == chosen)
-            row.onPick = { [weak self] in self?.pick(entry.id) }
+            row.onPick = { [weak self] in
+                guard let self else { return }
+                window?.makeFirstResponder(self)
+                pick(entry.id)
+            }
             row.onTakeOut = { [weak self] in self?.onTakeOut?(entry.task) }
             row.onResume = { [weak self] in entry.run.map { self?.onResume?($0) } }
             row.frame.origin = NSPoint(x: left - 10, y: y)
@@ -268,89 +326,15 @@ final class MergeQueuePage: NSView {
             y += row.frame.height
         }
         y += 12
-        let list = min(y, (bounds.height * 0.56).rounded())
-        scroller.frame = NSRect(x: 0, y: 0, width: bounds.width, height: list)
-        document.frame = NSRect(x: 0, y: 0, width: scroller.contentSize.width, height: max(y, list))
-        rule.frame = NSRect(x: 0, y: list, width: bounds.width, height: 1)
+        scroller.frame = bounds
+        document.frame = NSRect(x: 0, y: 0, width: scroller.contentSize.width, height: max(y, bounds.height))
         if shown != nil { motion.update(document, rows: rows, fixtures: fixtures) }
         old.forEach { $0.removeFromSuperview() }
-        layDetail()
-    }
-
-    private func layDetail() {
-        let top = rule.frame.maxY
-        let entry = selected
-        let bar: CGFloat = entry == nil ? 0 : 30
-        body = NSRect(x: 0, y: top + bar, width: bounds.width, height: max(0, bounds.height - top - bar))
-        var left = "", right = "", wait: String?, text: String?
-        if let entry {
-            switch entry.state {
-            case "testing" where entry.needs != nil:
-                left = "Needs you · " + [entry.name, entry.branch].compactMap { $0 }.joined(separator: " · ")
-                right = "paused"
-                text = [entry.told ?? entry.needs, "Resume carries it on as it is. To answer it in words, run: kanna run resume \(entry.run ?? "RUN") \"…\"\nTake out sends the task back to the Shelf. The entries behind it wait until one of those."].compactMap { $0 }.joined(separator: "\n\n")
-            case "testing", "landing":
-                left = ([entry.state == "landing" ? "Landing" : entry.doing.prefix(1).uppercased() + entry.doing.dropFirst()] + [entry.name, entry.branch].compactMap { $0 }).joined(separator: " · ")
-                right = entry.state == "landing" ? "landing" : ["running", QueueEntry.clock(from: entry.since)].compactMap { $0 }.joined(separator: " · ")
-                if entry.terminal == nil { wait = entry.state == "landing" ? (entry.why.map { "Its pipeline is done. It waits to land: \($0)" } ?? "Its pipeline is done. It's landing.") : "Its terminal shows here once \(entry.doing) starts, or when it runs a command it asked for." }
-            case "queued":
-                left = [entry.name, entry.branch].compactMap { $0 }.joined(separator: " · ")
-                right = "waiting"
-                wait = entry.after.map { "Waiting. Its pipeline starts once \u{201C}\($0)\u{201D} lands or fails, and its terminal shows here." } ?? "Waiting. Its pipeline starts next, and its terminal shows here."
-            default:
-                left = ((entry.answered ? "Answers and \(entry.log) · " : "\(entry.log) · ") + [entry.name, entry.branch].compactMap { $0 }.joined(separator: " · "))
-                right = entry.state == "failed" ? "failed \(DeskTask.ago(entry.endedAt))" : "landed \(DeskTask.ago(entry.endedAt))"
-                if log?.id == entry.id {
-                    let parts = [log?.note ?? (entry.state == "failed" ? entry.why : nil), log?.text.map { "──────── \(entry.log) ────────\n\($0)" }].compactMap { $0 }
-                    text = parts.isEmpty ? "It kept no answer and no log." : parts.joined(separator: "\n\n")
-                } else {
-                    wait = "Loading its log…"
-                    if asked != entry.id {
-                        asked = entry.id
-                        onLog?(entry.id)
-                    }
-                }
-            }
-        } else {
-            wait = shown == nil ? "" : "Nothing is merging. Tell a ready task's agent to merge and it shows here."
-        }
-        head.stringValue = left
-        tail.stringValue = right
-        tail.sizeToFit()
-        tail.frame.origin = NSPoint(x: bounds.width - tail.frame.width - 14, y: top + 7)
-        head.frame = NSRect(x: 14, y: top + 7, width: max(0, tail.frame.minX - 26), height: 16)
-        head.isHidden = entry == nil
-        tail.isHidden = entry == nil
-        waiting.isHidden = wait == nil
-        if let wait {
-            waiting.stringValue = wait
-            let size = waiting.sizeThatFits(NSSize(width: max(100, body.width - 120), height: .greatestFiniteMagnitude))
-            waiting.frame = NSRect(x: ((body.width - size.width) / 2).rounded(), y: body.minY + ((body.height - size.height) / 2).rounded(), width: size.width, height: size.height)
-        }
-        logScroller.isHidden = text == nil
-        logScroller.frame = body
-        if let text, logText.string != text {
-            logText.string = text
-            logText.textColor = .labelColor
-            logText.frame.size.width = logScroller.contentSize.width
-        }
-        if entry?.terminal == nil || entry?.needs != nil, hosted?.superview === self {
-            hosted?.removeFromSuperview()
-            hosted = nil
-        }
-        hosted?.frame = body
     }
 }
 
 private final class QueueDocument: NSView {
     override var isFlipped: Bool { true }
-}
-
-private final class QueueRule: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
-        bounds.fill()
-    }
 }
 
 @MainActor

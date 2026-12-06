@@ -1222,6 +1222,8 @@ exec sh bin/unit
 TEST
   cat >"$repo/judge.sh" <<'JUDGE'
 log="$(ls -t .kanna/tmp/stage-*.log | head -1)"
+echo "judge reads $(basename "$log") on $(git branch --show-current)"
+[ -e slow-judge ] && [ ! -e .kanna/tmp/judged-slowly ] && { touch .kanna/tmp/judged-slowly; sleep 30; }
 here="$(git branch --show-current)" mine="" others="" failing="$(tr -d '\r' <"$log" | sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p')"
 [ -n "$failing" ] || { printf 'the tests fail before naming a test\n%s\n' "$(tail -3 "$log")" >"$KANNA_ANSWER"; exec "$KANNA_CLI" run done fail; }
 if [ -e waits ] && [ ! -e .kanna/tmp/waited ]; then
@@ -1264,6 +1266,7 @@ t() { [ -z "$alone" ] || [ "$alone" = "$1" ]; }
 failed=0 out=""
 echo "running tests"
 if t steady; then echo "test steady ... ok"; fi
+if [ -z "$alone" ] && [ -e broken ]; then seq 14000 | sed 's/.*/test noise_& ... ok/'; fi
 if t known_broken && [ -e known-broken ]; then echo "test known_broken ... FAILED"; failed=1; fi
 if t broken_thing && [ -e broken ]; then echo "test broken_thing ... FAILED"; failed=1; out="---- broken_thing stdout ----
 FAILED: broken is here"; fi
@@ -1295,7 +1298,7 @@ UNIT
   check wait_for 10 eval '[[ "$(desk pages)" == '"'"'["Desk", "Machines", "Builds", "Stats", "Schedules", "Merge queue"]'"'"' ]]' || { echo "merge_queue: the Desk view's fixed tabs"; desk pages; return 1; }
   commit "$a" sh -c 'echo a >a.txt && touch slow' || { echo "merge_queue line $LINENO"; return 1; }
   commit "$b" sh -c 'echo b >b.txt && touch needs-a.txt' || { echo "merge_queue line $LINENO"; return 1; }
-  commit "$c" sh -c 'echo c >c.txt && touch broken' || { echo "merge_queue line $LINENO"; return 1; }
+  commit "$c" sh -c 'echo c >c.txt && touch broken slow-judge' || { echo "merge_queue line $LINENO"; return 1; }
   commit "$d" sh -c 'echo dee >shared.txt' || { echo "merge_queue line $LINENO"; return 1; }
   commit "$e" sh -c 'echo e >e.txt && touch flaky' || { echo "merge_queue line $LINENO"; return 1; }
   commit "$f" sh -c 'echo f >f.txt && touch waits' || { echo "merge_queue line $LINENO"; return 1; }
@@ -1331,6 +1334,25 @@ UNIT
   check wait_for 5 eval '[[ "$(desk queuePicked)" == "$b" && "$(desk queueTerminal)" == None && "$(desk queueWaiting)" == *"once “A” lands or fails"* ]]' || { echo "merge_queue: clicking B shows: $(desk queuePicked), $(desk queueTerminal), $(desk queueWaiting)"; return 1; }
   click "\"queue\":\"$a\"" || { echo "merge_queue: no row for A to click"; return 1; }
   check wait_for 5 eval '[[ "$(desk queueTerminal)" == "$tester" ]]' || { echo "merge_queue: clicking A didn't show its tester's terminal again: $(desk queueTerminal)"; return 1; }
+  local lead; lead="$(desk lead)"
+  split() { desk window.root | python3 -c 'import json, sys
+def flat(n): return [n["pane"] + ":" + n["type"]] if "pane" in n else [p for c in n["children"] for p in flat(c)]
+r = json.load(sys.stdin); print(r.get("split"), " ".join(flat(r)))'; }
+  check wait_for 10 eval '[[ -n "$(desk queueEnded | grep -v None)" ]]' || { echo "merge_queue: A's merge ended, but its output isn't above A's tests: $(desk queuePanes)"; return 1; }
+  local aended; aended="$(desk queueEnded)"
+  check wait_for 5 eval '[[ "$(desk queuePanes.panes)" == "[\"queue-$dw\", \"$aended\", \"$tester\"]" && "$(split)" == "column queue-$dw:queue $aended:term $tester:term" && "$(desk queueEndedLog)" == "──────── merging · passed ────────"* ]]' || { echo "merge_queue: the tab's two panes aren't the window's split: $(desk queuePanes), $(desk window.root)"; return 1; }
+  lit() { [[ "$(desk key)" == True ]] && echo "[\"$1\"]" || echo "[]"; }
+  check test "$(desk window.focused) $(desk highlighted) $(desk keyboard)" == "queue-$dw $(lit "queue-$dw") queue-$dw" || { echo "merge_queue: clicking a row didn't focus the entries' pane: $(desk window.focused) $(desk highlighted) $(desk keyboard)"; return 1; }
+  key down; check test "$(desk queuePicked) $(desk queueTerminal) $(desk keyboard)" == "$b None queue-$dw" || { echo "merge_queue: the down arrow in the entries' pane didn't pick B: $(desk queuePicked), $(desk queueTerminal), $(desk keyboard)"; return 1; }
+  key up; check wait_for 5 eval '[[ "$(desk queuePicked) $(desk queueTerminal)" == "$a $tester" ]]' || { echo "merge_queue: the up arrow didn't pick A again: $(desk queuePicked), $(desk queueTerminal)"; return 1; }
+  key "cmd+]"; check test "$(desk window.focused) $(desk keyboard)" == "$aended $aended" || { echo "merge_queue: Next Pane from the entries didn't focus the stages that ended: $(desk window.focused) $(desk keyboard)"; return 1; }
+  key "cmd+]"; check test "$(desk window.focused) $(desk highlighted) $(desk keyboard) $(desk queueReadOnly)" == "$tester $(lit "$tester") $tester True" || { echo "merge_queue: Next Pane from the entries didn't focus A's terminal: $(desk window.focused) $(desk highlighted) $(desk keyboard) $(desk queueReadOnly)"; return 1; }
+  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"zzqueuetyped"}}' >/dev/null; sleep 0.5
+  ! shows "$tester" zzqueuetyped || { echo "merge_queue: typing in the tab reached A's tests"; kanna read "$tester"; return 1; }
+  key cmd+shift+return; check wait_for 5 eval '[[ "$(desk window.zoomed) $(desk window.root.pane)" == "$tester $tester" ]]' || { echo "merge_queue: zoom on A's terminal shows: $(desk window.zoomed), $(desk window.root)"; return 1; }
+  key "cmd+]"; check wait_for 5 eval '[[ "$(desk window.zoomed) $(desk window.focused) $(desk window.root)" == "$lead $lead None" ]]' || { echo "merge_queue: Next Pane with zoom on didn't show the planner: $(desk window.zoomed), $(desk window.focused), $(desk window.root)"; return 1; }
+  key cmd+shift+return; check wait_for 5 eval '[[ "$(desk window.zoomed) $(desk window.focused) $(split)" == "None $lead column queue-$dw:queue $aended:term $tester:term" ]]' || { echo "merge_queue: zoom off didn't bring the panes back: $(desk window.zoomed), $(desk window.focused), $(desk window.root)"; return 1; }
+  key "cmd+["; check test "$(desk window.focused)" == "$tester" || { echo "merge_queue: Previous Pane from the planner didn't focus A's terminal: $(desk window.focused)"; return 1; }
   stop_daemon; start_daemon || { echo "merge_queue: the daemon didn't come back"; return 1; }
   check wait_for 60 eval '[[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select group_concat(state) from (select state from merge_queue order by queued_at)")" == landed,landed ]]' || { echo "merge_queue: A and B didn't land: $(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select task, state, doc from merge_queue")"; tail -40 "$out/daemon.log"; return 1; }
   local subjects; subjects="$(git -C "$repo" log --first-parent --format=%s main | head -3 | tr '\n' '|')"
@@ -1354,6 +1376,17 @@ UNIT
   said="$(in_repo task merge "$c" 2>&1)" || { echo "merge_queue: C didn't go into the queue: $said"; return 1; }
   said="$(in_repo task merge "$f" 2>&1)" || { echo "merge_queue: F didn't go into the queue: $said"; return 1; }
   said="$(in_repo task merge "$e" 2>&1)" || { echo "merge_queue: E didn't go into the queue: $said"; return 1; }
+  click '"page":"Merge queue"' || { echo "merge_queue line $LINENO"; return 1; }
+  check wait_for 10 click "\"queue\":\"$c\"" || { echo "merge_queue: no row for C to click"; return 1; }
+  local judge_of_c="select terminal from run_stages where stage = 'judge' and run = (select run from merge_queue where task = '$c') order by id desc limit 1"
+  check wait_for 60 eval '[[ -n "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "$judge_of_c")" && "$(desk queueTerminal)" == "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "$judge_of_c")" ]]' || { echo "merge_queue: C's judge never showed in the tab: $(desk queueTerminal), $(desk queueWaiting)"; return 1; }
+  local cjudge; cjudge="$(desk queueTerminal)"
+  check wait_for 10 eval '[[ "$(desk window.root.children.1.children.1.pane)" == "$cjudge" && "$(desk queueEndedLog)" == "──────── merging · passed ────────"*"testing · failed ────────"$'"'"'\n'"'"'"running tests"$'"'"'\n'"'"'"test steady ... ok"* ]]' || { echo "merge_queue: while C's judge works, the tab doesn't show C's tests from their first line above it: $(desk window.root) $(desk queueEndedLog | head -c 400)"; return 1; }
+  check wait_for 10 shows "$cjudge" "When you" || { echo "merge_queue: C's judge isn't at work"; kanna read "$cjudge"; return 1; }
+  terminal selection "{\"pane\":\"$cjudge\",\"action\":\"select_all\"}" >/dev/null && sleep 3
+  check test "$(desk keyboard)" == "$cjudge" || { echo "merge_queue: the hosted judge's terminal lost the keyboard to $(desk keyboard) after the tab refreshed"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"key\":\"cmd+c\",\"window\":\"$dw\"}}" >/dev/null
+  check wait_for 5 eval 'terminal clipboard "{\"pane\":\"$cjudge\"}" | grep -q "When you"' || { echo "merge_queue: Copy in the judge's terminal on the tab copied: $(terminal clipboard "{\"pane\":\"$cjudge\"}")"; return 1; }
   check wait_for 60 eval '[[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '"'$c'"'")" == failed ]]' || { echo "merge_queue: C's failing tests didn't fail it"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id, task, state, run, doc from merge_queue"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id, state, outcome, doc from runs"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select run, stage, verdict, terminal, doc from run_stages"; in_repo task list; ls "$KANNA_STATE_DIR"; return 1; }
   ! git -C "$repo" merge-base --is-ancestor "$(git -C "$(wt $c)" rev-parse HEAD)" main || { echo "merge_queue: the failed entry landed on main"; return 1; }
   listed="$(in_repo task list)"
@@ -1374,19 +1407,35 @@ UNIT
   grep -qE " F +needs you +1st · judge stopped without reporting · kanna run resume $frun" <<<"$listed" && grep -qE " E +queued " <<<"$listed" || { echo "merge_queue: the list doesn't show F waiting on you, with E behind it:"; echo "$listed"; return 1; }
   [[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select json_extract(doc, '$.told') from merge_queue where task = '$f'")" == *"judge's turn ended without it reporting it was done or what it needs, again after Kanna carried it on once to report"*"Anything it left running in its own shell ended with it."*"kanna run resume $frun"* ]] || { echo "merge_queue: F's entry doesn't say what happened to its judge"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select doc from merge_queue where task = '$f'"; return 1; }
   click '"page":"Merge queue"' && check wait_for 10 eval '[[ "$(desk queue | python3 -c "import json, sys; print([e[\"said\"].split(\" · \")[:2] for e in json.load(sys.stdin) if e[\"needs\"]])")" == "[['"'"'needs you'"'"', '"'"'judge stopped without reporting'"'"']]" ]]' || { echo "merge_queue: the tab doesn't show F as needing you: $(desk queue)"; return 1; }
-  click "\"queue\":\"$f\"" && check wait_for 5 eval '[[ "$(desk queueTerminal)" == None && "$(desk queueLog)" == *"Its screen ended:"*"Resume carries it on"* ]]' || { echo "merge_queue: picking the paused F shows: $(desk queueTerminal), $(desk queueLog)"; return 1; }
+  click "\"queue\":\"$f\"" && check wait_for 10 eval '[[ "$(desk queueTerminal)" == None && "$(desk window.root.children.1.children.1.type)" == md && "$(desk queueDoc)" == "F needs you"*"Its screen ended:"*"Resume carries it on as it is"* && "$(desk queueEndedLog)" == *"testing · failed ────────"$'"'"'\n'"'"'"running tests"*"judging a failure · paused ────────"* ]]' || { echo "merge_queue: picking the paused F shows: $(desk queuePanes), $(desk window.root), $(desk queueDoc | tr '\n' '|'), $(desk queueEndedLog | head -c 600)"; return 1; }
   check wait_for 20 eval 'said="$(in_repo run resume "$frun" "mock: run sh judge.sh" 2>&1)"' || { echo "merge_queue: F's run didn't resume: $said"; return 1; }
   check wait_for 60 eval '[[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state || '"' '"' || json_extract(doc, '"'"'$.answers[0].answer'"'"') || '"' '"' || ifnull(json_extract(doc, '"'"'$.needs'"'"'), '"'-'"') from merge_queue where task = '"'$f'"'")" == "landed tests fail, none of them the branch'"'"'s: known_broken fails on main too -" ]]' || { echo "merge_queue: F, resumed, didn't land on its judge's pass"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id, task, state, run, doc from merge_queue where task = '$f'"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select what, by, doc from run_events where run = '$frun'"; tail -40 "$out/daemon.log"; return 1; }
   click '"page":"Desk"' && check wait_for 5 eval '[[ "$(desk page)" == True && "$(desk queuePage)" == False ]]' || { echo "merge_queue: the Desk tab didn't come back"; return 1; }
   check wait_for 10 click "\"shelfLog\":\"$c\"" || { echo "merge_queue: C's Shelf row has no Log"; desk shelf; return 1; }
-  check wait_for 10 eval '[[ "$(desk queuePage)" == True && "$(desk queuePicked)" == "$c" && "$(desk queueLog)" == "broken_thing fails: the branch broke it"*"test broken_thing ... FAILED"* ]]' || { echo "merge_queue: C's Log shows: $(desk queuePage), $(desk queuePicked), $(desk queueLog)"; return 1; }
+  check wait_for 10 eval '[[ "$(desk queuePage)" == True && "$(desk queuePicked)" == "$c" && "$(desk window.root.children.1.type)" == term && "$(desk queueTerminal)" == None && "$(desk queueReadOnly)" == True && "$(desk queueLog)" == *"test noise_14000 ... ok"*"test broken_thing ... FAILED"*"judging a failure · failed ────────"*"judge reads"*"RUN_DONE"* ]]' || { echo "merge_queue: C's Log shows: $(desk queuePage), $(desk queuePicked), $(desk queuePanes), $(desk queueLog | tail -c 600), $(desk queueWaiting)"; return 1; }
+  check wait_for 10 eval '[[ "$(desk queueTop)" == "──────── judging a failure · failed ────────"$'"'"'\n'"'"'"broken_thing fails: the branch broke it"*"testing · failed ────────"$'"'"'\n'"'"'"running tests"$'"'"'\n'"'"'"test steady ... ok"* ]]' || { echo "merge_queue: C's log doesn't open at its top, the judge's answer, then the tests from their first line: $(desk queueTop | head -c 600)"; return 1; }
+  local clog planner; clog="$(desk queuePanes.entry)" planner="$(desk lead)"
+  key "cmd+]"; key "cmd+]"; check wait_for 5 eval '[[ "$(desk window.focused) $(desk keyboard)" == "$clog $clog" ]]' || { echo "merge_queue: Next Pane didn't reach C's log: $(desk window.focused) $(desk keyboard)"; return 1; }
+  raw '{"id":1,"cmd":"debug.terminal","args":{"action":"select_all"}}' >/dev/null && sleep 3
+  check test "$(desk keyboard)" == "$clog" || { echo "merge_queue: C's log lost the keyboard to $(desk keyboard) after the tab refreshed"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"key\":\"cmd+c\",\"window\":\"$dw\"}}" >/dev/null
+  check wait_for 5 eval '[[ "$(terminal clipboard "{\"pane\":\"$planner\"}")" == *$'"'"'\n'"'"'"test noise_7000 ... ok"$'"'"'\n'"'"'* ]]' || { echo "merge_queue: Copy in C's log on the tab copied: $(terminal clipboard "{\"pane\":\"$planner\"}" | head -c 300)"; return 1; }
+  local cli; cli="$(in_repo queue log "$c" --stage testing 2>&1)"
+  [[ "$(sed -n 2p <<<"$cli")" == "running tests" && "$(grep -c '^test noise_' <<<"$cli")" == 14000 && "$cli" == *"test broken_thing ... FAILED"* ]] || { echo "merge_queue: kanna queue log --stage testing for C printed: $(head -3 <<<"$cli") … $(grep -c '^test noise_' <<<"$cli") noise lines"; return 1; }
+  cli="$(in_repo queue log "$c" --stage judge)"
+  [[ "$cli" == "──────── judging a failure · failed ────────"*"judge reads"* ]] || { echo "merge_queue: kanna queue log --stage judge for C printed: $cli"; return 1; }
+  check test "$(in_repo queue log "$c" | wc -c)" -gt 300000 || { echo "merge_queue: kanna queue log for C isn't whole"; return 1; }
   check wait_for 60 eval '[[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '"'$e'"'")" == landed ]]' || { echo "merge_queue: E, queued behind the failed C, didn't land"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id, task, state, run, doc from merge_queue"; tail -30 "$out/daemon.log"; return 1; }
   local note; note="$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select json_extract(doc, '$.answers[0].verdict') || ' | ' || json_extract(doc, '$.answers[0].answer') from merge_queue where task = '$e'")"
   [[ "$note" == "pass | tests fail, none of them the branch's: known_broken fails on main too, flaky_thing passes alone" ]] || { echo "merge_queue: E landed with verdict | note: $note"; return 1; }
   check test "$(git -C "$repo" log -1 --first-parent --format=%s main)" == "Merge branch '$e': E" || { echo "merge_queue: E isn't main's head"; return 1; }
   check wait_for 10 eval '[[ "$(entries)" == "$e:landed $f:landed $c:failed $d:landed $b:landed $a:landed" && "$(desk queueCount)" == None ]]' || { echo "merge_queue: after E landed the tab lists: $(entries), counting $(desk queueCount)"; return 1; }
   click "\"queue\":\"$e\"" || { echo "merge_queue: no row for E to click"; return 1; }
-  check wait_for 10 eval '[[ "$(desk queueLog)" == "judging a failure:"*"tests fail, none of them the branch'"'"'s:"*"test known_broken ... FAILED"* ]]' || { echo "merge_queue: the landed E's log shows: $(desk queueLog)"; return 1; }
+  check wait_for 10 eval '[[ "$(desk queueLog)" == *"judging a failure · passed ────────"*"tests fail, none of them the branch'"'"'s:"*"test known_broken ... FAILED"* ]]' || { echo "merge_queue: the landed E's log shows: $(desk queueLog)"; return 1; }
+  drag "{\"divider\":\"queue-$dw\",\"at\":0.3333}"
+  check wait_for 5 eval '[[ "$(desk queueShare)" == 0.3333* ]]' || { echo "merge_queue: dragging the tab's divider to a third left it at $(desk queueShare): $last_drag"; return 1; }
+  sleep 1; stop_app; start_app || { echo "merge_queue line $LINENO"; return 1; }
+  check wait_for 15 eval '[[ "$(desk queuePage)" == True && "$(desk queueShare)" == 0.3333* && "$(desk window.root.children.0.size)" == 0.3333* && "$(entries)" == "$e:landed $f:landed $c:failed $d:landed $b:landed $a:landed" ]]' || { echo "merge_queue: after a relaunch the tab shows: $(desk queuePage), $(desk queueShare), $(desk window.root), $(entries)"; return 1; }
   check test "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select outcome from runs where id = (select run from merge_queue where task = '$c')")" == failed || { echo "merge_queue: C's failed run isn't recorded as failed"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id, state, outcome, doc from runs"; return 1; }
   check test "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select group_concat(stage || ':' || kind || ':' || verdict, ' ') from (select * from run_stages where run in (select run from merge_queue where task in ('$c', '$e')) order by id)")" == "merge:run:pass test:run:fail judge:agent:fail merge:run:pass test:run:fail judge:agent:pass" || { echo "merge_queue: C and E, whose tests fail, didn't each go from the tests to the judge"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select run, stage, kind, verdict from run_stages"; return 1; }
   local builds; builds="$(cat "$repo/.kanna-worktrees/merge-queue/target/builds")"
