@@ -67,7 +67,7 @@ sequenceDiagram
 
 - **Seed:** your main checkout's branch, whole, and only that. The VM's clone sits at the same place under `~/.kanna-v4/repos`, with your git name and email, and an `origin` that names the project and carries no credential: the agent commits, and nothing there can push.
 - **Starting:** this is [task transfer](task-transfer.md)'s path with no handoff (`fresh`): your permission to start the task goes to the VM with the bundle, and the agent starts from the task's first message. The task leaves your Shelf and shows in `kanna task list` as on `cloud`.
-- **Done, from anywhere:** `kanna task done` on your Mac, Done in the app, or the agent itself. The VM packs the worktree (uncommitted work included, as a `kanna: work in progress` commit on the branch) and sends what you lack.
+- **Done, from anywhere:** `kanna task done` on your Mac, Done in the app, or the agent itself. The VM packs the worktree (uncommitted work included, as a `kanna: work in progress` commit on the branch) and sends what you lack. `kanna task done` says so: `task-3f9a is done: its branch task-3f9a came home, and its VM is being released`.
 - **Landing:** the branch keeps its name. If that's your clone's own branch, one checked out, or one it can't fast-forward, it lands as `cloud/TASK` and nothing of yours moves.
 - **Failing:** a VM that can't be made, or a voucher that doesn't check, leaves the task stopped on your Shelf saying why. A task that doesn't reach its VM in 2 minutes stays with you and its VM is released. A release that fails is tried again every 30 s.
 
