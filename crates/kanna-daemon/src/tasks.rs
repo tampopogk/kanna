@@ -516,13 +516,14 @@ struct Agent {
     resume: &'static str,
     find: Option<fn(&Path) -> Option<String>>,
     compact: Option<&'static str>,
+    kanna_messages_only: Option<&'static str>,
 }
 
 const AGENTS: &[Agent] = &[
-    Agent { names: &["claude"], unprompted: Some("--dangerously-skip-permissions"), prompt: None, named: Some("--session-id"), resume: "--resume", find: None, compact: None },
-    Agent { names: &["codex"], unprompted: Some("--yolo"), prompt: None, named: None, resume: "resume", find: Some(codex_session), compact: Some("-c model_auto_compact_token_limit=") },
-    Agent { names: &["opencode"], unprompted: None, prompt: Some("--prompt"), named: None, resume: "--session", find: Some(opencode_session), compact: None },
-    Agent { names: &["agy", "antigravity"], unprompted: Some("--dangerously-skip-permissions"), prompt: Some("-i"), named: None, resume: "--conversation", find: None, compact: None },
+    Agent { names: &["claude"], unprompted: Some("--dangerously-skip-permissions"), prompt: None, named: Some("--session-id"), resume: "--resume", find: None, compact: None, kanna_messages_only: Some("--disallowedTools=SendMessage") },
+    Agent { names: &["codex"], unprompted: Some("--yolo"), prompt: None, named: None, resume: "resume", find: Some(codex_session), compact: Some("-c model_auto_compact_token_limit="), kanna_messages_only: None },
+    Agent { names: &["opencode"], unprompted: None, prompt: Some("--prompt"), named: None, resume: "--session", find: Some(opencode_session), compact: None, kanna_messages_only: None },
+    Agent { names: &["agy", "antigravity"], unprompted: Some("--dangerously-skip-permissions"), prompt: Some("-i"), named: None, resume: "--conversation", find: None, compact: None, kanna_messages_only: None },
 ];
 
 fn agent(command: &str) -> Option<&'static Agent> {
@@ -642,9 +643,13 @@ const ASKING: &[&str] = &["--dangerously-skip-permissions", "--yolo", "--permiss
 fn asking(agent: &str, prompts: Prompts) -> String {
     let agent = agent.trim();
     let chooses = agent.split_whitespace().skip(1).any(|w| ASKING.contains(&w.split('=').next().unwrap_or(w)));
-    match self::agent(agent).and_then(|a| a.unprompted) {
+    let line = match self::agent(agent).and_then(|a| a.unprompted) {
         Some(flag) if prompts == Prompts::Skip && !chooses => format!("{agent} {flag}"),
         _ => agent.to_string(),
+    };
+    match self::agent(agent).and_then(|a| a.kanna_messages_only) {
+        Some(flag) => format!("{line} {flag}"),
+        None => line,
     }
 }
 
@@ -5914,13 +5919,13 @@ mod tests {
         let mut entry = Entry { id: "task-1dfb12c2".into(), name: None, message: Some("go".into()), repo: "/r".into(), by: None, made_at: 0.0, agent: "/bin/claude".into(), folder: None, session: None, held: None, ..Default::default() };
         let id = uuid().unwrap();
         assert!(id.len() == 36 && id.chars().nth(14) == Some('4'), "{id}");
-        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --session-id {id} {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(Some("go"))));
         entry.folder = Some("/r/.kanna-worktrees/task-0000c0de".into());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions {}", told_task(Some("go"))), "a task with no session of its own starts fresh");
-        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --session-id {id} {}", told_task(Some("go"))), "and names the session it starts");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage {}", told_task(Some("go"))), "a task with no session of its own starts fresh");
+        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(Some("go"))), "and names the session it starts");
         entry.session = Some(id.clone());
         let told = told_task(entry.message.as_deref());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --resume '{id}' || /bin/claude --dangerously-skip-permissions --session-id '{id}' {told}"), "claude refuses the second if the first found a conversation");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume '{id}' || /bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id '{id}' {told}"), "claude refuses the second if the first found a conversation");
     }
 
     fn started(agent: &str) -> Entry {
@@ -6004,12 +6009,12 @@ mod tests {
     #[test]
     fn a_task_s_agent_asks_permission_unless_you_said_to_skip_it() {
         let mut entry = started("/bin/claude");
-        assert_eq!(entry.command_with(Some("u"), Prompts::Ask), format!("/bin/claude --session-id u {}", told_task(Some("go"))));
-        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --session-id u {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Ask), format!("/bin/claude --disallowedTools=SendMessage --session-id u {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id u {}", told_task(Some("go"))));
         entry.agent = "codex".into();
         assert_eq!(entry.command_with(None, Prompts::Ask), format!("codex --no-daemon {}", told_task(Some("go"))));
         entry.agent = "claude --permission-mode plan".into();
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("claude --permission-mode plan {}", told_task(Some("go"))), "a command that picks its own mode keeps it");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("claude --permission-mode plan --disallowedTools=SendMessage {}", told_task(Some("go"))), "a command that picks its own mode keeps it");
     }
 
 
@@ -6037,29 +6042,29 @@ mod tests {
         let names: Vec<&str> = agents.iter().map(|(n, _, _, _)| n.as_str()).collect();
         assert_eq!(names, ["claude", "codex", "opencode", "agy"]);
         let asking = |name: &str| agents.iter().find(|(n, _, _, _)| n == name).unwrap().2.clone();
-        assert_eq!(asking("claude"), "claude 'You are the Kanna planning agent.'", "no session");
+        assert_eq!(asking("claude"), "claude --disallowedTools=SendMessage 'You are the Kanna planning agent.'", "no session");
         assert_eq!(asking("codex"), "codex --no-daemon 'You are the Kanna planning agent.'");
         let start = |name: &str| agents.iter().find(|(n, _, _, _)| n == name).unwrap().3.clone();
-        assert_eq!(start("claude"), "claude --dangerously-skip-permissions 'You are the Kanna planning agent.'", "no session; no permission prompts, as a task's agent");
+        assert_eq!(start("claude"), "claude --dangerously-skip-permissions --disallowedTools=SendMessage 'You are the Kanna planning agent.'", "no session; no permission prompts, as a task's agent");
         assert_eq!(start("codex"), "codex --yolo --no-daemon 'You are the Kanna planning agent.'");
         assert_eq!(start("opencode"), "opencode --prompt 'You are the Kanna planning agent.'");
         assert_eq!(start("agy"), "agy --dangerously-skip-permissions -i 'You are the Kanna planning agent.'");
         assert_eq!(started_as("/opt/bin/codex", PLANNER_ROLE, None, Prompts::Skip), "/opt/bin/codex --yolo --no-daemon 'You are the Kanna planning agent.'");
         assert_eq!(started_as("/x/mock-agent", PLANNER_ROLE, Some(300_000), Prompts::Skip), "/x/mock-agent 'You are the Kanna planning agent.'");
         assert_eq!(started_as("codex", PLANNER_ROLE, Some(300_000), Prompts::Skip), "codex --yolo -c model_auto_compact_token_limit=300000 --no-daemon 'You are the Kanna planning agent.'", "codex compacts at planning.context too");
-        assert_eq!(started_as("claude", PLANNER_ROLE, Some(300_000), Prompts::Skip), "claude --dangerously-skip-permissions 'You are the Kanna planning agent.'", "claude's is the terminal's CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+        assert_eq!(started_as("claude", PLANNER_ROLE, Some(300_000), Prompts::Skip), "claude --dangerously-skip-permissions --disallowedTools=SendMessage 'You are the Kanna planning agent.'", "claude's is the terminal's CLAUDE_CODE_AUTO_COMPACT_WINDOW");
     }
 
     #[test]
     fn a_planner_starts_in_a_session_of_its_own_and_comes_back_to_it_without_its_first_message() {
-        assert_eq!(started_in("claude", PLANNER_ROLE, None, Prompts::Skip, Some("u-1")), "claude --dangerously-skip-permissions --session-id 'u-1' 'You are the Kanna planning agent.'");
+        assert_eq!(started_in("claude", PLANNER_ROLE, None, Prompts::Skip, Some("u-1")), "claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id 'u-1' 'You are the Kanna planning agent.'");
         assert_eq!(started_in("agy", PLANNER_ROLE, None, Prompts::Skip, Some("u-1")), "agy --dangerously-skip-permissions -i 'You are the Kanna planning agent.'", "agy takes no session ID");
         assert_eq!(started_in("codex", PLANNER_ROLE, Some(300_000), Prompts::Skip, Some("u-1")), "codex --yolo -c model_auto_compact_token_limit=300000 --no-daemon 'You are the Kanna planning agent.'", "codex takes no session ID");
-        assert_eq!(resumed_as("claude", Some(300_000), Prompts::Skip, "u-1"), "claude --dangerously-skip-permissions --resume 'u-1'");
+        assert_eq!(resumed_as("claude", Some(300_000), Prompts::Skip, "u-1"), "claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume 'u-1'");
         assert_eq!(resumed_as("codex", Some(300_000), Prompts::Skip, "u-1"), "codex --yolo -c model_auto_compact_token_limit=300000 --no-daemon resume 'u-1'");
         assert_eq!(resumed_as("opencode", None, Prompts::Skip, "u-1"), "opencode --session 'u-1'");
-        assert_eq!(resumed_as("/x/bin/claude", None, Prompts::Skip, "u-1"), "/x/bin/claude --dangerously-skip-permissions --resume 'u-1'");
-        assert_eq!(resumed_or_started("claude", "be", None, Prompts::Ask, "u-1"), "claude --resume 'u-1' || claude --session-id 'u-1' 'be'");
+        assert_eq!(resumed_as("/x/bin/claude", None, Prompts::Skip, "u-1"), "/x/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume 'u-1'");
+        assert_eq!(resumed_or_started("claude", "be", None, Prompts::Ask, "u-1"), "claude --disallowedTools=SendMessage --resume 'u-1' || claude --disallowedTools=SendMessage --session-id 'u-1' 'be'");
         assert_eq!(resumed_or_started("opencode", "be", None, Prompts::Ask, "u-1"), "opencode --session 'u-1'");
     }
 
@@ -6124,7 +6129,7 @@ mod tests {
 
         stub(&kanna, "exit 1");
         let out = p.run_in(&repo, "", Some(&kanna), Some("term-7"));
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are the Kanna planning agent.\n"), "without the daemon it starts as before: {out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "without the daemon it starts as before: {out}");
     }
 
     #[test]
@@ -6267,7 +6272,7 @@ mod tests {
         let other = p.repo("other");
         let out = p.run(&other, "\n");
         assert!(out.contains("Choose [1]: claude plans other from now on (planning.agent in .kanna/config.json).\n"), "Return takes the first and saves it: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/other: --dangerously-skip-permissions You are the Kanna planning agent."), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/other: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent."), "{out}");
         let config: Value = serde_json::from_str(&fs::read_to_string(other.join(".kanna/config.json")).unwrap()).unwrap();
         assert_eq!(config, json!({ "version": 1, "planning": { "agent": "claude" } }));
     }
@@ -6281,19 +6286,19 @@ mod tests {
         let question = "Let Kanna's agents work without permission prompts? They'll run commands and edit files without asking. [y/N]";
         let out = p.run(&repo, "1\n\n");
         assert!(out.contains(&format!("Choose [1]: claude plans app from now on (planning.agent in .kanna/config.json).\n\n{question} Kanna's agents ask permission from now on (agents.prompts in ~/.kanna-v4/config.json).\n")), "after the agent is chosen: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: You are the Kanna planning agent.\n"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "{out}");
         let config: Value = serde_json::from_str(&fs::read_to_string(&mine).unwrap()).unwrap();
         assert_eq!(config, json!({ "version": 1, "agents": { "prompts": "ask" } }));
         assert_eq!(prompts(&[mine.clone()]), Prompts::Ask);
 
         let out = p.run(&repo, "");
         assert!(!out.contains("permission prompts?"), "asked once: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: You are the Kanna planning agent.\n"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "{out}");
 
         fs::write(&mine, r#"{"$schema": "x", "version": 1, "planning": {"context": 400000}}"#).unwrap();
         let out = p.run(&repo, "y\n");
         assert!(out.contains("Kanna's agents work without permission prompts from now on (agents.prompts in ~/.kanna-v4/config.json)."), "{out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are the Kanna planning agent.\n"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent.\n"), "{out}");
         let config: Value = serde_json::from_str(&fs::read_to_string(&mine).unwrap()).unwrap();
         assert_eq!(config, json!({ "$schema": "x", "version": 1, "planning": { "context": 400000 }, "agents": { "prompts": "skip" } }), "the file's other keys stay");
         assert_eq!(prompts(&[mine.clone()]), Prompts::Skip);
@@ -6303,12 +6308,12 @@ mod tests {
         fs::write(cloned.join(".kanna/config.json"), r#"{"planning": {"agent": "claude"}, "agents": {"prompts": "ask"}}"#).unwrap();
         fs::write(&mine, r#"{"version": 1}"#).unwrap();
         let out = p.run(&cloned, "y\n");
-        assert!(out.contains(question) && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions You are"), "a repo's file doesn't answer for you: {out}");
+        assert!(out.contains(question) && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "a repo's file doesn't answer for you: {out}");
 
         fs::remove_file(&mine).unwrap();
         std::os::unix::fs::symlink(p.home.join("elsewhere"), &mine).unwrap();
         let out = p.run(&cloned, "y\n");
-        assert!(out.contains("Couldn't write ~/.kanna-v4/config.json.") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions You are"), "a symlink isn't followed, and the answer still holds: {out}");
+        assert!(out.contains("Couldn't write ~/.kanna-v4/config.json.") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/cloned: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "a symlink isn't followed, and the answer still holds: {out}");
         assert!(!p.home.join("elsewhere").exists());
     }
 
@@ -6340,7 +6345,7 @@ mod tests {
         let p = planner("one", &["claude"]);
         let repo = p.repo("app");
         let out = p.run(&repo, "");
-        assert!(!out.contains("Choose") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are the Kanna planning agent."), "{out}");
+        assert!(!out.contains("Choose") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent."), "{out}");
         let p = planner("none", &[]);
         let repo = p.repo("app");
         let out = p.run(&repo, "");
@@ -6363,9 +6368,9 @@ mod tests {
         let out = p.run(&p.home, "~/nowhere\nbad name!\n../work/app\n.kanna-v4/repos/local/app\n1\n");
         assert!(out.contains("No folder ~/nowhere.") && out.contains("A project's name is letters, digits"), "{out}");
         assert!(out.contains("ROOT/work/app isn't in ~/.kanna-v4/repos, where Kanna keeps its projects so each has the same place on every machine.\nImport a copy there: kanna project import ROOT/work/app\nFolder, repo or name: "), "a folder outside repos is refused: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are"), "a folder is moved to: {out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "a folder is moved to: {out}");
         let out = p.run(&p.home, &format!("{}\n1\n", repo.display()));
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "{out}");
         let out = p.run(&repo, "1\n");
         assert!(!out.contains("Folder, repo or name"), "only in ~: {out}");
     }
@@ -6423,11 +6428,11 @@ mod tests {
         listed(&[(&app, "app"), (&tool, "~/work/tool"), (&gone, "gone")]);
         let out = p.run_with(&p.home, "\n", Some(&kanna));
         assert!(out.contains("Recent:\n  1  app\n  2  ~/work/tool\n  3  gone\n\nFolder, repo, name or number [1]: "), "the daemon's labels: {out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions You are"), "Return takes 1: {out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/app: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "Return takes 1: {out}");
         assert!(out.contains("\u{1b}]7;file://localhostROOT/home/.kanna-v4/repos/local/app\u{1b}\\"), "the window follows: {out}");
         let out = p.run_with(&p.home, "4\n0\n3\n2\n", Some(&kanna));
         assert!(out.contains("Choose 1 to 3, or a folder, repo or name.") && out.contains("No folder ~/.kanna-v4/repos/local/gone."), "{out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/tool: --dangerously-skip-permissions You are"), "{out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/local/tool: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "{out}");
         let out = p.run_with(&p.home, "recipe-box\n", Some(&kanna));
         assert!(out.contains("Made ~/.kanna-v4/repos/local/recipe-box") && out.contains("claude in ROOT/home/.kanna-v4/repos/local/recipe-box"), "a name still works: {out}");
         let spaced = p.home.join(".kanna-v4/repos/local/my app");
@@ -6461,7 +6466,7 @@ mod tests {
         assert!(out.contains("gh isn't installed: give the repo's URL.") && out.contains("Made ~/.kanna-v4/repos/local/recipe"), "{out}");
         stub(&p.bin.join("gh"), &format!("[ \"$1 $2 $3\" = \"repo clone someone/tool\" ] && git clone -q {url} \"$4\""));
         let out = p.run(&p.home, "someone/tool\n1\n");
-        assert!(out.contains("Cloning someone/tool into ~/.kanna-v4/repos/someone/tool…") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/tool: --dangerously-skip-permissions You are"), "{out}");
+        assert!(out.contains("Cloning someone/tool into ~/.kanna-v4/repos/someone/tool…") && out.contains("claude in ROOT/home/.kanna-v4/repos/someone/tool: --dangerously-skip-permissions --disallowedTools=SendMessage You are"), "{out}");
         p.repo_at(&p.home.join(".kanna-v4/repos/other/kojo"));
         let out = p.run(&p.home, "other/kojo\n1\n");
         assert!(out.contains("~/.kanna-v4/repos/other/kojo is already there, and isn't a clone of other/kojo."), "{out}");
@@ -6494,7 +6499,7 @@ esac"#, protocol.display()));
 
         let out = p.run(&p.home, "someone/fresh\n\n");
         assert!(out.contains("[Y/n] Made ~/.kanna-v4/repos/someone/fresh, meant for github.com/someone/fresh (origin https://github.com/someone/fresh.git, not made on GitHub yet)"), "{out}");
-        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh: --dangerously-skip-permissions You are the Kanna planning agent."), "the planner starts there: {out}");
+        assert!(out.contains("claude in ROOT/home/.kanna-v4/repos/someone/fresh: --dangerously-skip-permissions --disallowedTools=SendMessage You are the Kanna planning agent."), "the planner starts there: {out}");
         assert_eq!(origin(&fresh), "https://github.com/someone/fresh.git\n");
         assert_eq!(crate::projects::place_of(Some(&origin(&fresh).trim()), "fresh"), PathBuf::from("someone/fresh"), "its place is someone/fresh from the start");
         let out = p.run(&fresh, "");
@@ -6572,8 +6577,8 @@ esac"#, protocol.display()));
     #[test]
     fn a_stage_agent_starts_with_its_session_and_resumes_it() {
         let first = "\"$(cat p.md)\"";
-        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), false, first), format!("claude --session-id 'u-1' {first}"));
-        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), true, first), format!("claude --resume 'u-1' {first}"));
+        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), false, first), format!("claude --disallowedTools=SendMessage --session-id 'u-1' {first}"));
+        assert_eq!(stage_agent("claude", None, None, Prompts::Ask, Some("u-1"), true, first), format!("claude --disallowedTools=SendMessage --resume 'u-1' {first}"));
         assert!(stage_agent("codex", None, None, Prompts::Ask, Some("r-2"), true, first).ends_with(&format!(" resume 'r-2' {first}")));
         assert!(!stage_agent("codex", None, None, Prompts::Ask, None, true, first).contains("resume"));
     }
@@ -6730,12 +6735,12 @@ esac"#, protocol.display()));
     #[test]
     fn agents_skip_permission_prompts_only_when_you_said_to_and_their_command_doesn_t_pick_a_mode() {
         assert_eq!(asking("codex", Prompts::Ask), "codex");
-        assert_eq!(asking("claude --model opus", Prompts::Ask), "claude --model opus");
+        assert_eq!(asking("claude --model opus", Prompts::Ask), "claude --model opus --disallowedTools=SendMessage");
         assert_eq!(asking("codex --yolo", Prompts::Ask), "codex --yolo");
         assert_eq!(asking("codex", Prompts::Skip), "codex --yolo");
-        assert_eq!(asking("/opt/bin/claude --model opus", Prompts::Skip), "/opt/bin/claude --model opus --dangerously-skip-permissions");
-        assert_eq!(asking("claude --dangerously-skip-permissions", Prompts::Skip), "claude --dangerously-skip-permissions");
-        assert_eq!(asking("claude --permission-mode plan", Prompts::Skip), "claude --permission-mode plan");
+        assert_eq!(asking("/opt/bin/claude --model opus", Prompts::Skip), "/opt/bin/claude --model opus --dangerously-skip-permissions --disallowedTools=SendMessage");
+        assert_eq!(asking("claude --dangerously-skip-permissions", Prompts::Skip), "claude --dangerously-skip-permissions --disallowedTools=SendMessage");
+        assert_eq!(asking("claude --permission-mode plan", Prompts::Skip), "claude --permission-mode plan --disallowedTools=SendMessage");
         assert_eq!(asking("codex --ask-for-approval=untrusted", Prompts::Skip), "codex --ask-for-approval=untrusted");
         assert_eq!(asking("codex -a untrusted", Prompts::Skip), "codex -a untrusted");
         assert_eq!(asking("agy", Prompts::Skip), "agy --dangerously-skip-permissions");

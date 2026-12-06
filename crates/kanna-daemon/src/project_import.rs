@@ -105,7 +105,7 @@ pub fn moved(plan: &Import) -> Result<Moved, String> {
     let mut sessions = Carried::default();
     for from in plan.froms() {
         let found = Stores::here().carry(&from, &plan.to);
-        sessions = Carried { claude: sessions.claude + found.claude, codex: sessions.codex + found.codex, opencode: sessions.opencode + found.opencode, kept: [sessions.kept, found.kept].concat() };
+        sessions = Carried { claude: sessions.claude + found.claude, codex: sessions.codex + found.codex, opencode: sessions.opencode + found.opencode, trusted: sessions.trusted || found.trusted, kept: [sessions.kept, found.kept].concat() };
     }
     Ok(Moved { copied, sessions, mentions: mentions(&crate::agents::home(), &plan.to, &plan.from) })
 }
@@ -204,6 +204,7 @@ fn rejoin(plan: &Import) -> Result<Copied, String> {
 #[derive(Clone, Debug)]
 pub struct Stores {
     pub claude: PathBuf,
+    pub claude_config: PathBuf,
     pub codex: PathBuf,
     pub opencode: PathBuf,
 }
@@ -213,12 +214,13 @@ pub struct Carried {
     pub claude: usize,
     pub codex: usize,
     pub opencode: usize,
+    pub trusted: bool,
     pub kept: Vec<String>,
 }
 
 impl Carried {
     pub fn to_value(&self) -> Value {
-        json!({ "claude": self.claude, "codex": self.codex, "opencode": self.opencode, "kept": self.kept })
+        json!({ "claude": self.claude, "codex": self.codex, "opencode": self.opencode, "trusted": self.trusted, "kept": self.kept })
     }
 }
 
@@ -228,12 +230,17 @@ impl Stores {
         let home = crate::agents::home();
         let ours = var("KANNA_AGENTS_HOME").is_some();
         let dir = |name: &str, default: &str| var(name).filter(|_| !ours).unwrap_or_else(|| home.join(default));
-        Stores { claude: dir("CLAUDE_CONFIG_DIR", ".claude"), codex: dir("CODEX_HOME", ".codex"), opencode: dir("XDG_DATA_HOME", ".local/share").join("opencode") }
+        let claude_config = var("CLAUDE_CONFIG_DIR").filter(|_| !ours).map_or_else(|| home.join(".claude.json"), |dir| dir.join(".claude.json"));
+        Stores { claude: dir("CLAUDE_CONFIG_DIR", ".claude"), claude_config, codex: dir("CODEX_HOME", ".codex"), opencode: dir("XDG_DATA_HOME", ".local/share").join("opencode") }
     }
 
     pub fn carry(&self, from: &Path, to: &Path) -> Carried {
         let mut carried = Carried::default();
         self.claude_folders(from, to, &mut carried);
+        carried.trusted = self.claude_projects(from, to).unwrap_or_else(|error| {
+            carried.kept.push(format!("Claude's folder settings in {}: {error}", tilde(&self.claude_config)));
+            false
+        });
         carried.codex = self.codex_rollouts(from, to);
         carried.opencode = self.opencode_sessions(from, to).unwrap_or_else(|error| {
             carried.kept.push(format!("opencode's sessions in {}: {error}", tilde(&self.opencode)));
@@ -256,6 +263,48 @@ impl Stores {
             copy_into(&projects.join(&name), &target, &mut carried.kept);
             carried.claude += 1;
         }
+    }
+
+    fn claude_projects(&self, from: &Path, to: &Path) -> Result<bool, String> {
+        let text = match fs::read_to_string(&self.claude_config) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut config: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let Some(projects) = config.get_mut("projects").and_then(Value::as_object_mut) else { return Ok(false) };
+        let trusted = |projects: &serde_json::Map<String, Value>, path: &Path| path.ancestors().any(|folder| projects.get(&*folder.to_string_lossy()).and_then(|p| p.get("hasTrustDialogAccepted")) == Some(&Value::Bool(true)));
+        let was = trusted(projects, from);
+        let mut changed = false;
+        let carried: Vec<(String, Value)> = projects.iter().filter_map(|(key, entry)| shifted(key, from, to).filter(|new| !projects.contains_key(new)).map(|new| (new, entry.clone()))).collect();
+        for (key, entry) in carried {
+            projects.insert(key, entry);
+            changed = true;
+        }
+        if was && !trusted(projects, to) {
+            let entry = projects.entry(to.to_string_lossy().into_owned()).or_insert_with(|| json!({}));
+            if let Some(entry) = entry.as_object_mut() {
+                entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
+                changed = true;
+            }
+        }
+        if changed {
+            let file = self.claude_config.canonicalize().unwrap_or_else(|_| self.claude_config.clone());
+            let staged = file.with_extension("json.kanna-import");
+            let out = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+            let mode = fs::metadata(&file).map_or(0o600, |meta| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
+            let _ = fs::remove_file(&staged);
+            let written = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), mode).open(&staged).and_then(|mut f| std::io::Write::write_all(&mut f, out.as_bytes()));
+            if let Err(error) = written {
+                let _ = fs::remove_file(&staged);
+                return Err(error.to_string());
+            }
+            fs::rename(&staged, &file).map_err(|e| {
+                let _ = fs::remove_file(&staged);
+                e.to_string()
+            })?;
+        }
+        Ok(was)
     }
 
     fn codex_rollouts(&self, from: &Path, to: &Path) -> usize {
@@ -387,7 +436,7 @@ fn json_paths(text: &str, key: &str, from: &Path, to: &Path) -> Option<String> {
 
 const SKIPPED: &[&str] = &["projects", "todos", "shell-snapshots", "statsig", "debug", "logs", "file-history", "session-env", "plugins", "ide", "cache", "paste-cache", "backups", "telemetry", "sessions", "local", "jobs", "shares", "access-audit", "history.jsonl"];
 
-const SHELLS: &[&str] = &[".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc", ".bash_profile", ".profile", ".config/fish/config.fish", ".codex/config.toml", ".codex/AGENTS.md", ".claude.json"];
+const SHELLS: &[&str] = &[".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc", ".bash_profile", ".profile", ".config/fish/config.fish", ".codex/config.toml", ".codex/AGENTS.md"];
 
 const MENTIONS: usize = 100;
 
@@ -575,7 +624,7 @@ mod tests {
         let (from, to) = (dir.join("work/app"), dir.join("repos/a/app"));
         fs::create_dir_all(to.join(".kanna-worktrees/task-1")).unwrap();
         fs::create_dir_all(to.join("docs/specs")).unwrap();
-        let stores = Stores { claude: dir.join(".claude"), codex: dir.join(".codex"), opencode: dir.join("opencode") };
+        let stores = Stores { claude: dir.join(".claude"), claude_config: dir.join(".claude.json"), codex: dir.join(".codex"), opencode: dir.join("opencode") };
         let projects = stores.claude.join("projects");
         let old = claude_name(&from);
         for name in [old.clone(), format!("{old}--kanna-worktrees-task-1"), format!("{old}--kanna-worktrees-task-gone"), format!("{old}-docs-specs"), format!("{old}-old")] {
@@ -620,6 +669,56 @@ mod tests {
         let db = rusqlite::Connection::open(stores.opencode.join("opencode.db")).unwrap();
         let dirs: Vec<String> = db.prepare("select directory from session order by id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(dirs, [to.display().to_string(), format!("{}-old", from.display()), format!("{}/sub", to.display())]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn claude_trusts_the_copy_when_it_trusted_the_original() {
+        let dir = folder("trust");
+        let (from, to) = (dir.join("work/app"), dir.join("repos/a/app"));
+        let stores = Stores { claude: dir.join(".claude"), claude_config: dir.join(".claude.json"), codex: dir.join(".codex"), opencode: dir.join("opencode") };
+        let config = |projects: Value| json!({ "numStartups": 5, "projects": projects });
+        let read = || serde_json::from_str::<Value>(&fs::read_to_string(&stores.claude_config).unwrap()).unwrap();
+        let key = |p: &Path| p.to_string_lossy().into_owned();
+        let sub = from.join("docs");
+        fs::write(&stores.claude_config, config(json!({ key(&from): { "hasTrustDialogAccepted": true, "allowedTools": ["Bash(make)"] }, key(&sub): { "hasTrustDialogAccepted": false }, format!("{}-old", from.display()): { "hasTrustDialogAccepted": true } })).to_string()).unwrap();
+        assert!(stores.carry(&from, &to).trusted);
+        let projects = read()["projects"].clone();
+        assert_eq!(projects[key(&to)], json!({ "hasTrustDialogAccepted": true, "allowedTools": ["Bash(make)"] }), "the copy has the original's entry");
+        assert_eq!(projects[key(&to.join("docs"))], json!({ "hasTrustDialogAccepted": false }), "and its subfolders'");
+        assert_eq!(projects[key(&from)]["hasTrustDialogAccepted"], json!(true), "the original keeps its own");
+        assert!(projects.get(format!("{}-old", to.display())).is_none(), "a sibling whose name starts the same isn't the project's");
+        assert_eq!(read()["numStartups"], json!(5), "the rest of the file is kept");
+
+        fs::write(&stores.claude_config, config(json!({ key(&dir.join("work")): { "hasTrustDialogAccepted": true } })).to_string()).unwrap();
+        assert!(stores.carry(&from, &to).trusted);
+        assert_eq!(read()["projects"][key(&to)], json!({ "hasTrustDialogAccepted": true }), "trust the original had from a folder above it is given to the copy itself");
+
+        fs::write(&stores.claude_config, config(json!({ key(&to): { "lastCost": 1 }, key(&from): { "hasTrustDialogAccepted": true, "lastCost": 2 } })).to_string()).unwrap();
+        assert!(stores.carry(&from, &to).trusted);
+        assert_eq!(read()["projects"][key(&to)], json!({ "lastCost": 1, "hasTrustDialogAccepted": true }), "an entry the copy has already is kept, and trusted");
+
+        let untrusted = config(json!({ key(&from): { "hasTrustDialogAccepted": false } })).to_string();
+        fs::write(&stores.claude_config, &untrusted).unwrap();
+        assert!(!stores.carry(&from, &to).trusted);
+        assert_eq!(read()["projects"][key(&to)], json!({ "hasTrustDialogAccepted": false }), "a folder the user didn't trust isn't trusted in the copy");
+
+        let linked = dir.join("dotfiles-claude.json");
+        fs::write(&linked, config(json!({ key(&from): { "hasTrustDialogAccepted": true } })).to_string()).unwrap();
+        fs::remove_file(&stores.claude_config).unwrap();
+        std::os::unix::fs::symlink(&linked, &stores.claude_config).unwrap();
+        assert!(stores.carry(&from, &to).trusted);
+        assert!(fs::symlink_metadata(&stores.claude_config).unwrap().file_type().is_symlink(), "a linked config stays a link");
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&linked, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&linked, config(json!({ key(&from): { "hasTrustDialogAccepted": true } })).to_string()).unwrap();
+        assert!(stores.carry(&from, &to).trusted);
+        assert_eq!(fs::metadata(&linked).unwrap().permissions().mode() & 0o777, 0o600, "the rewritten file keeps the original's mode");
+        assert_eq!(read()["projects"][key(&to)]["hasTrustDialogAccepted"], json!(true), "and the file it names is written");
+
+        fs::remove_file(&stores.claude_config).unwrap();
+        assert!(!stores.carry(&from, &to).trusted);
+        assert!(!stores.claude_config.exists(), "no Claude config, nothing written");
         fs::remove_dir_all(&dir).unwrap();
     }
 

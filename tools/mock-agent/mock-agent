@@ -150,6 +150,25 @@ def wizard():
     return socket_path and os.path.exists(os.path.join(os.path.dirname(socket_path), "mock-wizard"))
 
 
+def untrusted():
+    socket_path = os.environ.get("KANNA_SOCKET")
+    if PROGRAM != "claude" or not socket_path or not os.path.exists(os.path.join(os.path.dirname(socket_path), "mock-trust")):
+        return False
+    home = os.environ.get("KANNA_AGENTS_HOME") or os.environ.get("HOME", "/nonexistent")
+    try:
+        with open(os.path.join(home, ".claude.json")) as f:
+            projects = json.load(f).get("projects", {})
+    except (OSError, ValueError):
+        projects = {}
+    folder = os.path.realpath(os.getcwd())
+    while True:
+        if projects.get(folder, {}).get("hasTrustDialogAccepted") is True:
+            return False
+        if folder == os.path.dirname(folder):
+            return True
+        folder = os.path.dirname(folder)
+
+
 def refused(id, resumed):
     if PROGRAM != "claude":
         return None
@@ -496,6 +515,11 @@ def main():
     if refusal:
         print(refusal)
         return 1
+    if untrusted():
+        out(f"Accessing workspace:\r\n{os.getcwd()}\r\nQuick safety check: Is this a project you created or one you trust?\r\n> 1. Yes, I trust this folder\r\n  2. No, exit\r\n")
+        for _ in typed():
+            pass
+        return 0
     out("\x1b]0;mock-agent\x07mock-agent: type turn, work N, run COMMAND, background N [wake S], park [nojob|busy|waiting], unpark, job STATUS, ask, report STATUS, focus LOG or exit\r\n")
     if sys.argv[1:]:
         out("args: " + " ".join(sys.argv[1:]) + "\r\n")

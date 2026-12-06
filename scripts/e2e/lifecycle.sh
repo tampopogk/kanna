@@ -371,7 +371,7 @@ keeper_lost() {
     local name="$1" id="$2" was="$3"
     check wait_for 20 eval 'is "$name" state running && shows "$name" "resumed $was"' || { echo "$me: $name didn't resume its session $was"; kanna read "$name"; return 1; }
     check test "$(pane "$name" id) $(session "$name")" == "$id $was" || { echo "$me: $name is $(pane "$name" id) with session $(session "$name"), not $id with $was"; return 1; }
-    kanna read "$name" | tr -d '\r\n' | grep -q -- "args: --dangerously-skip-permissions --resume $was" || { echo "$me: $name's agent didn't start with its resuming command"; kanna read "$name"; return 1; }
+    kanna read "$name" | tr -d '\r\n' | grep -q -- "args: --dangerously-skip-permissions --disallowedTools=SendMessage --resume $was" || { echo "$me: $name's agent didn't start with its resuming command"; kanna read "$name"; return 1; }
     ! kanna read "$name" | grep -qE "^session |already in use|No conversation found" || { echo "$me: $name started a new session"; kanna read "$name"; return 1; }
     check wait_for 10 is "$name" status idle || { echo "$me: $name, resumed, is $(pane "$name" status), not idle"; return 1; }
   }
