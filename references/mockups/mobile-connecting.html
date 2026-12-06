@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone: Connecting Mockup</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --bad: #ef6b6b; --machine: #b48cff; --page: #0d0e10;
+  --tint: rgba(122, 162, 255, .18); --badtint: rgba(239, 107, 107, .13);
+  --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1860px; margin: 0 auto; }
+h1 { font-size: 15px; margin: 0 0 4px; }
+p.lead { color: var(--muted); margin: 0 0 12px; max-width: 920px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; }
+.controls button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.controls button:hover { border-color: var(--accent); }
+.controls .clock { color: var(--muted); padding: 4px 8px; }
+.wall { display: flex; flex-wrap: wrap; gap: 30px 28px; margin-top: 18px; align-items: flex-start; }
+figure { margin: 0; width: 414px; }
+figcaption { padding: 10px 6px 0; color: var(--muted); }
+figcaption b { display: block; color: var(--text); }
+.phone { width: 414px; height: 868px; padding: 12px; border-radius: 58px; background: #000; box-shadow: 0 0 0 1px #3a3d44; }
+.screen { position: relative; width: 390px; height: 844px; border-radius: 46px; overflow: hidden; background: var(--bg); font: 15px/1.38 var(--sans); display: flex; flex-direction: column; }
+.status { flex: none; height: 54px; padding: 18px 30px 0 40px; font-weight: 600; }
+.nav { flex: none; min-height: 50px; padding: 4px 16px 8px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+.nav .who { flex: 1; }
+.nav .repo { font-weight: 600; font-size: 17px; }
+.nav .sub { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.dot.idle { background: var(--ok); }
+.dot.connecting { border: 1.5px dashed var(--muted); }
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--muted); padding: 3px 9px 3px 7px; border-radius: 999px; background: var(--panel); }
+.chip.relay { color: var(--machine); }
+.chip.off { color: var(--bad); background: var(--badtint); }
+.chip .i { font-size: 10px; }
+.chip.lan .i { color: var(--ok); }
+.banner { flex: none; display: flex; gap: 8px; padding: 9px 16px; font-size: 13px; }
+.banner.off { background: var(--badtint); }
+.banner.connecting { background: var(--panel); }
+.banner small { display: block; color: var(--muted); font-size: 12.5px; }
+.body { flex: 1; padding: 12px 16px; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; }
+.when { color: var(--muted); font-size: 12px; text-align: center; }
+.me { align-self: flex-end; max-width: 82%; background: var(--tint); padding: 8px 12px; border-radius: 16px 16px 5px 16px; }
+.rc { align-self: flex-end; color: var(--muted); font-size: 12px; margin-top: -6px; }
+.them { max-width: 88%; }
+.comp { flex: none; padding: 8px 16px 92px; }
+.comp div { border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; color: var(--muted); }
+.pop { position: absolute; top: 108px; left: 28px; right: 16px; background: #1f232a; border: 1px solid var(--line); border-radius: 14px; padding: 11px 13px; font-size: 13.5px; }
+.pop b { display: block; font-size: 15px; margin-bottom: 2px; }
+.pop span { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+<h1>Phone: connected, connecting, offline</h1>
+<p class="lead">The planner machine has three states on the phone (<a href="../../docs/specs/mobile-link.md#5-connected-connecting-offline" style="color:var(--accent)">link §5</a>). Coming back to the front is <b>connecting</b> until the dial answers or fails; <b>offline</b> only once it failed, took 20 s, or the phone has no network. Step through it with the buttons; the wall below is each state as drawn.</p>
+<div class="controls">
+  <button data-e="dial">Back to the front</button>
+  <button data-e="answered">It answers</button>
+  <button data-e="failed">The dial fails</button>
+  <button data-e="wait">Wait 1 s</button>
+  <button data-e="network_down">No network</button>
+  <button data-e="network_up">Network back</button>
+  <button data-e="retry">Retry (every 3 s)</button>
+  <button data-e="type">Type a message</button>
+  <button data-e="pop">Tap the chip</button>
+  <span class="clock" id="clock"></span>
+</div>
+<div class="wall">
+  <figure><div class="phone"><div class="screen" id="live"></div></div><figcaption><b>Live</b>The state machine, stepped by the buttons above.</figcaption></figure>
+</div>
+<div class="wall" id="wall"></div>
+</main>
+<script>
+const LIMIT = 20, SLOW = 1.5;
+let t = 0, link = { state: "connected", path: "relay", since: 0, seen: 0 }, typed = false, pop = false;
+const clock = s => { const m = 12 * 60 + 13 + Math.floor(s / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`; };
+
+function step(l, e, at) {
+  if (e === "answered") return { state: "connected", path: "relay", since: l.state === "connected" ? l.since : at, seen: at };
+  if (e === "network_down") return l.state === "offline" && l.why === "no_network" ? l : { state: "offline", why: "no_network", since: at, seen: l.seen };
+  if (l.state === "connecting" && ["dial", "retry", "network_up"].includes(e)) return l;
+  if (l.state === "connected" && e === "network_up") return l;
+  if (l.state === "offline" && l.why === "no_network" && ["dial", "retry"].includes(e)) return l;
+  if (l.state === "offline" && e === "retry") return l;
+  if (["dial", "retry", "network_up"].includes(e)) return { state: "connecting", since: at, until: at + LIMIT, seen: l.seen };
+  if (e === "failed") return l.state === "offline" ? l : { state: "offline", why: "unreachable", since: at, seen: l.seen };
+  if (e === "tick" && l.state === "connecting" && at >= l.until) return { state: "offline", why: "timed_out", since: l.until, seen: l.seen };
+  return l;
+}
+
+function screen(l, now, { typed, pop }) {
+  const slow = l.state === "connecting" && now - l.since >= SLOW;
+  const chip = l.state === "connected" ? `<span class="chip relay"><span class="i">⋯</span>Relayed</span>`
+    : l.state === "connecting" ? `<span class="chip"><span class="i">↻</span>Connecting…</span>`
+    : `<span class="chip off"><span class="i">⊘</span>Offline</span>`;
+  const sub = l.state === "offline" ? `Planner · last seen ${clock(l.seen)}`
+    : slow ? `<span class="dot connecting"></span>Planner · connecting`
+    : `<span class="dot idle"></span>Planner · idle`;
+  const banner = l.state === "offline"
+    ? `<div class="banner off"><span style="color:var(--bad)">⊘</span><div>${l.why === "no_network" ? "No network" : "Can't reach studio"}<small>${l.why === "no_network" ? "This phone is offline. What you write waits." : `Last seen ${clock(l.seen)}. It may be asleep.`}</small></div></div>`
+    : slow ? `<div class="banner connecting"><span style="color:var(--muted)">↻</span><div>Connecting to studio<small>Showing what it had at ${clock(l.seen)}. What you write is sent once connected.</small></div></div>` : "";
+  const receipt = l.state === "connected" ? "Sent" : l.state === "connecting" ? "◷ Sends once connected" : "◷ Sends when studio is back";
+  const popup = !pop ? "" : `<div class="pop"><b>studio · ${l.state === "connected" ? "Relayed" : l.state === "connecting" ? "Connecting" : "Offline"}</b><span>${
+    l.state === "connected" ? "Through your relay, encrypted end to end." : l.state === "connecting" ? `Reaching it again. What you see is from ${clock(l.seen)}, and what you write is sent once connected.`
+    : l.why === "timed_out" ? `No answer in 20 s. It may be asleep. Last seen ${clock(l.seen)}.` : l.why === "no_network" ? "This phone has no network." : `It may be asleep. Last seen ${clock(l.seen)}.`}</span></div>`;
+  return `<div class="status">9:41</div><div class="nav"><div class="who"><div class="repo">kanna ⌄</div><div class="sub">${sub}</div></div>${chip}</div>${banner}
+    <div class="body"><div class="when">Today 9:10</div><div class="me">Did the e2e pass?</div><div class="rc">Read</div><div class="them">All of it, on tests-1.</div>
+    ${typed ? `<div class="me">Start the Native diff viewer task</div><div class="rc">${receipt}</div>` : ""}</div><div class="comp"><div>Message the planner</div></div>${popup}`;
+}
+
+function draw() {
+  document.getElementById("live").innerHTML = screen(link, t, { typed, pop });
+  document.getElementById("clock").textContent = `t = ${t.toFixed(1)} s · ${link.state}${link.why ? ` (${link.why})` : ""}`;
+}
+
+document.querySelectorAll("[data-e]").forEach(b => b.onclick = () => {
+  const e = b.dataset.e;
+  if (e === "wait") { t += 1; link = step(link, "tick", t); }
+  else if (e === "type") typed = !typed;
+  else if (e === "pop") pop = !pop;
+  else link = step(link, e, t);
+  draw();
+});
+
+const seen = 0, wall = [
+  ["Back, under 1.5 s", "The chip only, so a quick return doesn't flash a banner.", { state: "connecting", since: 0, until: 20, seen }, 0.5, { typed: false }],
+  ["Still connecting", "After 1.5 s the grey banner; the chat stays as it was, and a message waits to be sent.", { state: "connecting", since: 0, until: 20, seen }, 3, { typed: true }],
+  ["Connecting, the chip tapped", "", { state: "connecting", since: 0, until: 20, seen }, 3, { pop: true }],
+  ["It answered", "Live again; the message goes.", { state: "connected", path: "relay", since: 4, seen: 4 }, 4, { typed: true }],
+  ["The dial failed, or 20 s passed", "Offline, with when it was last seen. Retries every 3 s leave it so.", { state: "offline", why: "unreachable", since: 10, seen }, 10, { typed: true }],
+];
+document.getElementById("wall").innerHTML = wall.map(([name, why, l, now, o]) =>
+  `<figure><div class="phone"><div class="screen">${screen(l, now, o)}</div></div><figcaption><b>${name}</b>${why}</figcaption></figure>`).join("");
+draw();
+</script>
+</body>
+</html>
