@@ -292,9 +292,12 @@ impl Stores {
             let file = self.claude_config.canonicalize().unwrap_or_else(|_| self.claude_config.clone());
             let staged = file.with_extension("json.kanna-import");
             let out = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-            fs::write(&staged, out).map_err(|e| e.to_string())?;
-            if let Ok(meta) = fs::metadata(&file) {
-                let _ = fs::set_permissions(&staged, meta.permissions());
+            let mode = fs::metadata(&file).map_or(0o600, |meta| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
+            let _ = fs::remove_file(&staged);
+            let written = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), mode).open(&staged).and_then(|mut f| std::io::Write::write_all(&mut f, out.as_bytes()));
+            if let Err(error) = written {
+                let _ = fs::remove_file(&staged);
+                return Err(error.to_string());
             }
             fs::rename(&staged, &file).map_err(|e| {
                 let _ = fs::remove_file(&staged);
@@ -706,6 +709,11 @@ mod tests {
         std::os::unix::fs::symlink(&linked, &stores.claude_config).unwrap();
         assert!(stores.carry(&from, &to).trusted);
         assert!(fs::symlink_metadata(&stores.claude_config).unwrap().file_type().is_symlink(), "a linked config stays a link");
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&linked, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&linked, config(json!({ key(&from): { "hasTrustDialogAccepted": true } })).to_string()).unwrap();
+        assert!(stores.carry(&from, &to).trusted);
+        assert_eq!(fs::metadata(&linked).unwrap().permissions().mode() & 0o777, 0o600, "the rewritten file keeps the original's mode");
         assert_eq!(read()["projects"][key(&to)]["hasTrustDialogAccepted"], json!(true), "and the file it names is written");
 
         fs::remove_file(&stores.claude_config).unwrap();
