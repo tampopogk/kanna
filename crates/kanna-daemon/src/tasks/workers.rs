@@ -438,6 +438,10 @@ impl Tasks {
         let Some(peer) = string(args, kanna_net::PEER).map(String::from) else { return responder.reply(Err(bad("a worker comes from another machine's daemon, over a transfer stream"))) };
         self.came_back(&peer);
         let (id, file) = (string(args, "worker").unwrap_or_default().to_string(), string(args, "file").unwrap_or_default().to_string());
+        if !self.machines().peers.iter().any(|p| p.key == peer) {
+            let _ = fs::remove_file(&file);
+            return responder.reply(Err(KmuxError::new("refused", "a worker comes only from one of your machines")));
+        }
         if !valid_worker(&id) {
             let _ = fs::remove_file(&file);
             return responder.reply(Err(bad(format!("\"{id}\" isn't a worker's ID"))));

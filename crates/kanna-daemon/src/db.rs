@@ -350,6 +350,14 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
     insert into transfers_wider select id, task, role, peer, state, doc, at from transfers;
     drop table transfers;
     alter table transfers_wider rename to transfers;
+"), Step::Sql("
+    create table cloud_vms (
+        task text primary key,
+        vm text not null,
+        state text not null,
+        doc text not null default '{}' check (json_valid(doc)),
+        at real not null
+    );
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";

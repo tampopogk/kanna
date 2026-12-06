@@ -1,7 +1,7 @@
 use crate::db::{self, Change, Comment, Db, Message, Place, Row};
 use crate::desk_news::{self, Merge, News, What};
 use crate::messages::{self, Channel, Ready, PHONE, PLANNER, USER};
-use crate::replica::{self, Grant, Hlc, Permit, Replica, Roster};
+use crate::replica::{self, Grant, Hlc, Op, Permit, Replica, Roster};
 use crate::project_import;
 use crate::stacks::{self, Base, Conflict, Made, Mark, Step, Where, KANNA};
 use crate::task_events::{self, Hears, Sent, TaskEvent};
@@ -19,6 +19,7 @@ use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod cloud;
 mod comment_targets;
 mod holding;
 mod instance;
@@ -756,6 +757,20 @@ fn not_found(id: &str) -> KmuxError {
     KmuxError::new("not_found", format!("no task \"{id}\" on the Shelf"))
 }
 
+fn forwarded(reply: Result<Value, String>) -> Result<Map, KmuxError> {
+    match reply {
+        Ok(reply) => Ok(reply.as_object().cloned().map(|mut fields| {
+            fields.remove("ok");
+            fields.remove("id");
+            fields
+        }).unwrap_or_default()),
+        Err(why) => {
+            let (message, code) = why.rsplit_once(" [").map_or((why.as_str(), "failed"), |(message, code)| (message, code.trim_end_matches(']')));
+            Err(KmuxError::new(code, message))
+        }
+    }
+}
+
 pub(crate) fn failed(value: &Value) -> Option<KmuxError> {
     if value.get("ok") == Some(&Value::Bool(true)) {
         return None;
@@ -1059,6 +1074,11 @@ pub struct Tasks {
     pub roster: RefCell<Option<Box<dyn Fn() -> Roster>>>,
     pub exchange: RefCell<Option<Box<dyn Fn(String, Value, u64)>>>,
     pub payload: RefCell<Option<Box<dyn Fn(String, String, Value, PathBuf, u64)>>>,
+    pub vouch: RefCell<Option<Vouch>>,
+    pub unvouch: RefCell<Option<Box<dyn Fn(&str)>>>,
+    pub supply: RefCell<Option<Supply>>,
+    returning: RefCell<HashMap<String, Responder>>,
+    releasing: RefCell<HashMap<String, Instant>>,
     asked: RefCell<HashMap<u64, Asked>>,
     away: RefCell<HashMap<String, Away>>,
     refused: RefCell<HashMap<String, Instant>>,
@@ -1115,6 +1135,9 @@ impl Join {
     }
 }
 
+pub type Vouch = Box<dyn Fn(&str, &Value, &str, &[String]) -> Result<String, String>>;
+pub type Supply = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 enum Asked {
     Sync(String),
     Ops,
@@ -1125,6 +1148,13 @@ enum Asked {
     Packed(Box<moving::Moving>, String),
     Transfer(moving::Sending),
     Unbundled(moving::Taking),
+    Provisioned(String),
+    Supplied(String),
+    Forward(Responder),
+    Homing(String),
+    Homeward(Box<cloud::Homeward>),
+    Landed(Box<cloud::Landing>),
+    Released(String),
     Seek { id: String, owner: String },
     WorkSent(String),
     WorkBack(String),
@@ -1260,6 +1290,11 @@ impl Tasks {
             roster: RefCell::default(),
             exchange: RefCell::default(),
             payload: RefCell::default(),
+            vouch: RefCell::default(),
+            unvouch: RefCell::default(),
+            supply: RefCell::default(),
+            returning: RefCell::default(),
+            releasing: RefCell::default(),
             asked: RefCell::default(),
             away: RefCell::default(),
             refused: RefCell::default(),
@@ -1656,6 +1691,7 @@ impl Tasks {
     pub fn join(&self) {
         let me = self.machines().me;
         self.replica.borrow_mut().set_device(if me.key.is_empty() { "this" } else { &me.key });
+        self.forget_provisioning();
         self.hosting();
         self.publish_roles();
         let mut held: Vec<(Entry, Place, Option<String>)> = self.entries.borrow().iter().map(|e| (e.clone(), Place::Shelf, e.held.clone())).collect();
@@ -1829,7 +1865,9 @@ impl Tasks {
             self.syncing.borrow_mut().insert(peer.key.clone());
             self.send_to(&peer.key, json!({ "action": "sync", "vector": vector }), Asked::Sync(peer.key.clone()));
         }
+        self.sync_vms();
         self.resend_transfers();
+        self.release_again();
         self.publish_roles();
         self.resend_workers();
         self.seek_workers();
@@ -1847,6 +1885,11 @@ impl Tasks {
         let asked = match asked {
             Asked::Packed(moving, id) => return self.packed(*moving, id, reply),
             Asked::Unbundled(taking) => return self.unbundled(taking, reply),
+            Asked::Provisioned(id) => return self.provisioned(id, reply),
+            Asked::Supplied(id) => return self.supplied(id),
+            Asked::Homeward(homeward) => return self.homeward(*homeward, reply),
+            Asked::Landed(landing) => return self.cloud_landed(*landing, reply),
+            Asked::Released(task) => return self.released(task, reply),
             Asked::WorkUnbundled(taking) => return self.work_unbundled(taking, reply),
             other => other,
         };
@@ -1859,8 +1902,12 @@ impl Tasks {
                     Ok(reply) => {
                         self.came_back(&peer);
                         self.synced.borrow_mut().insert(peer.clone(), Instant::now());
-                        self.take_ops(&reply["ops"]);
-                        let ops = self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default();
+                        let vm = machines.vm(&peer).cloned();
+                        self.take_ops(Self::only_its_task(replica::ops_of(&reply["ops"]), vm.as_ref()));
+                        let ops = match &vm {
+                            Some(vm) => self.replica.borrow().task_ops_after(&self.db, &vm.task, &reply["vector"]).unwrap_or_default(),
+                            None => self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default(),
+                        };
                         if !ops.is_empty() {
                             self.send_to(&peer, json!({ "action": "ops", "ops": replica::ops_value(&ops) }), Asked::Ops);
                         }
@@ -1871,7 +1918,15 @@ impl Tasks {
                     }
                 }
             }
-            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) => {}
+            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) | Asked::Provisioned(_) | Asked::Supplied(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
+            Asked::Forward(responder) => responder.reply(forwarded(reply)),
+            Asked::Homing(task) => {
+                if let Err(error) = forwarded(reply) {
+                    if let Some(responder) = self.returning.borrow_mut().remove(&task) {
+                        responder.reply(Err(error));
+                    }
+                }
+            }
             Asked::Seek { id, owner } => self.sought(id, owner, reply),
             Asked::WorkSent(id) => self.worker_sent(id, reply),
             Asked::WorkBack(id) => self.worker_back(id, reply),
@@ -1908,8 +1963,7 @@ impl Tasks {
         }
     }
 
-    fn take_ops(&self, ops: &Value) {
-        let ops = replica::ops_of(ops);
+    fn take_ops(&self, ops: Vec<Op>) {
         if ops.is_empty() {
             return;
         }
@@ -2047,6 +2101,9 @@ impl Tasks {
         self.came_back(&peer);
         let task = string(args, "task").unwrap_or_default();
         let birth = string(args, "birth").unwrap_or_default();
+        if self.machines().vm(&peer).is_some() && !["message", "home_failed"].contains(&action) {
+            return Err(KmuxError::new("not_vouched", format!("a Cloud task's VM can't ask for {action}")));
+        }
         match action {
             "sync" => {
                 let replica = self.replica.borrow();
@@ -2054,9 +2111,11 @@ impl Tasks {
                 Ok(Map::from_iter([("ops".to_string(), replica::ops_value(&ops)), ("vector".to_string(), replica.vector())]))
             }
             "ops" => {
-                self.take_ops(&args["ops"]);
+                self.take_ops(replica::ops_of(&args["ops"]));
                 Ok(Map::new())
             }
+            "message" => self.cloud_message(&peer, args),
+            "home_failed" => self.homing_failed(&peer, args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
             "ask" => self.grant_to(&peer, task, birth),
             "grant" => match self.take_grant(&peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
@@ -2068,7 +2127,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "heads" => self.heads_here(args),
-            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer or list)"))),
+            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, home_failed, tasks or list)"))),
         }
     }
 
@@ -3018,6 +3077,7 @@ impl Tasks {
                 Some(this) if this.holds_for_move(&args) => responder.reply(Err(this.moving_refusal())),
                 Some(this) if string(&args, "action") == Some("transfer") && args.get("worker").is_some() => this.take_worker(&args, responder),
                 Some(this) if string(&args, "action") == Some("transfer") => this.take_transfer(&args, responder),
+                Some(this) if string(&args, "action") == Some("tasks") => this.from_home(&args, responder),
                 Some(this) => responder.reply(this.replica_command(&args)),
                 None => responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))),
             }),
@@ -3038,7 +3098,9 @@ impl Tasks {
                 if this.blocked_by_move(&args) {
                     return responder.reply(Err(this.moving_refusal()));
                 }
+                let Some(responder) = this.route(&args, responder) else { return };
                 match args.get("action").and_then(Value::as_str) {
+                    Some("new") if args.get("cloud") == Some(&Value::Bool(true)) => this.add_cloud(args, responder),
                     Some("new") => this.adding(args, responder),
                     Some("resolve") => responder.reply(this.find(&args)),
                     Some("locate") => responder.reply(this.locate(&args)),
@@ -3315,7 +3377,7 @@ impl Tasks {
         let owner = record.text("owner").unwrap_or_default().to_string();
         out.insert("task".into(), task(record.text("name").map(String::from)));
         drop(replica);
-        if owner.is_empty() || owner == roster.me.key {
+        if owner.is_empty() || owner == roster.me.key || roster.vm(&owner).is_some() {
             out.insert("pane".into(), Value::Null);
             return Ok(out);
         }
@@ -3907,8 +3969,15 @@ impl Tasks {
     }
 
     fn adding(self: &Rc<Self>, args: Value, responder: Responder) {
+        self.adding_then(args, move |_, made| responder.reply(made));
+    }
+
+    fn adding_then(self: &Rc<Self>, args: Value, then: impl FnOnce(&Rc<Self>, Result<Map, KmuxError>) + 'static) {
         let repo = string(&args, "repo").filter(|r| Path::new(r).is_absolute() && Path::new(r).is_dir()).map(PathBuf::from);
-        let Some(repo) = repo else { return responder.reply(self.add_from(&args, None)) };
+        let Some(repo) = repo else {
+            let made = self.add_from(&args, None);
+            return then(self, made);
+        };
         let this = Rc::downgrade(self);
         crate::runtime::spawn("a new task", async move {
             let looked_at = repo.clone();
@@ -3917,7 +3986,8 @@ impl Tasks {
                 crate::projects::identity_now(&main).await;
             }
             let Some(this) = this.upgrade() else { return };
-            responder.reply(this.add_from(&args, ids));
+            let made = this.add_from(&args, ids);
+            then(&this, made);
         });
     }
 
@@ -4160,6 +4230,9 @@ impl Tasks {
                 this.keep_session(&pane, session);
                 this.done(&args, responder)
             });
+        }
+        if let Some(entry) = entry.clone().filter(|e| self.goes_home(&e.id)) {
+            return self.go_home(entry, responder);
         }
         if let Some(entry) = &entry {
             if args.get("keep").and_then(Value::as_bool) == Some(true) {

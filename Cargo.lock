@@ -2012,6 +2012,7 @@ dependencies = [
 name = "kanna-cloud"
 version = "0.1.0"
 dependencies = [
+ "kanna-net",
  "serde_json",
 ]
 

@@ -101,7 +101,9 @@ impl Secrets for Files {
         let failed = |e: std::io::Error| format!("can't keep a secret in {}: {e}", self.0.display());
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.0).map_err(failed)?;
         std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
-        let temporary = self.0.join(format!(".{name}.{}", std::process::id()));
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = self.0.join(format!(".{name}.{}.{write}", std::process::id()));
         let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary).map_err(failed)?;
         file.write_all(value.as_bytes()).and_then(|()| file.sync_all()).map_err(failed)?;
         std::fs::rename(&temporary, self.0.join(name)).map_err(failed)
@@ -248,6 +250,7 @@ pub struct Accounts {
     offered: Mutex<BTreeMap<String, u64>>,
     refresher: Box<dyn Refresher>,
     refreshing: Mutex<()>,
+    receiving: Mutex<()>,
     broken: Mutex<BTreeMap<String, (String, Instant)>>,
     on_broken: Mutex<Option<Box<dyn Fn(Value) + Send>>>,
 }
@@ -353,7 +356,7 @@ impl Accounts {
     pub fn open(state: &Path, secrets: Arc<dyn Secrets>, refresher: Box<dyn Refresher>) -> Accounts {
         let path = state.join(BOOK);
         let book = book_at(&path);
-        Accounts { secrets, path, book: Mutex::new(book), offered: Mutex::default(), refresher, refreshing: Mutex::new(()), broken: Mutex::default(), on_broken: Mutex::default() }
+        Accounts { secrets, path, book: Mutex::new(book), offered: Mutex::default(), refresher, refreshing: Mutex::new(()), receiving: Mutex::new(()), broken: Mutex::default(), on_broken: Mutex::default() }
     }
 
     pub fn on_broken(&self, report: Box<dyn Fn(Value) + Send>) {
@@ -533,6 +536,7 @@ impl Accounts {
                 _ => return Err(bad(format!("a {} account without its {}", kind.name(), if kind.held() { "holder" } else { "secret" }))),
             }
         }
+        let _one_at_a_time = self.receiving.lock().unwrap_or_else(|p| p.into_inner());
         let mut received = self.received().map_err(|why| KmuxError::new("failed", why))?;
         if received.get(source).and_then(|s| s["version"].as_u64()).is_some_and(|v| v > version) {
             return Ok(json!({ "version": received[source]["version"] }));
@@ -547,6 +551,7 @@ impl Accounts {
     }
 
     pub fn prune(&self, trusted: &BTreeSet<String>, me_revoked: bool) -> Result<bool, String> {
+        let one_at_a_time = self.receiving.lock().unwrap_or_else(|p| p.into_inner());
         let listed: BTreeSet<String> = self.listed().map(|listed| listed.keys().cloned().collect()).unwrap_or_default();
         let changed = match me_revoked {
             true => {
@@ -567,6 +572,7 @@ impl Accounts {
                 gone
             }
         };
+        drop(one_at_a_time);
         self.offered.lock().unwrap_or_else(|p| p.into_inner()).retain(|peer, _| trusted.contains(peer));
         let mut book = self.book();
         let delivered = book["delivered"].as_object().cloned().unwrap_or_default();
@@ -702,6 +708,16 @@ fn peers(status: &Value) -> Peers {
             _ => {}
         }
     }
+    for vm in status["cloud"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(name)) = (string(vm, "key"), string(vm, "name")) {
+            found.names.insert(key.to_string(), name.to_string());
+            found.trusted.insert(key.to_string());
+        }
+    }
+    if let Some(home) = status["tenant"]["devices"][0].as_str() {
+        found.names.insert(home.to_string(), "owner".to_string());
+        found.trusted.insert(home.to_string());
+    }
     found
 }
 
@@ -754,6 +770,19 @@ impl Service {
     pub fn install(self: &Arc<Self>, core: &CoreHandle) {
         let service = self.clone();
         core.add_command(COMMAND, std::rc::Rc::new(move |args, responder| service.local(args, responder)));
+    }
+
+    pub fn supply_now(&self, peer: &str) -> Result<(), String> {
+        let caller = self.caller.as_ref().ok_or("this daemon has no endpoint")?;
+        if self.accounts.version() == 0 {
+            return Ok(());
+        }
+        let mut payload = self.accounts.payload()?;
+        let version = payload["version"].as_u64().unwrap_or(0);
+        payload["action"] = json!("supply");
+        caller.call(peer, COMMAND, payload).map_err(|error| error.message)?;
+        self.accounts.delivered(peer, version);
+        Ok(())
     }
 
     pub fn withdraw(&self, host: &str) -> Option<bool> {
@@ -1722,6 +1751,24 @@ pub(crate) mod tests {
         fn delete(&self, name: &str) -> Result<(), String> {
             self.0.delete(name)
         }
+    }
+
+    #[test]
+    fn secrets_written_at_once_all_land_whole() {
+        let files = Arc::new(Files::new(folder("together").join(SECRETS)));
+        let writers: Vec<_> = (0..8)
+            .map(|n| {
+                let files = files.clone();
+                std::thread::spawn(move || (0..50).map(|_| files.write("one", &n.to_string().repeat(4096))).collect::<Vec<_>>())
+            })
+            .collect();
+        for writer in writers {
+            for written in writer.join().unwrap() {
+                written.unwrap();
+            }
+        }
+        let kept = files.read("one").unwrap().unwrap();
+        assert!(kept.len() == 4096 && kept.chars().all(|c| Some(c) == kept.chars().next()), "{} bytes", kept.len());
     }
 
     #[test]

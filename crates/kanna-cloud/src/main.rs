@@ -10,11 +10,15 @@ const VM_SETUP: &str = include_str!("../../../scripts/cloud/vm-setup.sh");
 const SERVER_SETUP: &str = include_str!("../../../scripts/server-setup.sh");
 const IMAGE: &str = "images:ubuntu/26.04/cloud";
 const VM_DIR: &str = "/var/lib/kanna-cloud";
+const DOOR: &str = include_str!("../../../scripts/cloud/door.sh");
+const VOUCHER_DAYS: u64 = 7;
 
 const USAGE: &str = "usage: kanna-cloud list [--json]
+       kanna-cloud key
        kanna-cloud setup-host HOST
        kanna-cloud provision HOST [--for LABEL] [--tarball FILE] [--relay URL [--relay-token-file FILE]]
                              [--agents LIST] [--cpus N] [--memory SIZE] [--disk SIZE] [--json]
+                             [--task TASK --device KEY] [--tool FILE]
        kanna-cloud release INSTANCE [--yes] [--json]
 
 Kanna Cloud's internal operator tool (docs/specs/cloud-vms.md): it sets up hosts and makes and
@@ -49,7 +53,7 @@ struct Args {
     yes: bool,
 }
 
-const TAKES_VALUE: &[&str] = &["--for", "--tarball", "--relay", "--relay-token-file", "--agents", "--cpus", "--memory", "--disk"];
+const TAKES_VALUE: &[&str] = &["--for", "--tarball", "--relay", "--relay-token-file", "--agents", "--cpus", "--memory", "--disk", "--task", "--device", "--tool"];
 
 fn parse(words: Vec<String>) -> Result<Args> {
     let mut args = Args::default();
@@ -89,6 +93,15 @@ fn parse(words: Vec<String>) -> Result<Args> {
             return Err(failed(format!("{key} is a number, or a size like 8GiB")));
         }
     }
+    if args.options.contains_key("--task") != args.options.contains_key("--device") {
+        return Err(failed("--task and --device go together: the task a VM is for and the account's device key"));
+    }
+    if args.options.get("--task").is_some_and(|t| t.len() != 13 || !t.starts_with("task-") || !t[5..].bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(failed("--task is a task's ID: task- and eight hex digits"));
+    }
+    if args.options.get("--device").is_some_and(|d| !kanna_net::is_key(d)) {
+        return Err(failed("--device is a daemon's key"));
+    }
     if args.options.get("--agents").is_some_and(|a| !a.split(',').all(|a| matches!(a, "claude" | "codex" | "none"))) {
         return Err(failed("--agents is claude, codex, both (claude,codex) or none"));
     }
@@ -96,7 +109,7 @@ fn parse(words: Vec<String>) -> Result<Args> {
         return Err(failed("--relay is a relay's URL, like https://relay.example.com:8443"));
     }
     match args.action.as_str() {
-        "list" => {}
+        "list" | "key" => {}
         "setup-host" | "provision" if args.target.is_none() => return Err(failed(format!("{} needs a HOST: its ssh destination", args.action))),
         "release" if !args.target.as_deref().is_some_and(valid_instance) => return Err(failed("release needs an INSTANCE: kc- and eight hex digits (kanna-cloud list)")),
         "setup-host" | "provision" | "release" => {}
@@ -112,6 +125,10 @@ fn run(words: Vec<String>) -> Result<()> {
         "setup-host" => setup_host(&target),
         "provision" => provision(&target, &args),
         "release" => release(&target, &args),
+        "key" => {
+            println!("{}", cloud_key()?.public());
+            Ok(())
+        }
         _ => list(args.json),
     }
 }
@@ -196,6 +213,12 @@ fn records() -> PathBuf {
     base.join("kanna-cloud/vms")
 }
 
+fn cloud_key() -> Result<kanna_net::SecretKey> {
+    let dir = records();
+    std::fs::create_dir_all(&dir).map_err(|e| failed(format!("can't make {}: {e}", dir.display())))?;
+    kanna_net::read_key(&dir.with_file_name("cloud.key")).map_err(failed)
+}
+
 fn save(record: &Value) -> Result<()> {
     let dir = records();
     std::fs::create_dir_all(&dir).map_err(|e| failed(format!("can't make {}: {e}", dir.display())))?;
@@ -275,12 +298,26 @@ fn provision(host: &str, args: &Args) -> Result<()> {
     step(&format!("Making {instance} on {host}: {IMAGE}, {cpus} CPUs, {memory}, {disk}"));
     let made = ssh(host, &format!("sudo incus init {IMAGE} {instance} --vm --no-profiles --profile kcloud-tenant && sudo incus start {instance}"), Some(instance_config(&instance, label, cpus, memory, disk).as_bytes()));
     let result = made.and_then(|_| set_up(host, &instance, args, relay_token.as_deref()));
-    let key = match result {
-        Ok(key) => key,
+    let opened = result.and_then(|key| {
+        let task = option("--task");
+        let door = match task {
+            Some(_) => Some(open_door(host, &instance)?),
+            None => None,
+        };
+        Ok((key, door))
+    });
+    let (key, door) = match opened {
+        Ok(opened) => opened,
         Err(Failure(message)) => return Err(failed(format!("{message}\n{instance} is left as it got: kanna-cloud release {instance} removes it"))),
     };
     record["key"] = json!(key);
     record["ready"] = json!(unix_time());
+    if let (Some(task), Some(door)) = (option("--task"), door) {
+        let expires = unix_time() + VOUCHER_DAYS * 24 * 60 * 60;
+        record["task"] = json!(task);
+        record["addrs"] = json!([door]);
+        record["voucher"] = kanna_net::voucher::issue(&cloud_key()?, &key, task, expires);
+    }
     save(&record)?;
     if args.json {
         println!("{record}");
@@ -311,9 +348,26 @@ fn set_up(host: &str, instance: &str, args: &Args, relay_token: Option<&str>) ->
     step(&format!("Server setup in {instance} (a few minutes)"));
     let setup = format!("{VM_DIR}/vm-setup.sh {} {} {} {}", quote(instance), quote(&tarball), quote(option("--agents").unwrap_or("claude,codex")), quote(option("--relay").unwrap_or("none")));
     ssh_shown(host, &as_kanna(instance, &setup), None, None)?;
-    let status = ssh(host, &as_kanna(instance, "KANNA_SOCKET=$HOME/.local/share/kanna-prod/kanna.sock kanna machine list --json"), None)?;
+    if let Some(tool) = option("--tool") {
+        let name = std::path::Path::new(tool).file_name().and_then(|n| n.to_str()).ok_or_else(|| failed(format!("{tool} isn't a file")))?;
+        let content = std::fs::read(tool).map_err(|e| failed(format!("can't read {tool}: {e}")))?;
+        ssh(host, &as_kanna(instance, "mkdir -p $HOME/.local/bin"), None)?;
+        push(host, instance, &format!("/home/kanna/.local/bin/{name}"), "0755", &content)?;
+    }
+    let daemon = "KANNA_SOCKET=$HOME/.local/share/kanna-prod/kanna.sock kanna";
+    if let (Some(task), Some(device)) = (option("--task"), option("--device")) {
+        step(&format!("{instance} takes {task} from this account's device, and nothing else"));
+        ssh(host, &as_kanna(instance, &format!("{daemon} machine tenant {} {}", quote(task), quote(device))), None)?;
+    }
+    let status = ssh(host, &as_kanna(instance, &format!("{daemon} machine list --json")), None)?;
     let status: Value = serde_json::from_str(&status).map_err(|_| failed(format!("{instance}'s daemon didn't answer: {}", status.trim())))?;
     status["key"].as_str().map(String::from).ok_or_else(|| failed(format!("{instance}'s daemon has no key")))
+}
+
+fn open_door(host: &str, instance: &str) -> Result<String> {
+    step(&format!("A door to {instance} on the LAN"));
+    let opened = ssh(host, &script(&format!("open {instance}")), Some(DOOR.as_bytes()))?;
+    opened.lines().last().map(|l| l.trim().to_string()).filter(|l| l.contains(':')).ok_or_else(|| failed(format!("no door to {instance}: {opened}")))
 }
 
 fn unix_time() -> u64 {
@@ -361,6 +415,7 @@ fn release(instance: &str, args: &Args) -> Result<()> {
         }
     }
     step(&format!("Destroying {instance} on {host}"));
+    ssh(&host, &script(&format!("close {instance}")), Some(DOOR.as_bytes()))?;
     let released = ssh(&host, &script(instance), Some(RELEASE_VM.as_bytes()))?;
     std::fs::remove_file(records().join(format!("{instance}.json"))).map_err(|e| failed(format!("released, but can't remove its record: {e}")))?;
     if args.json {
@@ -384,7 +439,9 @@ mod tests {
         assert_eq!(parse(vec![]).ok().map(|a| a.action), Some("list".into()));
         let provision = parse(words("provision h --for acme --cpus 8 --relay https://r.example:8443 --json")).ok().unwrap();
         assert_eq!((provision.target.as_deref(), provision.options["--cpus"].as_str(), provision.json), (Some("h"), "8", true));
-        for bad in ["provision", "release", "release cloud-1", "setup-host", "list --cpus 4", "provision h --cpus 4;rm", "provision h --relay ftp://x", "provision h --relay-token-file f", "provision h --agents vim", "list --yes", "nope"] {
+        let task = parse(words("provision h --task task-0000beef --device 1111111111111111111111111111111111111111111111111111111111111111 --tool mock")).ok().unwrap();
+        assert_eq!(task.options["--task"], "task-0000beef");
+        for bad in ["provision h --task task-0000beef", "provision h --task x --device y", "provision", "release", "release cloud-1", "setup-host", "list --cpus 4", "provision h --cpus 4;rm", "provision h --relay ftp://x", "provision h --relay-token-file f", "provision h --agents vim", "list --yes", "nope"] {
             assert!(parse(words(bad)).is_err(), "{bad}");
         }
         assert!(parse(words("release kc-0a1b2c3d --yes")).is_ok());
