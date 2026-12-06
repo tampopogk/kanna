@@ -16,13 +16,14 @@ A task is **ready** when the only thing left is to merge it: its agent says its 
 Ready is for picking tasks for the Desk that need nothing but a quick merge. A row shows `ready` only while all three hold:
 
 1. **Its agent claimed it at this exact commit:** `kanna task ready`, which the agent runs itself as soon as the work is finished, committed and its tests pass, before presenting it. The user's review, or their choosing when to merge, doesn't hold it up; waiting on the user for an answer to the agent's question, or for a check only they can make (a real device), does.
-2. **It merges into main cleanly now,** checked by Kanna, again whenever main or the branch moves. A task behind main with no conflict is still ready: its agent runs the tests when it merges.
+2. **It merges into main cleanly now,** checked by Kanna, again whenever main or the branch moves, **and the merge has tests for the merge queue,** so `kanna task merge` would take it ([merge queue §3.2](merge-queue.md#32-the-pipeline-interface)). A task behind main with no conflict is still ready: the queue tests it when it merges.
 3. **It doesn't wait for another task to merge first:** it isn't stacked on unmerged work.
 
 | Row | When |
 |---|---|
 | `ready` | claimed at its head, merges cleanly, no bases |
 | `conflicts` | claimed at its head, no bases, but merging it into main conflicts. Tasks stacked on it keep going |
+| `no tests` | claimed at its head, merges cleanly, no bases, but main merged with it has no `merge-queue.kojo` and no `merge.test`, so `kanna task merge` refuses it |
 | `merges after "A"` | stacked on A, whose work isn't in main yet, claimed or not |
 | `stale · behind "A"` | A's head isn't in this branch |
 | nothing | not claimed, or claimed at a commit it has since moved on from, or not checked yet |
@@ -35,7 +36,7 @@ Ready is for picking tasks for the Desk that need nothing but a quick merge. A r
 - **`kanna task merge` claims it too,** at the head it queued: the user saying merge says more than the agent's own claim. A claim the agent made at that head stays as it is; otherwise the merge makes one, recorded as the merge's (`queue` in the claim, and a `ready` event with the queue entry's ID). Most agents go from done to merged without claiming, and without this the tasks waiting for one stayed blocked until it landed, 5 to 8 minutes an entry, an hour when one hangs. While the entry is in the queue, the task's row shows its queue state (`queued`, `testing`, `judging`, `needs you`, `landing`), never `ready` ([merge queue](merge-queue.md#5-seeing-the-queue)).
 - **The merge's claim ends with the entry.** It lands: the task is Done, which satisfies its dependents anyway. It fails (`merge-failed`, back on the Shelf) or is cancelled (`kanna task merge --cancel`): the claim the merge made drops, since the queue has just said the branch isn't ready to land, or the user took the merge back. A claim the agent made before the merge stays through both.
 - **Rows don't say how far behind main a task is:** being behind doesn't stop a quick merge.
-- **Shown** in `kanna task list` (STATE `ready`, `conflicts` or `stale`; last part `merges after "A"` or `behind "A"`), in `--json` (`merge`: `ready`, `conflicts`, `after`, `stale` or null; `ready`: true only for `ready`; `claim`: the claim's head, branch and when; `mainConflicts`: the files), on the task's row in the Desk view, and on the phone's Shelf.
+- **Shown** in `kanna task list` (STATE `ready`, `conflicts`, `no tests` or `stale`; last part `merges after "A"` or `behind "A"`), in `--json` (`merge`: `ready`, `conflicts`, `untested`, `after`, `stale` or null; `ready`: true only for `ready`; `claim`: the claim's head, branch and when; `mainConflicts`: the files), on the task's row in the Desk view, and on the phone's Shelf.
 
 ## Starting stacked
 
