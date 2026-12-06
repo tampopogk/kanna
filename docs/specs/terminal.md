@@ -74,7 +74,7 @@ sequenceDiagram
 | Copy, paste, selection, bracketed paste | Ghostty's | Ghostty's; ⌘C/⌘V, the selection clipboard is the app's own | `clipboard` |
 | OSC 52 | read only during input events (so in effect never), write allowed | Ghostty's rules: `clipboard-read` (ask), `clipboard-write` (allow), with a sheet when asked; plus Ghostty's unsafe-paste check | `clipboard` |
 | Mouse reporting, selection, scrolling | Ghostty's | Ghostty's; reports go to the pty as `input` | `mouse_keys_focus` |
-| Keys, IME, kitty keyboard | Ghostty's | Ghostty's ([4](#4-the-apps-terminal-views)); the program's keyboard mode is in the snapshot, so it survives a relaunch | `mouse_keys_focus` |
+| Keys, IME, kitty keyboard | Ghostty's | Ghostty's ([4](#4-the-apps-terminal-views)); the program's keyboard mode is in the snapshot, so it survives a relaunch; preedit: [terminal preedit](terminal-preedit.md) | `mouse_keys_focus`, `ime_preedit_edges` |
 | Focus reporting (mode 1004) | Ghostty's | the surface reports focus in and out on every change, and again to a snapshot loaded with the mode on; the mode is in the snapshot | `mouse_keys_focus`, `agent_focus` |
 | Cursor shapes, link hover | Ghostty's macOS app sets them; kmux doesn't | the app sets the mouse cursor Ghostty asks for and a pointer over a link | by hand (`debug.terminal` reports `hoveredLink`) |
 | ⌘-click a link | Ghostty's fallback opener: anything | web, mail and plain documents only ([terminal links](terminal-links.md)) | KannaLinks tests, `links_bell_notify` |
@@ -110,7 +110,7 @@ sequenceDiagram
 
 `KANNA_TEST_EFFECTS=1`, which only `scripts/e2e-kanna.sh` sets, makes a surface act on nothing outside the app: the clipboard is a private pasteboard (`dev.kanna.debug.<pid>`), and links, bells and notifications are recorded, not opened, rung or posted; confirmation sheets are answered no. It's one variable for all of these, since each would reach the user's desktop from a test. The app reads it; the daemon doesn't need it.
 
-`debug.terminal {pane, clipboard?, action?, zoom?, scroll?, click?, appearance?}` sets them up (`scroll` counts as use, as a scroll gesture does, [pane sizes §3](pane-sizes.md#3-several-apps)) and reports the surface: the view's grid (`cols`, `rows`), the terminal's as the daemon last set it (`grid`), cell size, title, hovered link, selection, background colour, the pane's width, the grid's inset and width in points, the backing scale and the margin's colour, clipboard, links with their decisions, what was opened, bells, notifications, progress, settings and focus.
+`debug.terminal {pane, clipboard?, action?, preedit?, zoom?, scroll?, click?, appearance?}` sets them up (`scroll` counts as use, as a scroll gesture does, [pane sizes §3](pane-sizes.md#3-several-apps); `preedit` is marked text, as an input method sets it, and `""` unmarks it) and reports the surface: the view's grid (`cols`, `rows`), the terminal's as the daemon last set it (`grid`), cell size, title, hovered link, selection, background colour, the pane's width, the grid's inset and width in points, the backing scale and the margin's colour, clipboard, links with their decisions, what was opened, bells, notifications, progress, settings and focus.
 
 ## 6. Decided
 

@@ -310,3 +310,39 @@ agent_focus() {
   focus_was in "shown again after a relaunch" || return 1
   stop_agents
 }
+
+ime_out() { kanna send ime "$1" >/dev/null && sleep "$(python3 -c "print(0.15 * $stretch)")"; }
+ime_preedit() {
+  terminal cols "{\"pane\":\"ime\",\"preedit\":\"$1\"}" >/dev/null || { echo "ime_preedit: debug.terminal refused \"$1\""; return 1; }
+  sleep "$(python3 -c "print(0.05 * $stretch)")"
+  kill -0 "$app_pid" 2>/dev/null || { echo "ime_preedit: the app died drawing preedit \"$1\" ($2)"; tail -5 "$out/app.log"; return 1; }
+}
+scenario ime_preedit_edges M4
+ime_preedit_edges() {
+  start_daemon && start_app || return 1
+  kanna open --window new --name ime --cmd 'stty -echo; printf "READY\r\n"; while IFS= read -r line; do printf "%b" "$line"; done' >/dev/null || return 1
+  check wait_for 5 shows ime READY || return 1
+  local cols rows col p row window
+  cols="$(terminal cols '{"pane":"ime"}')" rows="$(terminal rows '{"pane":"ime"}')" || return 1
+  row=""; while ((${#row} * 2 < cols)); do row+="日本abc"; done
+  ime_out "\\033[2J\\033[H$row\\r\\n$row\\033[H" || return 1
+  for ((col = 1; col <= cols; col++)); do
+    ime_out "\\033[1;${col}H" || return 1
+    for p in k kあ あ あい 日本語 "kかkか" ""; do ime_preedit "$p" "row 1, column $col" || return 1; done
+  done
+  ime_out "\\033[1;3H" && ime_preedit "kあ" "row 1, column 3" || return 1
+  raw '{"id":1,"cmd":"debug.snapshot","args":{"path":"ime_preedit_edges.png"}}' >/dev/null && cp "$KANNA_STATE_DIR/ime_preedit_edges.png" "$out/" 2>/dev/null
+  ime_out "\\033[${rows};1H$row\\033[${rows};$((cols - 1))H" && ime_preedit "日本語" "last row, column $((cols - 1))" || return 1
+  ime_preedit "$(python3 -c "print('あ' * $cols)")" "wider than the row" || return 1
+  ime_out "\\033[2;${cols}H" && ime_preedit "kあ" "moved by output while composing" || return 1
+  for ((col = cols; col >= 1; col -= 3)); do ime_out "\\033[2;${col}H" || return 1; kill -0 "$app_pid" || { echo "the app died as output moved the cursor under preedit to column $col"; return 1; }; done
+  window="$(raw '{"id":1,"cmd":"debug.app"}' | field windows.0)"
+  for size in "500 300" "300 200" "900 500"; do
+    raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$window\",\"size\":[${size% *},${size#* }]}}" >/dev/null
+    ime_preedit "あいうえおかきくけこ" "resized to $size" || return 1
+  done
+  ime_out "\\033[?1049h\\033[2J\\033[H$row\\033[1;3H" && ime_preedit "k" "alternate screen" || return 1
+  ime_out "\\033[?1049l" && ime_preedit "kあ" "back from the alternate screen" || return 1
+  ime_preedit "" "cleared" || return 1
+  kanna read ime >/dev/null || return 1
+}

@@ -41,6 +41,18 @@ pub fn read(args: &Value) -> Result<Map, KmuxError> {
     out.insert("type".into(), json!(kind));
     out.insert("size".into(), json!(meta.len()));
     out.insert("stamp".into(), json!(format!("{}:{}:{}:{}.{}", meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())));
+    if args.get("data") == Some(&Value::Bool(true)) && kind == "file" && args.get("from").is_some() {
+        use std::io::{Read, Seek, SeekFrom};
+        let from = args.get("from").and_then(Value::as_u64).unwrap_or(0).min(meta.len());
+        let most = args.get("bytes").and_then(Value::as_u64).unwrap_or(MAX_BYTES as u64).min(MAX_BYTES as u64);
+        let mut bytes = Vec::new();
+        let mut file = std::fs::File::open(&real).map_err(|_| KmuxError::new("not_found", format!("No such file: {path}")))?;
+        file.seek(SeekFrom::Start(from)).and_then(|_| file.take(most).read_to_end(&mut bytes)).map_err(|e| KmuxError::new("failed", format!("can't read {path}: {e}")))?;
+        out.insert("from".into(), json!(from));
+        out.insert("to".into(), json!(from + bytes.len() as u64));
+        out.insert("data".into(), json!(BASE64.encode(bytes)));
+        return Ok(out);
+    }
     if args.get("data") == Some(&Value::Bool(true)) && kind == "file" {
         let too_big = || KmuxError::new("too_big", format!("{path} is over {} MiB", MAX_BYTES >> 20));
         if meta.len() > MAX_BYTES as u64 {
@@ -243,6 +255,8 @@ mod tests {
         std::fs::write(dir.join("big"), vec![0u8; MAX_BYTES + 1]).unwrap();
         assert_eq!(super::read(&json!({ "path": dir.join("big"), "data": true })).unwrap_err().code, "too_big");
         assert!(super::read(&json!({ "path": dir.join("big") })).is_ok());
+        let part = super::read(&json!({ "path": dir.join("big"), "data": true, "from": MAX_BYTES - 2, "bytes": 8 })).unwrap();
+        assert_eq!((part["from"].clone(), part["to"].clone(), BASE64.decode(part["data"].as_str().unwrap()).unwrap().len()), (json!(MAX_BYTES - 2), json!(MAX_BYTES + 1), 3));
     }
 
     #[test]

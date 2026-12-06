@@ -177,6 +177,7 @@ public final class PageMarkupView: NSView {
     public var threads: [DocThread] { record.threads }
     public var activeThread: String? { active }
     public var commentBoxThread: String? { box.map { $0.threadID ?? "new" } }
+    public var commentBoxText: String? { box?.field.string }
     public var commentBoxParts: [String: NSRect]? { box?.parts }
     public var commentBoxShown: Bool { box.map { overlay.bounds.contains($0.frame) } ?? false }
     public var markRects: [String: NSRect] {

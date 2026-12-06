@@ -13,7 +13,7 @@ use base64::Engine;
 use kanna_mux::json::{encode, json, string, Map, Value};
 use kanna_mux::{pane_record, pane_table, write_all, KmuxError, Pane, PaneState, PaneType, Responder, Takeover, WeakCore};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -32,6 +32,8 @@ pub const QUEUE_BEHIND: usize = 16 << 20;
 const QUEUE_CAUGHT_UP: usize = 1 << 20;
 
 const QUEUE_LIMIT: usize = 64 << 20;
+
+pub const PACE: usize = 4 << 20;
 
 struct Line {
     bytes: Vec<u8>,
@@ -52,6 +54,7 @@ struct Queue {
     ready: Condvar,
     bytes: AtomicUsize,
     behind: AtomicBool,
+    waiting: AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -72,9 +75,17 @@ impl Outbox {
         !self.queue.behind.swap(true, Ordering::SeqCst)
     }
 
+    pub fn queued(&self) -> usize {
+        self.queue.bytes.load(Ordering::SeqCst)
+    }
+
     pub fn push_for(&self, terminal: Option<&str>, message: &Value, typed: Option<Instant>) -> usize {
         let mut bytes = encode(message).into_bytes();
         bytes.push(b'\n');
+        self.push_bytes(terminal, bytes, typed)
+    }
+
+    fn push_bytes(&self, terminal: Option<&str>, bytes: Vec<u8>, typed: Option<Instant>) -> usize {
         let queued = self.queue.bytes.fetch_add(bytes.len(), Ordering::SeqCst) + bytes.len();
         let mut lanes = self.queue.lanes.lock().unwrap_or_else(PoisonError::into_inner);
         let alone = terminal.is_none_or(|terminal| !lanes.queued.contains_key(terminal));
@@ -131,6 +142,17 @@ pub const PROTOCOL: u64 = kanna_build::PROTOCOL as u64;
 
 static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 
+fn refusal(args: &Value) -> Option<(&'static str, String)> {
+    let ours = kanna_build::Build::current();
+    let text = |key: &str| args.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let theirs = text("name").or(text("bundle")).unwrap_or("a build that doesn't say which Kanna it is");
+    if text("bundle") != Some(ours.bundle_id().as_str()) {
+        return Some(("other_kanna", format!("this is {}'s daemon, and the app is {theirs}: another Kanna doesn't use or replace it", ours.app_name())));
+    }
+    let version = text("version").filter(|v| kanna_build::older(v, kanna_build::VERSION))?;
+    Some(("older_build", format!("this is {} {}'s daemon, and the app is an older build of it ({version}): only a newer build takes it over", ours.app_name(), kanna_build::VERSION)))
+}
+
 pub fn takeover(events: crate::runtime::Events, wire: Arc<Wire>) -> Takeover {
     Arc::new(move |hello: Value, reader: BufReader<UnixStream>, stream: UnixStream| serve(events.clone(), wire.clone(), hello, reader, stream, None))
 }
@@ -177,6 +199,9 @@ pub fn serve(events: crate::runtime::Events, wire: Arc<Wire>, hello: Value, mut 
             if left <= QUEUE_CAUGHT_UP && lines.queue.behind.swap(false, Ordering::SeqCst) {
                 let _ = caught_up.send(Event::AppCaughtUp { conn });
             }
+            if left <= PACE / 2 && lines.queue.waiting.swap(false, Ordering::SeqCst) {
+                let _ = caught_up.send(Event::AppDrained { conn });
+            }
         }
         let _ = writer.shutdown(Shutdown::Both);
     });
@@ -220,6 +245,7 @@ struct Connection {
     keeps: bool,
     attached: RefCell<HashMap<String, Option<usize>>>,
     unsent: RefCell<HashMap<String, Instant>>,
+    paced: RefCell<VecDeque<(String, Vec<u8>)>>,
 }
 
 impl Connection {
@@ -262,8 +288,9 @@ pub struct AppLink {
     tasks: RefCell<Option<Weak<crate::tasks::Tasks>>>,
     build: Option<String>,
     run: String,
-    listener: Option<OwnedFd>,
+    listener: RefCell<Option<OwnedFd>>,
     handed: Cell<bool>,
+    refused: RefCell<HashSet<String>>,
     pub machine: RefCell<Option<Box<dyn Fn() -> Value>>>,
     pub logs: RefCell<Option<Rc<crate::logs::Logs>>>,
 }
@@ -276,8 +303,9 @@ impl AppLink {
             unnamed_folders: RefCell::default(),
             build,
             run: format!("{:x}-{:x}", std::process::id(), started.as_nanos()),
-            listener,
+            listener: RefCell::new(listener),
             handed: Cell::new(false),
+            refused: RefCell::default(),
             core,
             terminals,
             diffs,
@@ -301,9 +329,15 @@ impl AppLink {
     }
 
     fn send_to(&self, conn: u64, message: &Value) {
+        let mut bytes = encode(message).into_bytes();
+        bytes.push(b'\n');
+        self.send_bytes(conn, bytes);
+    }
+
+    fn send_bytes(&self, conn: u64, bytes: Vec<u8>) {
         let apps = self.apps.borrow();
         let Some(app) = apps.get(&conn).filter(|app| !app.cut.get()) else { return };
-        let queued = app.out.push(message);
+        let queued = app.out.push_bytes(None, bytes, None);
         if queued > QUEUE_LIMIT {
             log!("kanna-daemon: {} is {} MiB behind; dropping it", app.name(), queued >> 20);
             app.cut.set(true);
@@ -383,9 +417,19 @@ impl AppLink {
         let args = hello.get("args").cloned().unwrap_or(Value::Null);
         let app_build = args.get("build").and_then(Value::as_str).filter(|_| remote.is_none());
         let keeps = remote.is_none() && args.get("keepsSocket") == Some(&Value::Bool(true));
-        let listener = self.listener.as_ref().filter(|_| keeps);
+        let held = self.listener.borrow();
+        let listener = held.as_ref().filter(|_| keeps);
         if let (Some(app_build), Some(build)) = (app_build, self.build.as_deref()) {
             if app_build != build {
+                if let Some((code, message)) = refusal(&args) {
+                    let pid = args.get("pid").map_or("?".to_string(), Value::to_string);
+                    if self.refused.borrow_mut().insert(format!("{pid} {code}")) {
+                        log!("kanna-daemon: refused an app (pid {pid}): {message}");
+                    }
+                    answer(json!({ "id": id, "ok": false, "error": { "code": code, "message": message } }));
+                    let _ = stream.shutdown(Shutdown::Read);
+                    return false;
+                }
                 log!("kanna-daemon: the app is from another build ({app_build}, this daemon is {build}); stopping so it starts its own");
                 let reply = json!({ "id": id, "ok": false, "listener": listener.is_some(), "error": { "code": "other_build", "message": format!("this daemon is from another build ({build}); it is stopping so the app can start its own") } });
                 self.handed.set(write_with(&stream, &reply, listener) && listener.is_some());
@@ -426,7 +470,7 @@ impl AppLink {
         let client = remote.as_ref().map_or_else(|| kanna_mux::MAC_APP.to_string(), |from| args.get("client").and_then(Value::as_str).unwrap_or(from).to_string());
         self.seen_here.set(self.seen_here.get() || remote.is_none());
         self.terminals.wire().connect(conn, out.clone());
-        self.apps.borrow_mut().insert(conn, Connection { remote, client, out, stream, behind: Cell::new(false), cut: Cell::new(false), keeps: listener.is_some(), attached: RefCell::default(), unsent: RefCell::default() });
+        self.apps.borrow_mut().insert(conn, Connection { remote, client, out, stream, behind: Cell::new(false), cut: Cell::new(false), keeps: listener.is_some(), attached: RefCell::default(), unsent: RefCell::default(), paced: RefCell::default() });
         self.claim();
         let statuses: Vec<(String, String)> = self.core.upgrade().map_or(vec![], |core| {
             core.with_panes(|panes| panes.iter().filter_map(|p| p.status().map(|s| (p.id.clone(), s.to_string()))).collect())
@@ -521,6 +565,14 @@ impl AppLink {
 
     pub fn is_here(&self, conn: u64) -> bool {
         self.apps.borrow().get(&conn).is_some_and(|app| app.remote.is_none())
+    }
+
+    pub fn socket_rebound(&self, listener: Option<OwnedFd>) {
+        *self.listener.borrow_mut() = listener;
+        self.handed.set(false);
+        for app in self.apps.borrow_mut().values_mut() {
+            app.keeps = false;
+        }
     }
 
     pub fn holds_socket(&self) -> bool {
@@ -661,7 +713,13 @@ impl AppLink {
         match (string(&message, "cmd").unwrap_or_default(), view) {
             ("diff.subscribe", Some(view)) => {
                 let reply = self.diffs.subscribe(&view, &args);
+                let resend = reply.as_ref().ok().and_then(|_| self.diffs.resend(&view));
                 self.answer_subscribe(conn, &message, reply);
+                if let Some(note) = resend {
+                    if let Some(diff) = &note.diff {
+                        self.send_paced(conn, &note.content, diff.lines(&note.content, note.serial));
+                    }
+                }
                 return None;
             }
             ("diff.show", Some(view)) => {
@@ -847,8 +905,50 @@ impl AppLink {
         self.notify("start", json!({ "pane": Value::Object(pane_record(pane)) }));
     }
 
-    pub fn diff(&self, views: &[String], payload: &Value) {
-        self.to_viewers("diff", views, payload);
+    pub fn diff(&self, views: &[String], note: &crate::diffs::Note) {
+        let Some(diff) = &note.diff else {
+            return self.to_viewers("diff", views, &json!({ "content": note.content, "updating": note.updating }));
+        };
+        let lines = diff.lines(&note.content, note.serial);
+        for conn in self.conns() {
+            let prefix = view_prefix(conn);
+            if views.iter().any(|view| view.starts_with(&prefix)) {
+                self.send_paced(conn, &note.content, lines.clone());
+            }
+        }
+    }
+
+    fn send_paced(&self, conn: u64, content: &str, lines: Vec<Vec<u8>>) {
+        {
+            let apps = self.apps.borrow();
+            let Some(app) = apps.get(&conn) else { return };
+            let mut paced = app.paced.borrow_mut();
+            paced.retain(|(c, _)| c != content);
+            paced.extend(lines.into_iter().map(|line| (content.to_string(), line)));
+        }
+        self.pump(conn);
+    }
+
+    pub fn pump(&self, conn: u64) {
+        loop {
+            let line = {
+                let apps = self.apps.borrow();
+                let Some(app) = apps.get(&conn).filter(|app| !app.cut.get()) else { return };
+                if app.paced.borrow().is_empty() {
+                    return;
+                }
+                if app.out.queued() >= PACE {
+                    app.out.queue.waiting.store(true, Ordering::SeqCst);
+                    if app.out.queued() >= PACE {
+                        return;
+                    }
+                }
+                let line = app.paced.borrow_mut().pop_front();
+                line
+            };
+            let Some((_, line)) = line else { return };
+            self.send_bytes(conn, line);
+        }
     }
 
     pub fn log(&self, views: &[String], payload: &Value) {

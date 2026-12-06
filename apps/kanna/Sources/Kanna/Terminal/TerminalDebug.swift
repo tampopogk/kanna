@@ -16,6 +16,10 @@ enum TerminalDebug {
                 view.window?.makeFirstResponder(view)
                 _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
             }
+            if let preedit = args["preedit"]?.string {
+                if preedit.isEmpty { view.unmarkText() }
+                else { view.setMarkedText(preedit, selectedRange: NSRange(location: preedit.utf16.count, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            }
             if let zoom = args["zoom"]?.number { view.zoom(by: Int(zoom)) }
             if let lines = args["scroll"]?.number {
                 view.scrolled?()

@@ -143,7 +143,7 @@ struct CommentBoxTests {
         #expect(visible.contains(caret), "the caret \(caret) is clipped by the panel \(visible)")
     }
 
-    @Test func returnTypesANewlineAndCommandReturnPosts() {
+    @Test func returnPostsShiftReturnTypesANewlineAndCommandReturnStillPosts() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         let panel = ThreadPanel()
         panel.frame = window.contentView!.bounds
@@ -154,23 +154,50 @@ struct CommentBoxTests {
         panel.show([thread()], active: "c1", waits: [:], notes: [:])
         let card = panel.card("c1")!
         window.makeFirstResponder(card.field)
-        type("one", into: card.field)
         card.field.keyDown(with: key(36))
-        type("two", into: card.field)
+        type("  ", into: card.field)
+        card.field.keyDown(with: key(36))
+        #expect(posted.isEmpty)
+        card.field.string = ""
+        type("one", into: card.field)
         card.field.keyDown(with: key(36, .shift))
+        type("two", into: card.field)
         #expect(posted.isEmpty)
-        #expect(card.field.string.hasPrefix("one\ntwo"))
+        #expect(card.field.string == "one\ntwo")
+        card.field.keyDown(with: key(36))
+        #expect(posted == ["one\ntwo"])
+        type("three", into: card.field)
         #expect(!window.performKeyEquivalent(with: key(36, [.command, .shift])))
-        #expect(posted.isEmpty)
         #expect(window.performKeyEquivalent(with: key(36, .command)))
-        #expect(posted.count == 1 && posted[0].hasPrefix("one\ntwo"))
+        #expect(posted == ["one\ntwo", "three"])
+    }
+
+    @Test func returnWhileComposingDoesNotPost() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        let panel = ThreadPanel()
+        panel.frame = window.contentView!.bounds
+        window.contentView!.addSubview(panel)
+        panel.layoutSubtreeIfNeeded()
+        var posted: [String] = []
+        panel.onReply = { _, text in posted.append(text) }
+        panel.show([thread()], active: "c1", waits: [:], notes: [:])
+        let card = panel.card("c1")!
+        window.makeFirstResponder(card.field)
+        card.field.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(card.field.hasMarkedText())
+        card.field.keyDown(with: key(36))
+        #expect(posted.isEmpty)
+        #expect(card.field.string == "にほん")
+        #expect(!card.field.hasMarkedText())
     }
 
     @Test func sendAndCancelKeys() {
         #expect(BoxField.sends(key(36, .command)))
         #expect(BoxField.sends(key(76, .command, chars: "\u{3}")))
-        #expect(!BoxField.sends(key(36)))
+        #expect(BoxField.sends(key(36)))
+        #expect(BoxField.sends(key(76, chars: "\u{3}")))
         #expect(!BoxField.sends(key(36, .shift)))
+        #expect(!BoxField.sends(key(36, .option)))
         #expect(!BoxField.sends(key(36, [.command, .shift])))
         #expect(!BoxField.sends(key(36, [.command, .option])))
         #expect(BoxField.cancels(key(53, chars: "\u{1b}")))

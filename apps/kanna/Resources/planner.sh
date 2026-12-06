@@ -1,9 +1,10 @@
 #!/bin/sh
 
-kanna= zsh= repos="$HOME/.kanna-v4/repos" mine="$HOME/.kanna-v4/config.json"
+kanna= zsh= gh=gh repos="$HOME/.kanna-v4/repos" mine="$HOME/.kanna-v4/config.json"
 while [ $# -gt 0 ]; do
   case $1 in
     --kanna) kanna=$2; shift 2 ;;
+    --gh) gh=$2; shift 2 ;;
     --zsh) zsh=$2; shift 2 ;;
     --repos) repos=$2; shift 2 ;;
     --config) mine=$2; shift 2 ;;
@@ -188,19 +189,57 @@ clone() {
     say "$(tilde "$dest") is already there, and isn't a clone of $from."
     return 1
   fi
+  if [ "$how" = gh ]; then
+    command -v "$gh" >/dev/null 2>&1 || { echo "gh isn't installed: give the repo's URL."; return 1; }
+  fi
   mkdir -p "${dest%/*}" || return 1
   say "Cloning $from into $(tilde "$dest")…"
   case $how in
     gh)
-      command -v gh >/dev/null 2>&1 || { echo "gh isn't installed: give the repo's URL."; return 1; }
-      gh repo clone "$from" "$dest" ;;
-    *) git clone -- "$from" "$dest" ;;
-  esac || { say "Couldn't clone $from."; return 1; }
+      "$gh" repo clone "$from" "$dest" && { cd "$dest"; return; }
+      rmdir "${dest%/*}" 2>/dev/null
+      case $("$gh" api "repos/$from" --silent 2>&1) in
+        *"HTTP 404"*) unmade "$from"; return ;;
+      esac ;;
+    *) git clone -- "$from" "$dest" && { cd "$dest"; return; } ;;
+  esac
+  say "Couldn't clone $from."
+  return 1
+}
+
+lower() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+unmade() {
+  owner=${1%%/*} name=${1#*/}
+  case $owner/$name in
+    .*|*/.*) return 1 ;;
+  esac
+  login=$("$gh" api user --jq .login 2>/dev/null) || login=
+  if [ -n "$login" ] && [ "$(lower "$owner")" = "$(lower "$login")" ]; then
+    ask "$1 isn't on GitHub. Start it as a new project? [Y/n]"
+  elif [ -n "$login" ] && "$gh" api "user/memberships/orgs/$owner" --silent >/dev/null 2>&1; then
+    ask "$1 isn't on GitHub, or it's private and $login can't see it. Start it as a new project? [Y/n]"
+  else
+    say "$1 isn't a repo ${login:-your gh login} can see: it's private to $owner, or it isn't there, and ${login:-your gh login} can't make repos under $owner."
+    return 1
+  fi
+  case $answer in
+    [nN]*) return 1 ;;
+  esac
+  case $("$gh" config get git_protocol -h github.com 2>/dev/null) in
+    ssh) url="git@github.com:$1.git" ;;
+    *) url="https://github.com/$1.git" ;;
+  esac
+  dest="$repos/$1"
+  mkdir -p "$dest" && git init -q "$dest" && git -C "$dest" remote add origin "$url" || { say "Couldn't make $(tilde "$dest")."; return 1; }
+  say "Made $(tilde "$dest"), meant for github.com/$1 (origin $url, not made on GitHub yet)"
   cd "$dest"
 }
 
 where() {
-  say "Open a project, clone a repo (a URL or owner/repo), or name a new project. Kanna keeps them in $(tilde "$repos"): a clone as OWNER/NAME, a new project as local/NAME."
+  say "Open a project, clone a repo (a URL or owner/repo), or name a new project. Kanna keeps them in $(tilde "$repos"): a clone or a new GitHub project as OWNER/NAME, another new project as local/NAME."
   echo
   recent= recents=0
   listed=$([ -n "$kanna" ] && "$kanna" projects --json 2>/dev/null)

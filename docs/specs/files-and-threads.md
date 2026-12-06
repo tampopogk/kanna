@@ -41,7 +41,7 @@ On the [app link](app-link.md#2-messages). Requests name the pane as `view` (or 
 
 | Message | From | What it says |
 |---|---|---|
-| `file.read {view, path, data?}` | app | `path` resolved on the daemon's machine (`~`, symlinks); reply `{path, type: file\|folder\|other, size, stamp}`, `stamp` changing whenever the file does, with `data` (base64) when asked for a file. Refusals: `not_found`, `not_local` (an automount or network path), `too_big` (over 8 MiB) |
+| `file.read {view, path, data?, from?, bytes?}` | app | `path` resolved on the daemon's machine (`~`, symlinks); reply `{path, type: file\|folder\|other, size, stamp}`, `stamp` changing whenever the file does, with `data` (base64) when asked for a file; with `from` (and `bytes`, at most 8 MiB) only that part of it, and `from` and `to`, the part's byte offsets, so a big file is read a page at a time. Refusals: `not_found`, `not_local` (an automount or network path), `too_big` (over 8 MiB) |
 | `file.subscribe {view, path, kind: md, diff: REF}` | app | as [file panes](file-panes.md#2-messages), plus the comparison: `base {commit, text?}` against REF's merge base, `old` (text or null) for a range `A..B` (then `text` is B's), or `diff_error` |
 | `markup.subscribe {view, path}` | app | show me this doc's threads. Reply and every change after: `markup {content, path, name, serial, record}`, `name` being the doc's path in its repo, `record` the thread file (empty if there's none) |
 | `markup.unsubscribe {view}` | app | that view is gone |

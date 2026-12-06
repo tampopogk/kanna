@@ -128,6 +128,7 @@ The fd travels as `SCM_RIGHTS` on the reply line's first byte, as the keeper sen
 
 - **A daemon started by hand while the app holds the socket** finds it answering and exits ("another kmux is already listening"); the app's own daemon serves it. Before, the app restarted it after 2 s anyway.
 - **A daemon that crashes leaves `kanna.sock` in place,** whoever bound it, so the app's copy keeps answering. Before using its copy, the app checks that the path still answers; if something removed the file, its copy no longer has a path, so it binds a new socket rather than start a daemon nobody can reach.
+- **A socket path replaced while a daemon serves it** (unlinked, or bound by another daemon that went away): the daemon binds it again or steps down ([a daemon that loses its socket](daemon-lost-socket.md)).
 - **With the app quit,** nobody holds a spare copy: a daemon that stops then leaves nothing listening, and the CLI starts the app as before.
 - **Linux** has no app; its daemon binds the socket itself, as before.
 
