@@ -81,7 +81,7 @@ Your daemon dials the VM, because a tenant VM can't reach the LAN. Streams then 
 | the VM | a current voucher in your daemon, for its key | a `sync` stream carrying `message` or `home_failed`, and a `transfer` stream with its own task going home |
 
 - **Never to the VM:** your peer log. A connection to a vouched key swaps no logs, and `machine sync` refuses it.
-- **Never from the VM:** `control`, `file`, `port` or `job` streams, so no `kanna --host`, no `machine` commands, no other task's terminals. A new task on the VM is refused; its messages go to the planner only.
+- **Never from the VM:** `control`, `file`, `port` or `job` streams, so no `kanna --host`, no `machine` commands, no other task's terminals. A [remote stage's](remote-stages.md) worker on its `transfer` stream is refused too: a worker is taken only from one of your machines. A new task on the VM is refused; its messages go to the planner only.
 - **One record:** every 3 s your daemon asks the VM for writes after its vector, keeps only task T's, and sends back only T's. The VM never learns another task's record.
 - **Your side of a command:** a `kanna task` command naming a cloud task (`pick`, `stop`, `start`, `shelve`, `activate`, `park`, `name`, `messages`, `show`, `edit`) goes to its VM over the `sync` stream, and only your key's are taken.
 - **Messages:** `kanna task send TASK` reaches the VM's queue, and the agent's `kanna task send planner` reaches this repo's planner, each as a `message` over `sync`.
