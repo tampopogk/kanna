@@ -8,6 +8,7 @@ use crate::task_events::{self, Hears, Sent, TaskEvent};
 use crate::task_scripts::{self, Cleanup, Scripts, Setup};
 use crate::Event;
 use kanna_mux::json::{json, num, opt, string, Map, Value};
+use kanna_detect::exits::Watch;
 use kanna_detect::program::Process;
 use kanna_detect::{Quit, Status, Turn};
 use kanna_mux::{project, CoreHandle, KmuxError, Pane, PaneState, Responder, TaskBook, WeakCore, MAC_APP, TASKS_PER_PROJECT};
@@ -978,8 +979,6 @@ const KEEPER_LOST: &str = "keeper lost";
 
 const FILL_EVERY: Duration = Duration::from_secs(2);
 
-const BACKGROUND_EVERY: Duration = Duration::from_millis(500);
-
 #[derive(Clone, Debug, PartialEq)]
 struct Running {
     pane: String,
@@ -1061,6 +1060,8 @@ pub struct Tasks {
     pub permissions: RefCell<Option<Box<dyn Fn(&str) -> Option<&'static str>>>>,
     pub line_mode: RefCell<Option<Box<dyn Fn(&str) -> bool>>>,
     pub background: RefCell<Option<Box<dyn Fn(&str) -> Option<Vec<Process>>>>>,
+    pub exits: RefCell<Option<Box<dyn Watch>>>,
+    watched: RefCell<HashMap<String, Vec<Process>>>,
     pub parked_job: RefCell<Option<Box<dyn Fn(&str) -> Option<(String, StopJob)>>>>,
     unparking: RefCell<HashMap<String, Vec<Then>>>,
     warned: RefCell<HashMap<String, String>>,
@@ -1274,6 +1275,8 @@ impl Tasks {
             permissions: RefCell::default(),
             line_mode: RefCell::default(),
             background: RefCell::default(),
+            exits: RefCell::default(),
+            watched: RefCell::default(),
             parked_job: RefCell::default(),
             unparking: RefCell::default(),
             on_warn: RefCell::default(),
@@ -2293,6 +2296,9 @@ impl Tasks {
             }
             turn.see(status, now);
         }
+        if ended || status == Some(Status::Working) {
+            self.unwatch_background(pane);
+        }
         if let Some(finishing) = self.finishing.borrow_mut().get_mut(pane) {
             if ended {
                 finishing.turn.see(Some(Status::Working), now);
@@ -2524,7 +2530,7 @@ impl Tasks {
             self.sync_at.set(now + SYNC_EVERY);
             self.sync_all();
         }
-        let turns = self.turns.borrow().values().filter_map(|t| if t.waiting() { Some(now + BACKGROUND_EVERY) } else { t.due() }).min();
+        let turns = self.turns.borrow().values().filter_map(Turn::due).min();
         let quits = self.quitting.borrow().values().filter(|q| !q.hung_up).flat_map(|q| [Some(q.by), q.next, q.look, q.rest.as_ref().map(|(_, at)| *at)]).flatten().min();
         let finishing = self.finishing.borrow().values().flat_map(|f| [Some(f.by), f.turn.due()]).flatten().min();
         let setups = (!self.setting_up.borrow().is_empty()).then(|| now + SETUP_EVERY);
@@ -2535,10 +2541,11 @@ impl Tasks {
     }
 
     fn look_for_background(&self, now: Instant) {
-        let quiet: Vec<String> = self.turns.borrow().iter().filter(|(pane, turn)| turn.quiet(now) && !self.setting_up.borrow().contains_key(*pane)).map(|(pane, _)| pane.clone()).collect();
+        let quiet: Vec<String> = self.turns.borrow().iter().filter(|(pane, turn)| turn.to_look(now) && !self.setting_up.borrow().contains_key(*pane)).map(|(pane, _)| pane.clone()).collect();
         for pane in quiet {
-            let Some(found) = self.background.borrow().as_ref().and_then(|background| background(&pane)) else { continue };
-            let started = self.turns.borrow_mut().get_mut(&pane).is_some_and(|turn| turn.background(!found.is_empty(), now));
+            let found = self.background.borrow().as_ref().and_then(|background| background(&pane)).unwrap_or_default();
+            let found = self.watch_background(&pane, found);
+            let started = self.turns.borrow_mut().get_mut(&pane).is_some_and(|turn| turn.looked(!found.is_empty(), now));
             self.held_by(&pane, &found, started, now);
             if !started {
                 continue;
@@ -2547,6 +2554,67 @@ impl Tasks {
             log!("kanna-daemon: {}'s agent {pane} ended its turn with background work running, so it waits: {}", self.task_of(&pane).unwrap_or_default(), named.join(", "));
             let processes: Vec<Value> = found.iter().map(|p| json!({"pid": p.pid, "command": command_of(p)})).collect();
             self.note(&pane, Change::new("waiting").by(Some("daemon")).with("why", json!("background")).with("processes", Value::Array(processes)));
+        }
+    }
+
+    fn watch_background(&self, pane: &str, found: Vec<Process>) -> Vec<Process> {
+        self.unwatch_background(pane);
+        if found.is_empty() {
+            return found;
+        }
+        let exits = self.exits.borrow();
+        let Some(exits) = exits.as_ref() else {
+            log!("kanna-daemon: {pane}'s agent has background work running, but this daemon can't watch processes exit, so its turn doesn't wait for it");
+            return vec![];
+        };
+        let running: Vec<Process> = found
+            .into_iter()
+            .filter(|p| match exits.watch(p.pid) {
+                Ok(running) => running,
+                Err(error) => {
+                    log!("kanna-daemon: can't watch {pane}'s background pid {} exit, so its turn doesn't wait for it: {error}", p.pid);
+                    false
+                }
+            })
+            .collect();
+        if !running.is_empty() {
+            self.watched.borrow_mut().insert(pane.to_string(), running.clone());
+        }
+        running
+    }
+
+    fn unwatch_background(&self, pane: &str) {
+        let Some(gone) = self.watched.borrow_mut().remove(pane) else { return };
+        let still: HashSet<i32> = self.watched.borrow().values().flatten().map(|p| p.pid).collect();
+        if let Some(exits) = self.exits.borrow().as_ref() {
+            for process in gone.iter().filter(|p| !still.contains(&p.pid)) {
+                exits.unwatch(process.pid);
+            }
+        }
+    }
+
+    pub fn background_exited(&self, pids: &[i32]) {
+        let now = Instant::now();
+        let touched: Vec<String> = self.watched.borrow().iter().filter(|(_, ps)| ps.iter().any(|p| pids.contains(&p.pid))).map(|(pane, _)| pane.clone()).collect();
+        for pane in touched {
+            let left: Vec<Process> = {
+                let mut watched = self.watched.borrow_mut();
+                let Some(processes) = watched.get_mut(&pane) else { continue };
+                processes.retain(|p| !pids.contains(&p.pid));
+                processes.clone()
+            };
+            if !self.turns.borrow().get(&pane).is_some_and(Turn::waiting) {
+                self.unwatch_background(&pane);
+                continue;
+            }
+            if left.is_empty() {
+                self.watched.borrow_mut().remove(&pane);
+                if let Some(turn) = self.turns.borrow_mut().get_mut(&pane) {
+                    turn.exited();
+                }
+                continue;
+            }
+            self.held_by(&pane, &left, false, now);
         }
     }
 
@@ -8345,6 +8413,38 @@ esac"#, protocol.display()));
         assert_eq!(t.session(&pane).as_deref(), Some("given"), "the session Kanna gave claude stays its own");
     }
 
+    #[derive(Default)]
+    struct Exits {
+        gone: RefCell<HashSet<i32>>,
+        watched: RefCell<HashSet<i32>>,
+    }
+
+    impl Watch for Exits {
+        fn watch(&self, pid: i32) -> std::io::Result<bool> {
+            let running = !self.gone.borrow().contains(&pid);
+            if running {
+                self.watched.borrow_mut().insert(pid);
+            }
+            Ok(running)
+        }
+
+        fn unwatch(&self, pid: i32) {
+            self.watched.borrow_mut().remove(&pid);
+        }
+    }
+
+    fn exit(t: &Stopping, child: &Rc<RefCell<Vec<Process>>>, pid: i32) {
+        child.borrow_mut().retain(|p| p.pid != pid);
+        t.tasks.background_exited(&[pid]);
+        t.pump();
+    }
+
+    fn exited_at(t: &Stopping, pane: &str, child: &Rc<RefCell<Vec<Process>>>, at: Instant) {
+        child.borrow_mut().clear();
+        t.tasks.background_exited(&[4242]);
+        t.tasks.turns.borrow_mut().get_mut(pane).unwrap().looked(false, at);
+    }
+
     #[test]
     fn a_parked_claude_resumes_its_jobs_session_and_its_job_stops_before_it_quits() {
         let t = Stopping::new("parked");
@@ -8400,22 +8500,34 @@ esac"#, protocol.display()));
     }
 
     fn idle_with_a_child(name: &str) -> (Stopping, String, Rc<RefCell<Vec<Process>>>) {
+        let (t, pane, child, _) = idle_with_children(name, &[(4242, "sleep 30")]);
+        (t, pane, child)
+    }
+
+    fn idle_with_children(name: &str, running: &[(i32, &str)]) -> (Stopping, String, Rc<RefCell<Vec<Process>>>, Rc<Exits>) {
         let t = Stopping::new(name);
         fs::create_dir_all(t.state.join(".kanna")).unwrap();
         fs::write(t.state.join(".kanna/config.json"), r#"{"shelf": {"runners": 3}}"#).unwrap();
         let (pane, _) = t.agent("claude", Place::Shelf);
         let entry = { let mut entries = t.tasks.entries.borrow_mut(); entries[0].repo = t.state.to_string_lossy().into_owned(); entries[0].clone() };
         t.tasks.store(&entry, Place::Shelf, Some(&pane), None).unwrap();
-        let child = Rc::new(RefCell::new(vec![Process { pid: 4242, executable: None, argv: vec!["sleep".into(), "30".into()] }]));
-        let running = child.clone();
-        *t.tasks.background.borrow_mut() = Some(Box::new(move |_| Some(running.borrow().clone())));
+        let child = Rc::new(RefCell::new(running.iter().map(|(pid, command)| Process { pid: *pid, executable: None, argv: command.split(' ').map(String::from).collect() }).collect::<Vec<_>>()));
+        let (running, looks) = (child.clone(), Rc::new(Cell::new(0)));
+        let looked = looks.clone();
+        *t.tasks.background.borrow_mut() = Some(Box::new(move |_| {
+            looked.set(looked.get() + 1);
+            Some(running.borrow().clone())
+        }));
+        let exits = Rc::new(Exits::default());
+        *t.tasks.exits.borrow_mut() = Some(Box::new(exits.clone()));
         t.tasks.turns.borrow_mut().insert(pane.clone(), Turn::underway());
         t.tasks.status(&pane, Some("idle"), true);
         for _ in 0..10 {
             t.pump();
             std::thread::sleep(Duration::from_millis(10));
         }
-        (t, pane, child)
+        assert_eq!(looks.get(), 1, "the tree is looked at once at the turn's end, not on a timer");
+        (t, pane, child, exits)
     }
 
     const OTHER: &str = "task-2e2e2e2e";
@@ -8598,20 +8710,57 @@ esac"#, protocol.display()));
         assert_eq!(waits.len(), 1, "why it waits is in its events, once");
         assert_eq!(waits[0]["why"], "background");
         assert_eq!(waits[0]["processes"], json!([{ "pid": 4242, "command": "sleep 30" }]));
-        child.borrow_mut().clear();
+        let wakes = t.tasks.tick().unwrap();
+        assert!(wakes > Instant::now() + Duration::from_millis(900), "nothing wakes the daemon for the work while it runs");
+        t.tasks.background_exited(&[4242]);
+        assert!(t.tasks.turns.borrow()[&pane].to_look(Instant::now()), "its exit has the tree looked at again");
         let ended = Instant::now() - kanna_detect::turn::GRACE + Duration::from_millis(300);
-        t.tasks.turns.borrow_mut().get_mut(&pane).unwrap().background(false, ended);
+        exited_at(&t, &pane, &child, ended);
         t.pump();
+        assert!(!t.tasks.turns.borrow()[&pane].waiting(), "nothing left: the grace");
         assert!(t.tasks.quitting.borrow().is_empty(), "the grace");
         t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
         assert!(ended.elapsed() >= kanna_detect::turn::GRACE);
         assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("finished"));
     }
 
+    #[test]
+    fn the_last_exit_looks_again_and_waits_on_what_its_work_left_behind() {
+        let (t, pane, child, exits) = idle_with_children("left", &[(4242, "sh build.sh"), (4243, "cargo build")]);
+        assert_eq!(*exits.watched.borrow(), HashSet::from([4242, 4243]));
+        exit(&t, &child, 4242);
+        assert!(t.tasks.turns.borrow()[&pane].waiting());
+        assert_eq!(t.tasks.described(&t.tasks.entries.borrow()[0])["holding"]["on"], json!(["cargo"]), "the row drops what exited");
+        child.borrow_mut().push(Process { pid: 4244, executable: None, argv: vec!["rustc".into()] });
+        exit(&t, &child, 4243);
+        assert!(t.tasks.turns.borrow()[&pane].waiting(), "the look again found rustc");
+        assert!(exits.watched.borrow().contains(&4244));
+        assert_eq!(t.tasks.described(&t.tasks.entries.borrow()[0])["holding"]["on"], json!(["rustc"]));
+        let waits = t.tasks.db.events("task-1dfb12c2").unwrap().into_iter().filter(|e| e.what == "waiting").count();
+        assert_eq!(waits, 1, "still the same wait");
+        child.borrow_mut().push(Process { pid: 4245, executable: None, argv: vec!["ld".into()] });
+        exit(&t, &child, 4244);
+        assert!(t.tasks.turns.borrow()[&pane].waiting(), "and again");
+        child.borrow_mut().push(Process { pid: 4246, executable: None, argv: vec!["gone".into()] });
+        exits.gone.borrow_mut().insert(4246);
+        exit(&t, &child, 4245);
+        assert!(!t.tasks.turns.borrow()[&pane].waiting(), "what's found already gone holds nothing: the grace starts");
+        assert!(t.tasks.quitting.borrow().is_empty(), "the grace");
+    }
+
+    #[test]
+    fn a_working_report_cancels_the_watch() {
+        let (t, pane, child, exits) = idle_with_children("cancel", &[(4242, "sleep 30")]);
+        assert!(exits.watched.borrow().contains(&4242));
+        t.tasks.status(&pane, Some("working"), false);
+        assert!(exits.watched.borrow().is_empty(), "the OS watch is dropped");
+        exit(&t, &child, 4242);
+        assert!(t.tasks.turns.borrow()[&pane].due().is_none() && t.tasks.quitting.borrow().is_empty(), "an exit after it means nothing");
+    }
+
     fn turn_over(t: &Stopping, pane: &str, child: &Rc<RefCell<Vec<Process>>>) {
         t.status(pane, "idle");
-        child.borrow_mut().clear();
-        t.tasks.turns.borrow_mut().get_mut(pane).unwrap().background(false, Instant::now() - kanna_detect::turn::GRACE - Duration::from_secs(1));
+        exited_at(t, pane, child, Instant::now() - kanna_detect::turn::GRACE - Duration::from_secs(1));
     }
 
     fn picked(t: &Stopping, meanwhile: impl FnOnce()) -> Result<Map, KmuxError> {
@@ -8692,8 +8841,7 @@ esac"#, protocol.display()));
     #[test]
     fn an_agent_that_works_again_in_the_grace_keeps_running_and_stop_is_immediate() {
         let (t, pane, child) = idle_with_a_child("woken");
-        child.borrow_mut().clear();
-        t.tasks.turns.borrow_mut().get_mut(&pane).unwrap().background(false, Instant::now() - kanna_detect::turn::GRACE + Duration::from_millis(200));
+        exited_at(&t, &pane, &child, Instant::now() - kanna_detect::turn::GRACE + Duration::from_millis(200));
         t.pump();
         t.tasks.status(&pane, Some("working"), false);
         let by = Instant::now() + Duration::from_millis(500);
