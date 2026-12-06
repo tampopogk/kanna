@@ -352,7 +352,7 @@ shelf_search() {
   check test "$(search selected)" == 0 || { desk search; return 1; }
   key down; key return
   check wait_for 10 eval '[[ "$(desk shelf)" != *"$(tid 4)"* && "$(desk tasks.0.title)" == "Start tasks past the Shelf" ]]' || { desk shelf; desk tasks; desk note; return 1; }
-  check wait_for 5 eval '[[ "$(search query)" == "" ]]' || { echo "shelf_search: the search stayed after starting its task"; desk search; return 1; }
+  check test "$(search query),$(search found)" == 'shelf,["'"$(tid 3)"'"]' || { echo "shelf_search: the search didn't stay after moving its task to the Desk"; desk search; return 1; }
   local listed; listed="$(cd "$repo" && kanna task list shelf | placed)"
   check test "$(wc -l <<<"$listed" | tr -d ' ')" == 2 || { echo "$listed"; return 1; }
   [[ "$listed" == *"Start tasks past the Shelf"*"Desk"* && "$listed" == *"$(sid 3)"*"Shelf"* ]] || { echo "shelf_search: kanna task list QUERY"; echo "$listed"; return 1; }
