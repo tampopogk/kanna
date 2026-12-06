@@ -1,6 +1,5 @@
 [package]
 name = "kanna-daemon"
-version.workspace = true
 edition.workspace = true
 license = "FSL-1.1-MIT"
 description = "Kanna's daemon: kanna-mux on Kanna's socket, with the terminals and the app's link."

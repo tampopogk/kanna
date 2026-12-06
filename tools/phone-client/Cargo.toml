@@ -1,6 +1,5 @@
 [package]
 name = "phone-client"
-version.workspace = true
 edition.workspace = true
 license = "FSL-1.1-MIT"
 description = "A headless phone: a small client of the phone stream, for e2e."
