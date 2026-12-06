@@ -68,7 +68,7 @@ sequenceDiagram
 - **Seed:** your main checkout's branch, whole, and only that. The VM's clone sits at the same place under `~/.kanna-v4/repos`, with your git name and email, and an `origin` that names the project and carries no credential: the agent commits, and nothing there can push.
 - **Starting:** this is [task transfer](task-transfer.md)'s path with no handoff (`fresh`): your permission to start the task goes to the VM with the bundle, and the agent starts from the task's first message. The task leaves your Shelf and shows in `kanna task list` as on `cloud`.
 - **Done, from anywhere:** `kanna task done` on your Mac, Done in the app, or the agent itself. The VM packs the worktree (uncommitted work included, as a `kanna: work in progress` commit on the branch) and sends what you lack.
-- **Landing:** the branch keeps its name. If that's your clone's own branch, one checked out, or one it can't fast-forward, it lands as `cloud/TASK` and nothing of yours moves.
+- **Landing:** the branch lands under the name your daemon sent the task with (`task-ID`), whatever the VM calls it: the VM names no ref of yours. If that's your clone's own branch, one checked out, or one it can't fast-forward, it lands as `cloud/TASK` and nothing of yours moves.
 - **Failing:** a VM that can't be made, or a voucher that doesn't check, leaves the task stopped on your Shelf saying why. A task that doesn't reach its VM in 2 minutes stays with you and its VM is released. A release that fails is tried again every 30 s.
 
 ## 3. The link
@@ -82,7 +82,7 @@ Your daemon dials the VM, because a tenant VM can't reach the LAN. Streams then 
 
 - **Never to the VM:** your peer log. A connection to a vouched key swaps no logs, and `machine sync` refuses it.
 - **Never from the VM:** `control`, `file`, `port` or `job` streams, so no `kanna --host`, no `machine` commands, no other task's terminals. A [remote stage's](remote-stages.md) worker on its `transfer` stream is refused too: a worker is taken only from one of your machines. A new task on the VM is refused; its messages go to the planner only.
-- **One record:** every 3 s your daemon asks the VM for writes after its vector, keeps only task T's, and sends back only T's. The VM never learns another task's record.
+- **One record:** every 3 s your daemon asks the VM for writes after its vector, keeps only the ones a task's VM may make ([Cloud §10](kanna-cloud.md#10-threat-model): T's record, signed with the VM's own key, its fields only, stamped at most 30 s ahead of your clock), and sends back only T's. A write stamped further ahead is taken once your clock catches up; once T's branch has landed, nothing more is taken. The VM never learns another task's record.
 - **Your side of a command:** a `kanna task` command naming a cloud task (`pick`, `stop`, `start`, `shelve`, `activate`, `park`, `name`, `messages`, `show`, `edit`) goes to its VM over the `sync` stream, and only your key's are taken.
 - **Messages:** `kanna task send TASK` reaches the VM's queue, and the agent's `kanna task send planner` reaches this repo's planner, each as a `message` over `sync`.
 

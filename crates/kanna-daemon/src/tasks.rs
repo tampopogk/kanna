@@ -1903,7 +1903,11 @@ impl Tasks {
                         self.came_back(&peer);
                         self.synced.borrow_mut().insert(peer.clone(), Instant::now());
                         let vm = machines.vm(&peer).cloned();
-                        self.take_ops(Self::only_its_task(replica::ops_of(&reply["ops"]), vm.as_ref()));
+                        let ops = replica::ops_of(&reply["ops"]);
+                        self.take_ops(match &vm {
+                            Some(vm) => self.what_its_vm_may_write(ops, vm),
+                            None => ops,
+                        });
                         let ops = match &vm {
                             Some(vm) => self.replica.borrow().task_ops_after(&self.db, &vm.task, &reply["vector"]).unwrap_or_default(),
                             None => self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default(),
