@@ -12,6 +12,8 @@ cloud_task() {
   ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" true </dev/null 2>/dev/null || { echo "(cloud_task skipped: can't reach $host)"; return 0; }
   [[ -f "$tarball" ]] || { echo "(cloud_task skipped: KANNA_E2E_CLOUD_TARBALL names no Linux tarball of this build: scripts/build-linux.sh)"; return 0; }
   [[ -x "$rust_dir/kanna-cloud" ]] || { echo "(cloud_task skipped: no $rust_dir/kanna-cloud: scripts/build.sh)"; return 0; }
+  local lan; lan="$(ssh -G "$host" </dev/null 2>/dev/null | awk '$1 == "hostname" { print $2 }')"
+  python3 -I -c 'import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"", (sys.argv[1], 9))' "$lan" 2>/dev/null || { echo "cloud_task: $(command -v python3) can't send to $lan, which tools/udp-relay needs: allow Python under Privacy & Security → Local Network"; return 1; }
   export KANNA_MACHINE_MDNS=0 KANNA_MACHINE_PORT=0
   export KANNA_CLOUD_RECORDS="$KANNA_STATE_DIR/kanna-cloud/vms"
   trap 'cloud_release; stop_instances; stop_agents; stop_jobs' EXIT
@@ -72,11 +74,14 @@ PY
   echo "cloud_task: the VM was ready in $((SECONDS - started))s"
   check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
   vm_log() {
-    local name; name="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["vms"][0]["instance"])')"
+    echo "--- the provision's log"
+    tail -15 "$KANNA_STATE_DIR/transfers/$task.cloud.log"
+    local name; name="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(" ".join(v["instance"] for v in json.load(sys.stdin)["vms"][:1]))')"
+    [[ -n "$name" ]] || { echo "--- no VM left to read"; return 0; }
     echo "--- $name's own log"
     ssh -o BatchMode=yes "$host" -- "sudo incus exec $name -- journalctl _UID=1000 -n 40 --no-pager" </dev/null
   }
-  check wait_for 60 eval 'kanna --host "$machine" task list --all --json | grep -q "$task"' || { echo "cloud_task: the task never reached its VM"; kanna machine --json; tail -30 "$KANNA_STATE_DIR/daemon.log" 2>/dev/null; vm_log; return 1; }
+  check wait_for 60 eval 'kanna --host "$machine" task list --all --json | grep -q "$task"' || { echo "cloud_task: the task never reached its VM"; kanna machine --json; tail -30 "$out/daemon.log"; vm_log; return 1; }
   linked() { raw '{"id":1,"cmd":"debug.machines"}' | python3 -c 'import json, sys
 sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in json.load(sys.stdin)["links"]) else 1)' "$machine"; }
   check wait_for 30 linked || { echo "cloud_task: the app didn't link to the VM"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
