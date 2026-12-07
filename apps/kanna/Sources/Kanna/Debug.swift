@@ -706,10 +706,21 @@ extension AppController {
     }
 
     private func wheel(_ args: JSON) async throws -> [String: JSON] {
+        if let tile = args["statsTable"]?.string {
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id], let point = controller.statsPage.tableSpot(tile) else { throw KannaError("not_found", "no table \(tile) in \(id)'s Stats") }
+            let before = controller.statsPage.top
+            try await sendWheel(args, at: point, in: controller.window)
+            return ["before": .number(Double(before)), "scroll": .number(Double(controller.statsPage.top)), "side": .number(Double(controller.statsPage.tableLeft(tile) ?? 0))]
+        }
         let id = try resolve(args["pane"]?.string ?? focusedPane ?? "")
         guard let view = panes.keyView(id), let window = view.window else { throw KannaError("wrong_type", "pane is not on screen") }
         let area = view.visibleRect.intersection(view.bounds)
-        let point = view.convert(NSPoint(x: area.midX, y: area.midY), to: nil)
+        try await sendWheel(args, at: view.convert(NSPoint(x: area.midX, y: area.midY), to: nil), in: window)
+        return ["scroll": .number(Double(contents.markdown(id)?.scrollTop ?? 0))]
+    }
+
+    private func sendWheel(_ args: JSON, at point: NSPoint, in window: NSWindow) async throws {
         let height = NSScreen.screens.first?.frame.height ?? 0
         let across = Int32(args["delta_x"]?.number ?? 0)
         let delta = Int32(args["delta"]?.number ?? (across == 0 ? -40 : 0))
@@ -723,7 +734,6 @@ extension AppController {
             window.sendEvent(event)
             try await Task.sleep(for: .milliseconds(pause))
         }
-        return ["scroll": .number(Double(contents.markdown(id)?.scrollTop ?? 0))]
     }
 
     private func pinch(_ args: JSON) async throws -> [String: JSON] {
