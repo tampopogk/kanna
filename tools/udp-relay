@@ -1,18 +1,96 @@
 #!/usr/bin/env python3
-import selectors, socket, sys
-listen, target = int(sys.argv[1]), (sys.argv[2], int(sys.argv[3]))
-front = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); front.bind(("127.0.0.1", listen))
+import base64, os, selectors, socket, struct, subprocess, sys
+
+FAR = r'''
+import os, selectors, socket, struct, sys
+target = (sys.argv[1], int(sys.argv[2]))
+inp, out = sys.stdin.buffer.raw, sys.stdout.buffer
+sel = selectors.DefaultSelector()
+sel.register(inp, selectors.EVENT_READ, None)
+socks, buf = {}, b""
+while True:
+    for key, _ in sel.select():
+        if key.data is None:
+            chunk = os.read(inp.fileno(), 65536)
+            if not chunk:
+                sys.exit(0)
+            buf += chunk
+            while len(buf) >= 4:
+                peer, size = struct.unpack(">HH", buf[:4])
+                if len(buf) < 4 + size:
+                    break
+                data, buf = buf[4:4 + size], buf[4 + size:]
+                s = socks.get(peer)
+                if s is None:
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    s.connect(target)
+                    socks[peer] = s
+                    sel.register(s, selectors.EVENT_READ, peer)
+                try:
+                    s.send(data)
+                except OSError:
+                    pass
+        else:
+            try:
+                data = key.fileobj.recv(65535)
+            except OSError:
+                continue
+            out.write(struct.pack(">HH", key.data, len(data)) + data)
+            out.flush()
+'''
+
+args = sys.argv[1:]
+via = None
+if "--via" in args:
+    at = args.index("--via")
+    via = args[at + 1]
+    del args[at:at + 2]
+listen, target = int(args[0]), (args[1], int(args[2]))
+front = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+front.bind(("127.0.0.1", listen))
 print(front.getsockname()[1], flush=True)
-sel = selectors.DefaultSelector(); sel.register(front, selectors.EVENT_READ, None)
-peers = {}
+sel = selectors.DefaultSelector()
+sel.register(front, selectors.EVENT_READ, None)
+
+if via is None:
+    peers = {}
+    while True:
+        for key, _ in sel.select():
+            if key.data is None:
+                data, addr = front.recvfrom(65535)
+                back = peers.get(addr)
+                if back is None:
+                    back = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    back.connect(target)
+                    peers[addr] = back
+                    sel.register(back, selectors.EVENT_READ, addr)
+                back.send(data)
+            else:
+                front.sendto(key.fileobj.recv(65535), key.data)
+
+code = base64.b64encode(FAR.encode()).decode()
+far = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", via, "--",
+                        f"python3 -c \"import base64; exec(base64.b64decode('{code}'))\" {target[0]} {target[1]}"],
+                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+sel.register(far.stdout, selectors.EVENT_READ, "far")
+ids, addrs, buf = {}, {}, b""
 while True:
     for key, _ in sel.select():
         if key.data is None:
             data, addr = front.recvfrom(65535)
-            back = peers.get(addr)
-            if back is None:
-                back = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); back.connect(target)
-                peers[addr] = back; sel.register(back, selectors.EVENT_READ, addr)
-            back.send(data)
+            peer = ids.get(addr)
+            if peer is None:
+                peer = ids[addr] = len(ids)
+                addrs[peer] = addr
+            far.stdin.write(struct.pack(">HH", peer, len(data)) + data)
         else:
-            front.sendto(key.fileobj.recv(65535), key.data)
+            chunk = os.read(far.stdout.fileno(), 65536)
+            if not chunk:
+                sys.exit(f"udp-relay: the ssh to {via} ended")
+            buf += chunk
+            while len(buf) >= 4:
+                peer, size = struct.unpack(">HH", buf[:4])
+                if len(buf) < 4 + size:
+                    break
+                data, buf = buf[4:4 + size], buf[4 + size:]
+                front.sendto(data, addrs[peer])

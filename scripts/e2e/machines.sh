@@ -12,8 +12,6 @@ cloud_task() {
   ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" true </dev/null 2>/dev/null || { echo "(cloud_task skipped: can't reach $host)"; return 0; }
   [[ -f "$tarball" ]] || { echo "(cloud_task skipped: KANNA_E2E_CLOUD_TARBALL names no Linux tarball of this build: scripts/build-linux.sh)"; return 0; }
   [[ -x "$rust_dir/kanna-cloud" ]] || { echo "(cloud_task skipped: no $rust_dir/kanna-cloud: scripts/build.sh)"; return 0; }
-  local lan; lan="$(ssh -G "$host" </dev/null 2>/dev/null | awk '$1 == "hostname" { print $2 }')"
-  python3 -I -c 'import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"", (sys.argv[1], 9))' "$lan" 2>/dev/null || { echo "cloud_task: $(command -v python3) can't send to $lan, which tools/udp-relay needs: allow Python under Privacy & Security → Local Network"; return 1; }
   export KANNA_MACHINE_MDNS=0 KANNA_MACHINE_PORT=0
   export KANNA_CLOUD_RECORDS="$KANNA_STATE_DIR/kanna-cloud/vms"
   trap 'cloud_release; stop_instances; stop_agents; stop_jobs' EXIT
@@ -44,7 +42,7 @@ if made.returncode:
     sys.exit(made.returncode)
 record = json.loads(made.stdout.strip().splitlines()[-1])
 address, port = record["addrs"][0].rsplit(":", 1)
-relay = subprocess.Popen([sys.executable, "$repo_root/tools/udp-relay", "0", address, port], stdout=subprocess.PIPE, text=True, start_new_session=True)
+relay = subprocess.Popen([sys.executable, "$repo_root/tools/udp-relay", "0", address, port, "--via", "$host"], stdout=subprocess.PIPE, text=True, start_new_session=True)
 open(here + "/relay.pid", "w").write(str(relay.pid))
 record["addrs"] = ["127.0.0.1:" + relay.stdout.readline().strip()]
 print(json.dumps(record))
@@ -104,7 +102,7 @@ sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in
   vm_shell 'echo cloud-change >cloud.txt' || { echo "cloud_task line $LINENO"; return 1; }
   local diff; diff="$(vm_shell "KANNA_TERMINAL=${agent%@*} kanna open diff --tab --name cloud-diff --json" | field pane.id)@$machine"
   diffpane() { raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}" | field "$1"; }
-  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; return 1; }
+  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; vm_shell 'git status --short'; vm_log; return 1; }
   (cd "$repo" && kanna task send "$task" "a word from the Mac") >/dev/null || { echo "cloud_task: a message to the task"; return 1; }
   check wait_for 10 eval 'kanna --host "$machine" task messages --json | grep -q "a word from the Mac"' || { echo "cloud_task: the message didn't reach the VM"; return 1; }
   vm_shell "KANNA_TERMINAL=${agent%@*} kanna task send planner \"a word from the cloud\"" >/dev/null || { echo "cloud_task: a message from the task"; return 1; }
