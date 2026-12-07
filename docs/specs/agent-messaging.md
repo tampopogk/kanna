@@ -220,7 +220,7 @@ flowchart TD
 |---|---|
 | `delivered: tabo's planner has read it` | The agent took it: Claude at its prompt starts a turn on it; Codex took it from its queue |
 | `delivered, not read yet: tabo's planner is mid-turn and reads it at its next step` | Claude holds it for its next model request; delivered at its turn's end ([§2](#2-delivery)) |
-| `queued: task-5e2c "Spec" is mid-turn and gets it when its turn is over` | It's in Codex's queue |
+| `queued: task-5e2c "Spec" has it in Codex's queue and reads it once its turn is over` | It's in Codex's queue |
 | `waiting: tabo's planner is asking the user something; it reads it once that's answered` | Needs you ([§2](#2-delivery)) |
 | `waiting: no planner is open for tabo on studio; it reads it when one opens` | No planner ([above](#7-another-project)) |
 | `waiting: task-5e2c "Spec" is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free` | [Stopped](#3-stopped-tasks); on the Desk, `when the user starts it` |

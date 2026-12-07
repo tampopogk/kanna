@@ -415,7 +415,7 @@ fn sent(reply: &Value) -> String {
     match (settled["state"].as_str(), why) {
         (Some("read"), _) => format!("delivered: {who} has read it"),
         (Some("next-step"), _) => format!("delivered, not read yet: {who} is mid-turn and reads it at its next step"),
-        (Some("queued"), _) => format!("queued: {who} is mid-turn and gets it when its turn is over"),
+        (Some("queued"), _) => format!("queued: {who} has it in Codex's queue and reads it once its turn is over"),
         _ if held.is_some() => format!("held: {}", held.unwrap_or_default()),
         (Some("needs-you"), _) => format!("waiting: {who} is asking the user something; it reads it once that's answered"),
         (Some("no-planner"), _) => {
@@ -887,7 +887,7 @@ mod send_tests {
         let with = |to: Value, settled: Value| json!({ "message": 3, "to": to, "settled": settled });
         assert_eq!(said(with(json!("planner:tabo"), json!({ "state": "read" }))), "delivered: tabo's planner has read it");
         assert_eq!(said(with(task.clone(), json!({ "state": "next-step" }))), "delivered, not read yet: task-5e2c \"Spec\" is mid-turn and reads it at its next step");
-        assert_eq!(said(with(task.clone(), json!({ "state": "queued" }))), "queued: task-5e2c \"Spec\" is mid-turn and gets it when its turn is over");
+        assert_eq!(said(with(task.clone(), json!({ "state": "queued" }))), "queued: task-5e2c \"Spec\" has it in Codex's queue and reads it once its turn is over");
         assert_eq!(said(with(json!("planner"), json!({ "state": "needs-you" }))), "waiting: this repo's planner is asking the user something; it reads it once that's answered");
         assert_eq!(said(with(json!("planner:tabo"), json!({ "state": "no-planner", "machine": "mbp" }))), "waiting: no planner is open for tabo on mbp; it reads it when one opens");
         assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "desk" }))), "waiting: task-5e2c \"Spec\" is stopped on the Desk; it reads it when the user starts it");
