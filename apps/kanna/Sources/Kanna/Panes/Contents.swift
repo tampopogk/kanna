@@ -56,6 +56,7 @@ final class Contents {
     var agentName: ((String) -> String)?
     var onComments: ((String, NSView) -> Void)?
     private var markdownSpots: [String: [String: (y: CGFloat, textSize: CGFloat, pageZoom: CGFloat)]] = [:]
+    private var travels: [String: (back: Bool, forward: Bool)] = [:]
     var textSize: ((String) -> CGFloat?)?
     var onTextSize: ((String, CGFloat) -> Void)?
     var pageZoom: ((String) -> CGFloat?)?
@@ -91,8 +92,19 @@ final class Contents {
         }
     }
 
+    func canGo(back: Bool, in id: String) -> Bool {
+        guard markdown(id) != nil || code(id) != nil || web(id) != nil, let travel = travels[id] else { return false }
+        return back ? travel.back : travel.forward
+    }
+
+    private func travelled(_ pane: JSON) {
+        guard let id = pane["id"]?.string else { return }
+        travels[id] = (pane["back"]?.bool == true, pane["forward"]?.bool == true)
+    }
+
     func update(_ pane: JSON) {
         guard let id = pane["id"]?.string else { return }
+        travelled(pane)
         let agent = pane["agent"]?.string
         if let markdown = markdown(id) {
             markdown.set(markup: pane["markup"]?.bool == true)
@@ -184,6 +196,7 @@ final class Contents {
 
     func start(_ pane: JSON, restoring: Bool = false) {
         guard let id = pane["id"]?.string, let type = pane["type"]?.string, type != "term" else { return }
+        travelled(pane)
         if let machine = MachineIDs.machine(of: id), let refusal = Self.refusal(type, pane, from: machine) {
             stop(id)
             states[id] = "failed"
@@ -221,6 +234,7 @@ final class Contents {
             }
             markdown.contextMenu = { [weak self] in self?.contextMenu?() }
             markdown.onOpenMarkdown = { [weak self] target in self?.onRequest?("navigate", ["pane": .string(id), "path": .string(target)]) }
+            markdown.onOpenPage = { [weak self] target in self?.onRequest?("navigate", ["pane": .string(id), "type": "web", "path": .string(target)]) }
             markdown.onOpenCode = { [weak self] path, line in
                 self?.onCall?("open", ["type": "code", "path": .string(path), "line": .number(Double(line)), "from": .string(id)]) { _ in }
             }
@@ -376,6 +390,7 @@ final class Contents {
             web.onFocus = { [weak self] in self?.onFocus?(id) }
             web.webView.contextMenu = { [weak self] in self?.contextMenu?() }
             web.onNavigate = { [weak self] url in self?.onRequest?("navigate", ["pane": .string(id), "url": .string(URL(string: url).map(unmap)?.absoluteString ?? url)]) }
+            web.onOpenMarkdown = { [weak self] path in self?.onRequest?("navigate", ["pane": .string(id), "type": "md", "path": .string(path)]) }
             web.onURLChange = { [weak self] url in self?.onUpdate?(id, ["url": .string(URL(string: url).map(unmap)?.absoluteString ?? url)]) }
             web.onTitleChange = { [weak self] title in self?.onUpdate?(id, ["title": .string(title)]) }
             web.agent = pane["agent"]?.string
@@ -515,6 +530,7 @@ final class Contents {
         stop(id)
         slots.removeValue(forKey: id)?.removeFromSuperview()
         markdownSpots.removeValue(forKey: id)
+        travels.removeValue(forKey: id)
     }
 
     func subscribeDiffs(on machine: String?) {
