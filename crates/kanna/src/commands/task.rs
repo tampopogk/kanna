@@ -407,7 +407,8 @@ fn recipient(reply: &Value) -> String {
 fn sent(reply: &Value) -> String {
     let who = recipient(reply);
     let settled = &reply["settled"];
-    let why = settled["why"].as_str().or(reply["held"].as_str()).or(reply["warning"].as_str());
+    let why = settled["why"].as_str();
+    let held = settled["why"].as_str().filter(|_| settled["state"] == "held").or(reply["held"].as_str()).or(reply["warning"].as_str());
     if reply["message"].is_null() && reply["state"] == "waiting" {
         return format!("waiting: {who} hasn't started; it gets it with its first message");
     }
@@ -415,6 +416,7 @@ fn sent(reply: &Value) -> String {
         (Some("read"), _) => format!("delivered: {who} has read it"),
         (Some("next-step"), _) => format!("delivered, not read yet: {who} is mid-turn and reads it at its next step"),
         (Some("queued"), _) => format!("queued: {who} is mid-turn and gets it when its turn is over"),
+        _ if held.is_some() => format!("held: {}", held.unwrap_or_default()),
         (Some("needs-you"), _) => format!("waiting: {who} is asking the user something; it reads it once that's answered"),
         (Some("no-planner"), _) => {
             let project = reply["to"].as_str().and_then(|to| to.strip_prefix(crate::route::PLANNER_OF)).unwrap_or("this repo");
@@ -423,8 +425,6 @@ fn sent(reply: &Value) -> String {
         }
         (Some("stopped"), Some("desk")) => format!("waiting: {who} is stopped on the Desk; it reads it when the user starts it"),
         (Some("stopped"), _) => format!("waiting: {who} is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free"),
-        (Some("held"), Some(why)) => format!("held: {why}"),
-        (_, Some(why)) => format!("held: {why}"),
         _ => format!("waiting: {who} hasn't taken it yet; `kanna task messages` says when it has"),
     }
 }
@@ -869,6 +869,52 @@ mod tests {
             let error = parse(&format!("kanna task ready {old} 3f9a")).unwrap_err();
             assert!(format!("{error:?}").contains("use `kanna task ready [TASK]`"), "{error:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn said(reply: Value) -> String {
+        show(&json!({ "action": "send" }), &reply)
+    }
+
+    #[test]
+    fn the_reply_says_first_whether_it_was_read_waits_or_is_held_and_names_who() {
+        let task = json!({ "id": "task-5e2c", "short": "task-5e2c", "name": "Spec" });
+        let with = |to: Value, settled: Value| json!({ "message": 3, "to": to, "settled": settled });
+        assert_eq!(said(with(json!("planner:tabo"), json!({ "state": "read" }))), "delivered: tabo's planner has read it");
+        assert_eq!(said(with(task.clone(), json!({ "state": "next-step" }))), "delivered, not read yet: task-5e2c \"Spec\" is mid-turn and reads it at its next step");
+        assert_eq!(said(with(task.clone(), json!({ "state": "queued" }))), "queued: task-5e2c \"Spec\" is mid-turn and gets it when its turn is over");
+        assert_eq!(said(with(json!("planner"), json!({ "state": "needs-you" }))), "waiting: this repo's planner is asking the user something; it reads it once that's answered");
+        assert_eq!(said(with(json!("planner:tabo"), json!({ "state": "no-planner", "machine": "mbp" }))), "waiting: no planner is open for tabo on mbp; it reads it when one opens");
+        assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "desk" }))), "waiting: task-5e2c \"Spec\" is stopped on the Desk; it reads it when the user starts it");
+        assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "shelf" }))), "waiting: task-5e2c \"Spec\" is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free");
+        assert_eq!(said(with(task.clone(), json!({ "state": "held", "why": "agy can't take messages: only claude and codex can" }))), "held: agy can't take messages: only claude and codex can");
+        assert_eq!(said(json!({ "message": 4, "to": task.clone(), "warning": "agy can't take messages: only claude and codex can", "settled": { "state": "stopped", "why": "shelf" } })), "held: agy can't take messages: only claude and codex can");
+        assert_eq!(said(with(task, json!({ "state": "handing" }))), "waiting: task-5e2c \"Spec\" hasn't taken it yet; `kanna task messages` says when it has");
+        assert_eq!(said(json!({ "message": null, "to": { "id": "task-9", "short": "task-9" }, "state": "waiting" })), "waiting: task-9 hasn't started; it gets it with its first message");
+    }
+
+    #[test]
+    fn a_message_on_another_machine_says_which() {
+        let reply = json!({ "message": 3, "to": "planner:tabo", "elsewhere": "studio", "settled": { "state": "next-step", "machine": "studio" } });
+        assert_eq!(said(reply), "delivered, not read yet: tabo's planner on studio is mid-turn and reads it at its next step");
+        let closed = json!({ "message": 3, "to": "planner:tabo", "elsewhere": "studio", "settled": { "state": "no-planner", "machine": "studio" } });
+        assert_eq!(said(closed), "waiting: no planner is open for tabo on studio; it reads it when one opens");
+    }
+
+    #[test]
+    fn messages_name_the_sending_project_and_where_a_sent_one_is() {
+        let listed = json!({ "messages": [
+            { "at": 0.0, "from": { "id": "task-5e2c", "project": "stays" }, "to": "planner", "delivered": 1.0, "text": "deploy" },
+            { "at": 0.0, "from": { "id": "task-5e2c" }, "to": "planner:tabo", "delivered": null, "remote": { "machine": "studio" }, "text": "deploy" }
+        ] });
+        let text = show(&json!({ "action": "messages" }), &listed);
+        assert!(text.contains("task-5e2c in stays  planner") && text.contains("delivered  "), "{text}");
+        assert!(text.contains("planner:tabo  waiting on studio  deploy"), "{text}");
     }
 }
 

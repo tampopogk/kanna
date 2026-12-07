@@ -7461,6 +7461,72 @@ esac"#, protocol.display()));
         assert_eq!((listed[0].sender.as_str(), listed[0].mode.as_deref()), ("planner", Some(messages::BYPASS)));
     }
 
+    fn other_project(t: &Inbox, name: &str, status: Option<&str>) -> (PathBuf, String) {
+        let repo = t.state.parent().unwrap().join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        let mut pane = Pane::new("term-8", None, kanna_mux::PaneType::Term);
+        pane.state = PaneState::Running;
+        pane.status = status.map(String::from);
+        pane.cwd = Some(repo.to_string_lossy().into_owned());
+        t.core.install_panes(vec![pane], 0, 9, 0);
+        t.tasks.status("term-8", status, false);
+        *t.tasks.planners.borrow_mut() = Some(Box::new(|| vec!["term-8".to_string()]));
+        let folder = repo.file_name().unwrap().to_string_lossy().into_owned();
+        (repo, folder)
+    }
+
+    #[test]
+    fn a_task_reaches_another_projects_planner_by_its_folders_name_and_both_sides_list_it() {
+        let t = Inbox::new("cross-project", Some("working"), messages::BYPASS);
+        let (other, name) = other_project(&t, "tabo", Some("idle"));
+        let reply = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": format!("planner:{name}"), "text": "deploy", "by": "term-7" } }));
+        assert_eq!(reply["to"], json!(format!("planner:{name}")), "{reply}");
+        let posted = t.posted();
+        let origin = t.state.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(posted, [format!("<cross-session-message from-mode=\"bypass\">\n[message from task-1dfb in {origin}] deploy\n</cross-session-message>")], "the header names the sending project");
+        let state = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "message", "message": reply["message"] } }));
+        assert_eq!((state["state"].clone(), state["to"].clone()), (json!("read"), json!(format!("planner:{name}"))), "an idle planner took it: {state}");
+        let mine = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2", "repo": t.state } }));
+        assert_eq!((mine["messages"][0]["to"].clone(), mine["messages"][0]["from"]["project"].clone()), (json!(format!("planner:{name}")), json!(origin)), "{mine}");
+        let theirs = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "repo": other } }));
+        assert_eq!((theirs["messages"][0]["to"].clone(), theirs["messages"][0]["from"]["id"].clone()), (json!("planner"), json!("task-1dfb12c2")), "{theirs}");
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn another_projects_planner_that_isnt_open_waits_and_an_unknown_project_is_refused() {
+        let t = Inbox::new("cross-closed", Some("working"), messages::BYPASS);
+        let (other, name) = other_project(&t, "shut", Some("idle"));
+        t.core.with_pane_mut("term-8", |p| p.state = PaneState::Exited);
+        t.tasks.db.touch_project(other.to_str().unwrap()).unwrap();
+        let reply = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": format!("planner:{name}"), "text": "later", "by": "term-7" } }));
+        let state = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "message", "message": reply["message"] } }));
+        assert_eq!(state["state"], json!("no-planner"), "{reply} {state}");
+        let unknown = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": "planner:nowhere", "text": "x", "by": "term-7" } }));
+        assert!(unknown["error"]["message"].as_str().is_some_and(|m| m.contains("no clone of nowhere")), "{unknown}");
+        let asked = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "planner-of", "project": "nowhere" } }));
+        assert!(asked["error"]["message"].as_str().is_some_and(|m| m.starts_with("no project called nowhere")), "{asked}");
+        let found = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "planner-of", "project": name } }));
+        assert_eq!((found["repo"].clone(), found["open"].clone(), found["machine"].clone()), (json!(other), json!(false), Value::Null), "a clone here with no planner open waits here: {found}");
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_message_sent_to_another_machine_is_kept_here_as_sent_there_and_never_delivered_here() {
+        let t = Inbox::new("sent-copy", Some("working"), messages::BYPASS);
+        let remote = json!({ "machine": "studio", "message": 41, "to": "planner:tabo", "state": "next-step" });
+        let kept = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "sent", "recipient": "planner:github.com/x/tabo", "text": "deploy", "by": "term-7", "remote": remote } }));
+        let copy = kept["copy"].as_i64().unwrap_or_else(|| panic!("{kept}"));
+        assert!(t.tasks.db.waiting_messages().unwrap().is_empty(), "it isn't this machine's to deliver");
+        let listed = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2" } }));
+        assert_eq!((listed["messages"][0]["to"].clone(), listed["messages"][0]["remote"]["machine"].clone(), listed["messages"][0]["delivered"].clone()), (json!("planner:tabo"), json!("studio"), Value::Null), "{listed}");
+        let read = json!({ "machine": "studio", "message": 41, "to": "planner:tabo", "state": "read", "read": 5.0 });
+        t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "sent", "copy": copy, "remote": read } }));
+        assert_eq!(t.tasks.db.message(copy).unwrap().unwrap().delivered, Some(5.0));
+    }
+
     #[test]
     fn a_message_from_another_machine_with_no_mode_is_reported_held_not_delivered() {
         let t = Inbox::new("remote-held", Some("idle"), messages::BYPASS);
