@@ -112,6 +112,11 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
         return Ok(None);
     }
     let action = request["action"].as_str().unwrap_or("").to_string();
+    if action == "send" {
+        if let Some(word) = request["to"].as_str().and_then(|to| to.strip_prefix(PLANNER_OF)).map(str::trim).filter(|w| !w.is_empty()).map(String::from) {
+            return planner_of(request, mux, &word);
+        }
+    }
     let field = match action.as_str() {
         "send" => "to",
         "new" | "list" => return Ok(None),
@@ -133,17 +138,7 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
         return Ok(None);
     }
     if action == "send" {
-        if let Ok(me) = mux.call("tasks", json!({ "action": "sender", "by": by })) {
-            if me["from"] != "user" {
-                request["sender"] = me["from"].clone();
-                if me["repo"].is_string() {
-                    request["repo"] = me["repo"].clone();
-                }
-                if me["mode"].is_string() {
-                    request["mode"] = me["mode"].clone();
-                }
-            }
-        }
+        sending_as(request, mux, by);
     }
     if action == "pick" {
         if let Some(me) = found["me"].as_str() {
@@ -153,6 +148,38 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
     request[field] = json!(id);
     mux.host = Some(there.host.clone());
     Ok(Some(there))
+}
+
+pub const PLANNER_OF: &str = "planner:";
+
+fn sending_as(request: &mut Value, mux: &mut Session, by: Option<Value>) {
+    let Ok(me) = mux.call("tasks", json!({ "action": "sender", "by": by })) else { return };
+    if me["from"] == "user" {
+        return;
+    }
+    request["sender"] = me["from"].clone();
+    for field in ["repo", "mode", "origin", "originIdentity"] {
+        if me[field].is_string() {
+            request[field] = me[field].clone();
+        }
+    }
+}
+
+fn planner_of(request: &mut Value, mux: &mut Session, word: &str) -> Result<Option<Remote>, Failure> {
+    let found = mux.call("tasks", json!({ "action": "planner-of", "project": word }))?;
+    let name = found["name"].as_str().unwrap_or(word).to_string();
+    let address = found["identity"].as_str().or(found["repo"].as_str()).unwrap_or(word).to_string();
+    request["to"] = json!(format!("{PLANNER_OF}{address}"));
+    request["toName"] = json!(format!("{PLANNER_OF}{name}"));
+    let Some(machine) = found["machine"].as_str() else { return Ok(None) };
+    let planner = format!("{name}'s planner");
+    let Some(host) = found["host"].as_str() else {
+        return Err(fail(exit::UNREACHABLE, format!("{planner} is on {machine}, which isn't one of your machines any more (see `kanna machine`): not sent")));
+    };
+    let by = request.as_object_mut().and_then(|r| r.remove("by"));
+    sending_as(request, mux, by);
+    mux.host = Some(host.to_string());
+    Ok(Some(Remote { host: host.to_string(), machine: machine.to_string(), task: planner }))
 }
 
 #[cfg(test)]

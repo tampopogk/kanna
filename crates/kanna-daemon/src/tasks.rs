@@ -20,6 +20,7 @@ use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod addressing;
 mod cloud;
 mod comment_targets;
 mod holding;
@@ -1506,6 +1507,16 @@ impl Tasks {
         let conflict = entry.conflict.as_ref()?;
         let heads: Vec<String> = self.stack_of(entry).into_iter().map(|b| b.head).collect();
         (heads == conflict.heads && entry.folder.is_none()).then(|| conflict.why.clone())
+    }
+
+    fn sender_label(&self, message: &Message) -> String {
+        let who = &message.sender;
+        match (message.origin.as_deref(), db::is_task_id(who)) {
+            (Some(origin), true) => format!("{} in {origin}", self.label(who)),
+            (None, true) => self.label(who),
+            (Some(origin), false) if who == PLANNER => format!("{}{origin}", addressing::PLANNER_OF),
+            _ => who.to_string(),
+        }
     }
 
     fn label(&self, id: &str) -> String {
@@ -3199,13 +3210,16 @@ impl Tasks {
                     Some("looked") => responder.reply(this.looked_at(&args)),
                     Some("show") => responder.reply(this.show(&args)),
                     Some("send") => responder.reply(this.send(&args)),
+                    Some("planner-of") => responder.reply(this.where_planner(&args)),
+                    Some("message") => responder.reply(this.message_state(&args)),
+                    Some("sent") => responder.reply(this.sent_copy(&args)),
                     Some("comment") => this.comment(&args, responder),
                     Some("thread_event") => responder.reply(this.thread_event(&args)),
                     Some("messages") => responder.reply(this.messages(&args)),
                     Some("subscribe") => responder.reply(this.subscribe(&args, true)),
                     Some("unsubscribe") => responder.reply(this.subscribe(&args, false)),
                     Some("hearing") => responder.reply(this.hearing(&args)),
-                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
+                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, planner-of, message, sent, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
                 }
             }),
         );
@@ -3463,7 +3477,14 @@ impl Tasks {
     fn sending_as(&self, args: &Value) -> Result<Map, KmuxError> {
         let (from, repo) = self.sender(args);
         let mode = self.sender_mode(args, &from);
-        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref())), ("mode".to_string(), opt(mode))]))
+        let origin = repo.as_deref().filter(|_| from != USER).map(|repo| (addressing::name_of(repo), identity(repo).unwrap_or_else(|| repo.to_string())));
+        Ok(Map::from_iter([
+            ("from".to_string(), json!(from)),
+            ("repo".to_string(), opt(repo.as_deref())),
+            ("mode".to_string(), opt(mode)),
+            ("origin".to_string(), opt(origin.as_ref().map(|(name, _)| name.as_str()))),
+            ("originIdentity".to_string(), opt(origin.as_ref().map(|(_, id)| id.as_str()))),
+        ]))
     }
 
     fn sender_mode(&self, args: &Value, from: &str) -> Option<&'static str> {
@@ -3503,8 +3524,11 @@ impl Tasks {
             return Ok(sent);
         }
         let (recipient, repo, agent) = if to == PLANNER {
-            let repo = here.ok_or_else(|| bad("which repo's planner? run it in the repo"))?;
+            let repo = here.clone().ok_or_else(|| bad("which repo's planner? run it in the repo"))?;
             (PLANNER.to_string(), repo, None)
+        } else if let Some(word) = addressing::planner_address(to) {
+            let found = self.project_here(word)?.ok_or_else(|| KmuxError::new("not_found", format!("there's no clone of {word} on {}, so its planner isn't here", self.machines().me.name)))?;
+            (PLANNER.to_string(), found.path, None)
         } else {
             let id = self.resolve(to)?.ok_or_else(|| not_found(to))?;
             let entry = self.known(&id).ok_or_else(|| not_found(to))?;
@@ -3517,7 +3541,8 @@ impl Tasks {
             return self.note_for(&recipient, &from, text, client);
         }
         let mode = self.sender_mode(args, &from);
-        let message = self.queue(&recipient, &repo, &from, text, mode, None)?;
+        let origin = self.origin_of(args, &from, here.as_deref(), &repo);
+        let message = self.queue_from(&recipient, &repo, &from, text, mode, origin.as_deref())?;
         if let Some(client) = client {
             self.db.set_message_client(message.id, client).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
         }
@@ -3541,8 +3566,13 @@ impl Tasks {
         if let Some(why) = &held {
             log!("kanna-daemon: warning: the message for {recipient} will be held: {why}");
         }
-        let to = if recipient == PLANNER { json!(PLANNER) } else { json!({ "id": recipient, "short": self.short(&recipient) }) };
-        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
+        let theirs = recipient == PLANNER && here.as_deref().is_none_or(|here| !same_folder(Path::new(here), Path::new(&repo)));
+        let to = match recipient.as_str() {
+            PLANNER if theirs => json!(self.addressed(&message)),
+            PLANNER => json!(PLANNER),
+            _ => json!({ "id": recipient, "short": self.short(&recipient), "name": opt(self.name_of(&recipient).as_deref()) }),
+        };
+        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("machine".to_string(), json!(self.machines().me.name)), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
     }
 
     fn comment(&self, args: &Value, responder: Responder) {
@@ -3637,7 +3667,7 @@ impl Tasks {
             return None;
         }
         let repo = core.pane(pane).and_then(|p| project(p.cwd.as_deref()))?.to_string_lossy().into_owned();
-        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None };
+        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None, origin: None, remote: None };
         (self.recipient_pane(&probe, &self.planners()).as_deref() == Some(pane)).then_some((PLANNER.into(), repo))
     }
 
@@ -3663,6 +3693,16 @@ impl Tasks {
                 log!("kanna-daemon: couldn't mark {}'s comment {} sent: {why}", comment.file, comment.thread);
             }
         }
+    }
+
+    fn queue_from(&self, recipient: &str, repo: &str, from: &str, text: &str, mode: Option<&str>, origin: Option<&str>) -> Result<Message, KmuxError> {
+        let Some(origin) = origin else { return self.queue(recipient, repo, from, text, mode, None) };
+        let mut message = self.db.put_message(recipient, repo, from, text, mode, None).and_then(|m| self.db.set_message_origin(m.id, origin).map(|_| m)).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
+        message.origin = Some(origin.to_string());
+        log!("kanna-daemon: a message from {from} in {origin} waits for {recipient}");
+        self.waiting.borrow_mut().push(message.clone());
+        self.refill();
+        Ok(message)
     }
 
     pub fn queue(&self, recipient: &str, repo: &str, from: &str, text: &str, mode: Option<&str>, comment: Option<&Comment>) -> Result<Message, KmuxError> {
@@ -3717,11 +3757,28 @@ impl Tasks {
         let list = self.db.messages(task.as_deref()).map_err(|error| KmuxError::new("failed", format!("couldn't read the messages: {error}")))?;
         let named = |who: &str| if db::is_task_id(who) { json!({ "id": who, "short": self.short(who) }) } else { json!(who) };
         let planners = self.planners();
-        let warning = |m: &Message| m.held.clone().or_else(|| m.delivered.is_none().then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
+        let warning = |m: &Message| m.held.clone().or_else(|| (m.delivered.is_none() && m.remote.is_none()).then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
+        let here = string(args, "repo").map(Path::new);
+        let to = |m: &Message| match m.recipient.as_str() {
+            _ if m.remote.is_some() => json!(self.addressed(m)),
+            PLANNER if here.is_some_and(|here| !same_folder(here, Path::new(&m.repo))) => json!(self.addressed(m)),
+            who => named(who),
+        };
+        let from = |m: &Message| {
+            let mut from = named(&m.sender);
+            match (&m.origin, from.as_object_mut()) {
+                (Some(origin), Some(task)) => {
+                    task.insert("project".into(), json!(origin));
+                }
+                (Some(origin), None) if m.sender == PLANNER => from = json!(format!("{}{origin}", addressing::PLANNER_OF)),
+                _ => {}
+            }
+            from
+        };
         let notes = task.as_deref().and_then(|id| self.entry(id)).filter(|e| !e.notes.is_empty()).map(|e| self.notes_listed(&e, &named));
         let mut list: Vec<Value> = list
             .iter()
-            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": named(&m.sender), "to": named(&m.recipient), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "text": m.text }))
+            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": from(m), "to": to(m), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "remote": m.remote.clone().unwrap_or(Value::Null), "text": m.text }))
             .collect();
         list.extend(notes.into_iter().flatten());
         Ok(Map::from_iter([("task".to_string(), opt(task.as_deref())), ("messages".to_string(), Value::Array(list))]))
@@ -3973,8 +4030,7 @@ impl Tasks {
     }
 
     fn hand_over(self: &Rc<Self>, pane: String, list: Vec<Message>, channel: Channel, idle: bool) {
-        let named = |who: &str| if db::is_task_id(who) { self.label(who) } else { who.to_string() };
-        let text = messages::prompt(&list.iter().map(|m| (m.comment.is_none().then(|| named(&m.sender)), m.text.clone())).collect::<Vec<_>>());
+        let text = messages::prompt(&list.iter().map(|m| (m.comment.is_none().then(|| self.sender_label(m)), m.text.clone())).collect::<Vec<_>>());
         let mode = self.mode(&pane, &list);
         let first = list.first().map_or(0, |m| m.id);
         self.delivering.borrow_mut().insert(pane.clone());
@@ -7159,7 +7215,7 @@ esac"#, protocol.display()));
         let new_new = task("task-new-new", 6.0, None);
         let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited];
         for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old")] {
-            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         }
         let handle = tasks.core.upgrade().unwrap();
         let mut waiting = tasks.candidates(&handle, "/r", &mine, &HashSet::new(), &tasks.machines(), true, &HashSet::new(), Instant::now());
@@ -7172,7 +7228,7 @@ esac"#, protocol.display()));
         }).collect();
         let wake = |id: &str| Candidate::Wake(task(id, 0.0, Some("/r/9")));
         assert!(tasks.told_by_you(&wake("task-stopped-new")), "what you typed passes the runners' limit");
-        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         assert!(!tasks.told_by_you(&wake("task-quiet")), "a task's message takes its turn");
         assert!(!tasks.told_by_you(&Candidate::Here(task("task-new-old", 0.0, None))));
         assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you or exited task isn't in it");
@@ -8542,7 +8598,7 @@ esac"#, protocol.display()));
         let other = Entry { id: OTHER.into(), repo: repo.clone(), agent: "claude".into(), made_at: 1.0, folder: Some(repo.clone()), session: Some("theirs".into()), held: Some(pane.clone()), stopped: Some("finished".into()), ..Default::default() };
         t.tasks.store(&other, Place::Shelf, Some(&pane), None).unwrap();
         t.tasks.entries.borrow_mut().push(other);
-        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         t.tasks.refill();
         t.settle(|| t.tasks.contended.borrow().for_repo(&t.state.to_string_lossy()));
         pane

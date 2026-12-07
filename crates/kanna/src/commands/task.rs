@@ -8,7 +8,7 @@ pub const COMMAND: Command = Command {
     name: "task",
     group: "Tabs and windows",
     summary: "Make, edit, list, start, stop, yield, set up, pick, shelve, activate, park, name, message or end tasks: an agent docked with its tabs, on Kanna.app's Desk or on its repo's Shelf.",
-    usage: "kanna task new NAME [FIRST-MESSAGE] [--agent CMD] [--after TASK,...] [--on MACHINE,...] [--cloud]\n       kanna task edit TASK --after TASK,...|none\n       kanna task ready [TASK]\n       kanna task start TASK\n       kanna task stop [TASK]\n       kanna task yield\n       kanna task wait TEXT\n       kanna task setup [TASK]\n       kanna task pick TASK\n       kanna task shelve [TASK]\n       kanna task move TASK MACHINE\n       kanna task list [QUERY] [--all] [--include-done]\n       kanna task activate TASK\n       kanna task park [TASK]\n       kanna task name [TASK] NAME\n       kanna task send TASK|planner TEXT\n       kanna task messages [TASK]\n       kanna task subscribe|unsubscribe EVENT [TASK]\n       kanna task events [TASK]\n       kanna task done [TASK] [--keep]\n       kanna task merge [TASK] [-m MESSAGE]\n       kanna task merge --cancel [TASK]",
+    usage: "kanna task new NAME [FIRST-MESSAGE] [--agent CMD] [--after TASK,...] [--on MACHINE,...] [--cloud]\n       kanna task edit TASK --after TASK,...|none\n       kanna task ready [TASK]\n       kanna task start TASK\n       kanna task stop [TASK]\n       kanna task yield\n       kanna task wait TEXT\n       kanna task setup [TASK]\n       kanna task pick TASK\n       kanna task shelve [TASK]\n       kanna task move TASK MACHINE\n       kanna task list [QUERY] [--all] [--include-done]\n       kanna task activate TASK\n       kanna task park [TASK]\n       kanna task name [TASK] NAME\n       kanna task send TASK|planner|planner:PROJECT TEXT\n       kanna task messages [TASK]\n       kanna task subscribe|unsubscribe EVENT [TASK]\n       kanna task events [TASK]\n       kanna task done [TASK] [--keep]\n       kanna task merge [TASK] [-m MESSAGE]\n       kanna task merge --cancel [TASK]",
     options: &[
         ("--agent CMD", "new: the agent to start (default: claude)."),
         ("--after TASK,...|none", "new, edit: the tasks it waits for; it can't start until each is done or ready. edit: replaces the list, and none clears it."),
@@ -20,7 +20,7 @@ pub const COMMAND: Command = Command {
         ("--cancel", "merge: take the task out of the merge queue, back to the Shelf, stopped."),
         ("--all", "list: every repo's tasks, not only the one you're in."),
     ],
-    notes: "A task is a window's docked pane (usually an agent) and its tabs. TASK is its ID as kanna task list shows it (task-1dfb: the first 4 of its 8 hex digits, more if another task starts the same way), any start of the ID that only one task has, with or without task- (1dfb), the full ID, or its agent's pane name or ID; its worktree and first branch are named after its full ID. Each Kanna.app has its own Desk; the Shelf is every app's. Pick claims a task for Kanna.app's Desk, and shelve gives it back to the Shelf. A Desk holds up to three of a repo's tasks, one of them active. Activate and park are Kanna.app's, which the CLI starts if it isn't running: activating shows the task as it was on the Desk your terminal is on, else on its project's Desk (the one Kanna.app had in front last), else a new one, and the task active before stays on the Desk; activating a task a Desk shows brings that window forward instead. Parking (⌘.) shows its Desk's Desk view, the planning agent with the Desk's tasks and the Shelf, and the task stays active and running. Done closes the task's panes, ending its agent and terminals; its Desk shows the Desk view. Whether a task runs and where it is are separate. Start runs a task where it is: a Shelf task gets its worktree, branch and agent and stays on the Shelf, running, and any number can run there; a stopped task's agent comes back, and a claude agent resumes its conversation. Stop ends a task's agent and hangs up its terminals, and leaves it where it is, its tabs, focus and zoom as they were and its worktree and branch kept; starting it again reruns the terminals that were running. Pick (Move to Desk) moves a Shelf task to the Desk, starting it if it's stopped; an app's Desk holds three tasks per repo. Shelve (Move to Shelf) moves a Desk task back to the Shelf as it is, running or stopped, freeing its place on the Desk. The old verbs defer and pull still work, as shelve and activate. A Shelf task can wait for other tasks (--after): it's blocked, and starting or picking it is refused until each is done or ready (claimed with `task ready`, or in the merge queue, since `task merge` claims it too); `task edit` changes what it waits for until it starts, and `task done` names the tasks it frees. `task ready` claims a started task's work finished at its worktree's head: all that's left is to merge, the tests pass, nothing waits on you (refused with uncommitted changes, or while a base's head isn't in its branch). The claim drops by itself when its branch moves; `task ready set` and `task ready clear` are gone. Its row says ready only while Kanna sees it merge into main cleanly and it isn't stacked, conflicts when it's claimed but conflicts with main, and merges after its bases while it's stacked on work not in main. A blocked task whose blockers are claimed (and not stale) starts stacked on them: from the one blocker's claimed head, or from main with each one's merged in (if they conflict, it stays blocked). A stacked task is stale while a base's current head isn't in its branch: it gets a message from kanna to merge it, rerun its tests and run `task ready` again, and merging it clears the staleness at once. Once a base is in main, the task is told nothing it builds on is outside main any more. A repo's tasks.setup (`kanna config schema`) runs in a new worktree's agent terminal before the agent starts, once per worktree; if it fails the task stops, `task start` starts the agent anyway, and `task setup` runs it again (in a Setup tab of a running task). Done runs tasks.teardown in the task's agent pane, its tabs closed: the task is Done once it succeeds, and a merged task's worktree and branch are removed (an unmerged one's kept); if it fails, the task stays where it is with its pane showing why, `task done` runs it again and `task done --keep` ends the task without it. A task's name is its docked pane's name, and a Shelf task's own until it starts; `task name` sets either, and a Shelf task keeps its new name when it starts. A Shelf task's first message never changes: to change it, make a new task and take the old one off with `task done`. Send leaves a message for a task's agent, or for the repo's planning agent (planner), from the task you run it in, the planner, or else you: Kanna hands it to the agent as [message from SENDER] TEXT, never by typing into its prompt: Claude reads it at the next step of its turn, and Codex gets it once its turn is over, several at once together, oldest first; neither gets it while it asks you something. A task that hasn't started gets it with its first message, as one more [message from SENDER] after it, and doesn't start for it. A stopped Shelf task with a message runs for it, as one of this machine's shelf.runners, and a running one gets it rather than being stopped at its turn's end; a stopped Desk task gets it when you start it; a done task takes none. `task messages` lists a task's messages, sent and received, delivered or waiting, or every message. Run from a task's terminal, `task park`, `task name` and `task done` mean that task, and `kanna open`, `kanna comment`, `kanna focus` and `kanna zoom` act in its own workspace, which a Desk shows while the task is active on it.",
+    notes: "A task is a window's docked pane (usually an agent) and its tabs. TASK is its ID as kanna task list shows it (task-1dfb: the first 4 of its 8 hex digits, more if another task starts the same way), any start of the ID that only one task has, with or without task- (1dfb), the full ID, or its agent's pane name or ID; its worktree and first branch are named after its full ID. Each Kanna.app has its own Desk; the Shelf is every app's. Pick claims a task for Kanna.app's Desk, and shelve gives it back to the Shelf. A Desk holds up to three of a repo's tasks, one of them active. Activate and park are Kanna.app's, which the CLI starts if it isn't running: activating shows the task as it was on the Desk your terminal is on, else on its project's Desk (the one Kanna.app had in front last), else a new one, and the task active before stays on the Desk; activating a task a Desk shows brings that window forward instead. Parking (⌘.) shows its Desk's Desk view, the planning agent with the Desk's tasks and the Shelf, and the task stays active and running. Done closes the task's panes, ending its agent and terminals; its Desk shows the Desk view. Whether a task runs and where it is are separate. Start runs a task where it is: a Shelf task gets its worktree, branch and agent and stays on the Shelf, running, and any number can run there; a stopped task's agent comes back, and a claude agent resumes its conversation. Stop ends a task's agent and hangs up its terminals, and leaves it where it is, its tabs, focus and zoom as they were and its worktree and branch kept; starting it again reruns the terminals that were running. Pick (Move to Desk) moves a Shelf task to the Desk, starting it if it's stopped; an app's Desk holds three tasks per repo. Shelve (Move to Shelf) moves a Desk task back to the Shelf as it is, running or stopped, freeing its place on the Desk. The old verbs defer and pull still work, as shelve and activate. A Shelf task can wait for other tasks (--after): it's blocked, and starting or picking it is refused until each is done or ready (claimed with `task ready`, or in the merge queue, since `task merge` claims it too); `task edit` changes what it waits for until it starts, and `task done` names the tasks it frees. `task ready` claims a started task's work finished at its worktree's head: all that's left is to merge, the tests pass, nothing waits on you (refused with uncommitted changes, or while a base's head isn't in its branch). The claim drops by itself when its branch moves; `task ready set` and `task ready clear` are gone. Its row says ready only while Kanna sees it merge into main cleanly and it isn't stacked, conflicts when it's claimed but conflicts with main, and merges after its bases while it's stacked on work not in main. A blocked task whose blockers are claimed (and not stale) starts stacked on them: from the one blocker's claimed head, or from main with each one's merged in (if they conflict, it stays blocked). A stacked task is stale while a base's current head isn't in its branch: it gets a message from kanna to merge it, rerun its tests and run `task ready` again, and merging it clears the staleness at once. Once a base is in main, the task is told nothing it builds on is outside main any more. A repo's tasks.setup (`kanna config schema`) runs in a new worktree's agent terminal before the agent starts, once per worktree; if it fails the task stops, `task start` starts the agent anyway, and `task setup` runs it again (in a Setup tab of a running task). Done runs tasks.teardown in the task's agent pane, its tabs closed: the task is Done once it succeeds, and a merged task's worktree and branch are removed (an unmerged one's kept); if it fails, the task stays where it is with its pane showing why, `task done` runs it again and `task done --keep` ends the task without it. A task's name is its docked pane's name, and a Shelf task's own until it starts; `task name` sets either, and a Shelf task keeps its new name when it starts. A Shelf task's first message never changes: to change it, make a new task and take the old one off with `task done`. Send leaves a message for a task's agent (any project's, by its ID), for the repo's planning agent (planner), or for another project's planning agent (planner:PROJECT: the project's folder name, or its identity such as github.com/OWNER/REPO), on whichever of your machines runs it, from the task you run it in, the planner, or else you: Kanna hands it to the agent as [message from SENDER] TEXT, SENDER naming the sending project when it's another (task-5e2c \"Name\" in PROJECT, or planner:PROJECT, which is also the address to answer), never by typing into its prompt: Claude reads it at the next step of its turn, and Codex gets it once its turn is over, several at once together, oldest first; neither gets it while it asks you something. A task that hasn't started gets it with its first message, as one more [message from SENDER] after it, and doesn't start for it. Send waits up to 6 seconds for the agent to take it and then says what happened, first word first: delivered (read), delivered, not read yet (mid-turn: it reads it at its next step), queued (Codex, mid-turn), waiting (asking the user, stopped, no planner open) or held (and why); a planner that isn't open isn't started for it. A message to another machine is kept on both: `task messages` lists it here as sent there, with its state there. A stopped Shelf task with a message runs for it, as one of this machine's shelf.runners, and a running one gets it rather than being stopped at its turn's end; a stopped Desk task gets it when you start it; a done task takes none. `task messages` lists a task's messages, sent and received, delivered or waiting, or every message. Run from a task's terminal, `task park`, `task name` and `task done` mean that task, and `kanna open`, `kanna comment`, `kanna focus` and `kanna zoom` act in its own workspace, which a Desk shows while the task is active on it.",
     examples: &[
         ("kanna task new \"Fix the page_comments pinch\" \"The mark drifts when you pinch; find out why and add a test\"", "Add a task to this repo's Shelf."),
         ("kanna task new \"Release notes\" \"Write the 0.9 notes\" --after 1dfb,c0ff", "Add a task that can't start until task-1dfb and task-c0ff are done."),
@@ -47,6 +47,7 @@ pub const COMMAND: Command = Command {
         ("kanna task move 3f9a r720-1", "Move task-3f9a from this machine's Shelf to r720-1 at its turn's end: its branch, uncommitted work and conversation go, and it carries on there."),
         ("kanna task send 71af \"Is your spec at docs/specs/x.md final?\"", "Leave task-71af a message: it never interrupts its work, and it answers with kanna task send."),
         ("kanna task send planner \"The spec is final\"", "Tell this repo's planning agent something, when the user asks you to."),
+        ("kanna task send planner:tabo \"Deploy when you can\"", "Tell another project's planning agent something, when the user asks you to; the reply says whether it was read, waits, or is held and why."),
         ("kanna task messages 71af", "task-71af's messages: sent, received, and whether each was delivered."),
         ("kanna task subscribe main-moved 71af", "task-71af also hears every move of main."),
         ("kanna task events 71af", "What task-71af hears, and every event message it was sent."),
@@ -187,6 +188,9 @@ pub const COMMAND: Command = Command {
                 if let Some(task) = args.positional() {
                     out["task"] = json!(task);
                 }
+                if let Ok(repo) = repo_here() {
+                    out["repo"] = json!(repo);
+                }
             }
             "subscribe" | "unsubscribe" => {
                 out["event"] = json!(args.positional().ok_or_else(|| usage("task", &format!("{action} needs an EVENT: main-conflicts, main-moved, base-merged or base-moved")))?);
@@ -262,9 +266,75 @@ fn locate(request: &mut Value, mux: &mut Session) -> Result<Option<(String, Vec<
     Ok(id.map(|id| (id, found.as_ref().map(output::shorts).unwrap_or_default())))
 }
 
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(6);
+
+const SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn settle(reply: &mut Value, mux: &mut Session) {
+    let Some(message) = reply["message"].as_i64() else { return };
+    let until = std::time::Instant::now() + SETTLE;
+    loop {
+        let Ok(state) = mux.call("tasks", json!({ "action": "message", "message": message })) else { return };
+        let handing = state["state"] == "handing";
+        reply["settled"] = state;
+        if !handing || std::time::Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(SETTLE_STEP);
+    }
+}
+
+fn keep_copy(request: &Value, reply: &Value, mux: &mut Session, remote: &crate::route::Remote) {
+    let settled = &reply["settled"];
+    let to = settled["to"].as_str().or(reply["to"].as_str()).map(String::from).unwrap_or_else(|| reply["to"]["short"].as_str().unwrap_or("?").to_string());
+    let record = json!({ "machine": remote.machine, "message": reply["message"], "to": to, "state": settled["state"], "why": settled["why"], "read": settled["read"] });
+    let mut asked = json!({ "action": "sent", "remote": record, "recipient": request["to"], "text": request["text"] });
+    for field in ["sender", "repo", "by"] {
+        if request[field].is_string() {
+            asked[field] = request[field].clone();
+        }
+    }
+    let host = mux.host.take();
+    let _ = mux.call("tasks", asked);
+    mux.host = host;
+}
+
+pub fn refresh_copies(reply: &mut Value, mux: &mut Session) {
+    let Some(list) = reply["messages"].as_array_mut() else { return };
+    for m in list.iter_mut().filter(|m| m["remote"].is_object() && m["delivered"].is_null() && m["held"].is_null()) {
+        let (Some(machine), Some(message), Some(copy)) = (m["remote"]["machine"].as_str().map(String::from), m["remote"]["message"].as_i64(), m["id"].as_i64()) else { continue };
+        let host = mux.host.replace(machine.clone());
+        let state = mux.call("tasks", json!({ "action": "message", "message": message }));
+        mux.host = host;
+        let Ok(state) = state else { continue };
+        let mut record = m["remote"].clone();
+        record["state"] = state["state"].clone();
+        record["why"] = state["why"].clone();
+        if state["state"] == "read" {
+            record["read"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()));
+            m["delivered"] = record["read"].clone();
+        }
+        if state["state"] == "held" {
+            m["held"] = state["why"].clone();
+        }
+        m["remote"] = record.clone();
+        let _ = mux.call("tasks", json!({ "action": "sent", "copy": copy, "remote": record }));
+    }
+}
+
 fn after(request: &Value, reply: &mut Value, mux: &mut Session, call: &mut Call) -> Result<(), Failure> {
     if let (Some(waiting), Some(done)) = (&call.waiting, request["task"].as_str()) {
         reply["freed"] = Value::Array(freed(waiting, done));
+    }
+    if request["action"] == "send" {
+        settle(reply, mux);
+        if let Some(remote) = &call.remote {
+            reply["elsewhere"] = json!(remote.machine);
+            keep_copy(request, reply, mux, remote);
+        }
+    }
+    if request["action"] == "messages" {
+        refresh_copies(reply, mux);
     }
     if request["action"] == "list" {
         let mut asked = json!({ "action": "list", "merged": true, "done": request["done"] == true });
@@ -312,6 +382,51 @@ fn before(request: &mut Value, mux: &mut Session) -> Result<Call, Failure> {
     let waiting = if request["action"] == "done" { mux.call("tasks", json!({ "action": "list" })).ok() } else { None };
     let (task, shorts) = located.unzip();
     Ok(Call { task, shorts: shorts.unwrap_or_default(), waiting, remote, ..Call::default() })
+}
+
+fn recipient(reply: &Value) -> String {
+    let to = &reply["to"];
+    let who = match (to.as_str(), to["short"].as_str().or(to["id"].as_str())) {
+        (Some("planner"), _) => "this repo's planner".to_string(),
+        (Some(to), _) => match to.strip_prefix(crate::route::PLANNER_OF) {
+            Some(project) => format!("{project}'s planner"),
+            None => to.to_string(),
+        },
+        (None, Some(id)) => match to["name"].as_str() {
+            Some(name) => format!("{id} \"{name}\""),
+            None => id.to_string(),
+        },
+        (None, None) => "?".to_string(),
+    };
+    match reply["elsewhere"].as_str() {
+        Some(machine) => format!("{who} on {machine}"),
+        None => who,
+    }
+}
+
+fn sent(reply: &Value) -> String {
+    let who = recipient(reply);
+    let settled = &reply["settled"];
+    let why = settled["why"].as_str().or(reply["held"].as_str()).or(reply["warning"].as_str());
+    if reply["message"].is_null() && reply["state"] == "waiting" {
+        return format!("waiting: {who} hasn't started; it gets it with its first message");
+    }
+    match (settled["state"].as_str(), why) {
+        (Some("read"), _) => format!("delivered: {who} has read it"),
+        (Some("next-step"), _) => format!("delivered, not read yet: {who} is mid-turn and reads it at its next step"),
+        (Some("queued"), _) => format!("queued: {who} is mid-turn and gets it when its turn is over"),
+        (Some("needs-you"), _) => format!("waiting: {who} is asking the user something; it reads it once that's answered"),
+        (Some("no-planner"), _) => {
+            let project = reply["to"].as_str().and_then(|to| to.strip_prefix(crate::route::PLANNER_OF)).unwrap_or("this repo");
+            let machine = reply["elsewhere"].as_str().or(settled["machine"].as_str()).filter(|m| !m.is_empty()).map_or(String::new(), |m| format!(" on {m}"));
+            format!("waiting: no planner is open for {project}{machine}; it reads it when one opens")
+        }
+        (Some("stopped"), Some("desk")) => format!("waiting: {who} is stopped on the Desk; it reads it when the user starts it"),
+        (Some("stopped"), _) => format!("waiting: {who} is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free"),
+        (Some("held"), Some(why)) => format!("held: {why}"),
+        (_, Some(why)) => format!("held: {why}"),
+        _ => format!("waiting: {who} hasn't taken it yet; `kanna task messages` says when it has"),
+    }
 }
 
 fn span(seconds: u64) -> String {
@@ -667,23 +782,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
             if reply["running"] == Value::Bool(false) { "stopped" } else { "still running" },
             reply["task"]["id"].as_str().unwrap_or("?")
         ),
-        Some("send") => {
-            let to = reply["to"]["id"].as_str().or(reply["to"].as_str()).unwrap_or("?");
-            let warning = reply["warning"].as_str().map_or(String::new(), |why| format!("\nwarning: it waits: {why}"));
-            let warning = warning + &reply["held"].as_str().map_or(String::new(), |why| format!("\nwarning: {why}"));
-            let said: String = match (to, reply["state"].as_str().unwrap_or("")) {
-                (to, _) if reply["soon"] == json!(true) => format!("queued for {to}: it reads it at the next step of its turn"),
-                ("planner", "no-planner") => "queued for this repo's planner: none is open, so it gets it when one is".into(),
-                ("planner", _) => "queued for this repo's planner: it gets it at its prompt".into(),
-                (to, "working") => format!("queued for {to}: it's working, so it gets it when its turn is over"),
-                (to, "idle") => format!("queued for {to}: it's at its prompt, so it gets it in a few seconds"),
-                (to, "needs-you") => format!("queued for {to}: it's asking you something, so it gets it once that's answered and its turn is over"),
-                (to, "stopped") => format!("queued for {to}: it's stopped; on the Shelf it runs for it, on the Desk it gets it when it's started"),
-                (to, "waiting") => format!("left for {to}: it hasn't started, so it goes with its first message"),
-                (to, _) => format!("queued for {to}: it gets it at its prompt"),
-            };
-            said + &warning
-        }
+        Some("send") => sent(reply),
         Some("subscribe") | Some("unsubscribe") => {
             let (task, event) = (reply["task"].as_str().unwrap_or("?"), reply["event"].as_str().unwrap_or("?"));
             match (reply["on"] == json!(true), reply["changed"] == json!(true)) {
@@ -721,7 +820,10 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 return "no messages".into();
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-            let who = |v: &Value| v["id"].as_str().or(v.as_str()).unwrap_or("?").to_string();
+            let who = |v: &Value| match (v["id"].as_str().or(v.as_str()), v["project"].as_str()) {
+                (Some(id), Some(project)) => format!("{id} in {project}"),
+                (id, _) => id.unwrap_or("?").to_string(),
+            };
             let rows: Vec<[String; 5]> = list
                 .iter()
                 .map(|m| {
@@ -732,7 +834,11 @@ pub fn show(request: &Value, reply: &Value) -> String {
                         (true, true) => "held",
                         (true, false) => "waiting",
                     };
-                    [ago(now - m["at"].as_f64().unwrap_or(now)), who(&m["from"]), who(&m["to"]), state.into(), text]
+                    let state = match m["remote"]["machine"].as_str() {
+                        Some(machine) => format!("{state} on {machine}"),
+                        None => state.to_string(),
+                    };
+                    [ago(now - m["at"].as_f64().unwrap_or(now)), who(&m["from"]), who(&m["to"]), state, text]
                 })
                 .collect();
             let mut held: Vec<String> = list.iter().filter_map(|m| Some(format!("held for {}: {}", who(&m["to"]), m["warning"].as_str()?))).collect();
