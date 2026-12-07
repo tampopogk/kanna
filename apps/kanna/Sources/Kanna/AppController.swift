@@ -176,7 +176,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             contents.onNotice = { [weak links] cmd, args in links?.link(MachineIDs.machine(in: .object(args)))?.notice(cmd, args) }
             contents.onCall = { [weak self] cmd, args, reply in
                 guard let self else { return reply(["ok": false, "error": ["message": "not connected to the daemon"]]) }
-                route(cmd, args) { answer in DispatchQueue.main.async { reply(answer) } }
+                var sent = false
+                route(cmd, args) { answer in
+                    if sent { reply(answer) } else { DispatchQueue.main.async { reply(answer) } }
+                }
+                sent = true
             }
             links.replay.read = { [weak self] path, machine, from, done in
                 self?.route("file.read", ["path": .string(path), "data": true, "from": .number(Double(from)), "bytes": .number(Double(Replay.page))], on: .some(machine)) { answer in
