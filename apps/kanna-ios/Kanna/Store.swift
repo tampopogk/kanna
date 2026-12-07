@@ -47,6 +47,8 @@ final class Store {
     var repos: [Repo] = []
     var currentID = UserDefaults.standard.string(forKey: "repo") ?? ""
     var showRepos = false
+    var busy: [String: [Busy]] = [:]
+    var recent = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
     var showChipPop = false
     var wrapByDefault = true
     var fullLine: Int?
@@ -90,6 +92,7 @@ final class Store {
         self.backend = backend
         self.fixture = fixture
         keep = Keep(memory: fixture)
+        if fixture { recent = [] }
         paired = backend.paired != nil
         backend.onNotice = { [weak self] in self?.notice($0) }
         backend.onLost = { [weak self] in self?.lost() }
@@ -945,10 +948,35 @@ final class Store {
         flush()
     }
 
+    static let keptRecent = 20
+
+    func refreshBusy() {
+        guard linked != nil else { return }
+        Task { if let page = try? await backend.busy() { busy = Dictionary(grouping: page.projects, by: \.repo) } }
+    }
+
+    func needsYou(_ repo: Repo) -> Bool {
+        repo.planner == .asks || repo.planner == .blocked || busy[repo.id, default: []].contains { $0.needs > 0 }
+    }
+
+    private func working(_ repo: Repo) -> Bool {
+        if case .working = repo.planner { return true }
+        return busy[repo.id, default: []].contains { $0.working > 0 }
+    }
+
+    var reposByUse: [Repo] {
+        let opened = ([currentID] + recent).reduce(into: [String]()) { ids, id in if !ids.contains(id) { ids.append(id) } }.compactMap { id in repos.first { $0.id == id } }
+        let rest = repos.filter { repo in !opened.contains { $0.id == repo.id } }
+        let rank = { (repo: Repo) in self.needsYou(repo) ? 0 : self.working(repo) ? 1 : 2 }
+        return opened + rest.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
     func selectRepo(_ id: String) {
         if id != currentID { closeRound() }
         currentID = id
         UserDefaults.standard.set(id, forKey: "repo")
+        recent = Array(([id] + recent.filter { old in old != id && repos.contains { $0.id == old } }).prefix(Self.keptRecent))
+        UserDefaults.standard.set(recent, forKey: "recentRepos")
         showRepos = false
         guard paired else { return }
         if linked == nil || (repo.plannerKey != linked?.key && !repo.plannerKey.isEmpty) {

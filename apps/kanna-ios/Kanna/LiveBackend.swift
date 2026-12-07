@@ -343,6 +343,10 @@ final class LiveBackend: Backend {
         try await call("machines", ["repo": repo])
     }
 
+    func busy() async throws -> BusyPage {
+        try await call("projects.busy", [:])
+    }
+
     func stats(repo: String) async throws -> StatsPage {
         try await call("stats", ["repo": repo])
     }
