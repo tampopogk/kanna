@@ -261,7 +261,7 @@ pub mod tests {
         let cases = [
             ("kanna open", json!({ "type": "term" })),
             ("kanna open --name logs --split right --size 1/3 --cmd 'tail -f a.log'", json!({ "type": "term", "name": "logs", "split": "right", "size": "1/3", "cmd": "tail -f a.log" })),
-            ("kanna open web localhost:3000 --split down", json!({ "type": "web", "url": "localhost:3000", "split": "down" })),
+            ("kanna open web localhost:3000 --split down", json!({ "type": "web", "url": "localhost:3000", "split": "down", "history": true })),
             ("kanna open --tab --no-wait", json!({ "type": "term", "tab": true, "wait": false })),
             ("kanna close logs", json!({ "pane": "logs" })),
             ("kanna close --window win-2", json!({ "window": "win-2" })),
