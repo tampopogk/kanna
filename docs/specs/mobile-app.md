@@ -1,6 +1,6 @@
 # Kanna on the Phone
 
-**Status:** slices 1 to 4 and A built, the rest planned · **Parts:** [link and pairing](mobile-link.md), [chat and the planner](mobile-chat.md), [Shelf](mobile-shelf.md), [Machines and Stats](mobile-machines.md), [quiz](mobile-quiz.md) · **Mockup:** [`references/mockups/mobile.html`](../../references/mockups/mobile.html) · **Prototype:** [`references/prototypes/mobile`](../../references/prototypes/mobile/README.md) · **Builds on:** [your machines](machines.md), [agent messaging](agent-messaging.md), [planning terminal](planning-agent.md)
+**Status:** slices 1 to 4 and A built, the rest planned · **Parts:** [link and pairing](mobile-link.md), [chat and the planner](mobile-chat.md), [Shelf](mobile-shelf.md), [Machines and Stats](mobile-machines.md), [quiz](mobile-quiz.md), [project picker](mobile-project-picker.md) · **Mockup:** [`references/mockups/mobile.html`](../../references/mockups/mobile.html) · **Prototype:** [`references/prototypes/mobile`](../../references/prototypes/mobile/README.md) · **Builds on:** [your machines](machines.md), [agent messaging](agent-messaging.md), [planning terminal](planning-agent.md)
 
 A native SwiftUI iPhone app that lets you steer a repo from your pocket by talking to its planning agent. You chat with **the repo's planner, one repo at a time**, and it answers through the `kanna` CLI, so there is one agent and never a second cook in the kitchen. You see only what it chooses to tell you: no tool calls, no terminal, no noise.
 
@@ -62,6 +62,7 @@ flowchart LR
 | Quiz | The mastery map, subsystems, rounds | [quiz](mobile-quiz.md) |
 | Stats | The daemon's `stats` reply for the repo, redrawn for a thumb | [Machines and Stats §7](mobile-machines.md#7-stats), [Stats §2](stats.md#2-the-numbers) |
 | Machines | The repo's machines, each one's path from the planner machine and what's on it; *Run the planner here* | [Machines and Stats](mobile-machines.md) |
+| The name at the top | The project picker: recent projects, then all of them with a search | [project picker](mobile-project-picker.md) |
 
 ![The Shelf: the list, a task to pick, a running task, a task that needs you, Pick](mobile-shelf.png)
 
