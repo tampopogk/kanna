@@ -140,7 +140,24 @@ v2 kept the App Store Connect API key where `altool` looks by itself, `~/.appsto
 
 ## 8. Who does what
 
-- **Only the user**, on the Apple Developer account: makes the Apple Distribution certificate (Xcode → Settings → Accounts → Manage Certificates), adds internal testers, answers export compliance and the privacy label, edits the listing, submits for review.
+The phone ships through TestFlight from now on. Its first upload waits for these steps, top to bottom. Only the user can do 1–3 and 6–8, on the Apple Developer account; an agent does 4, 5 and 9.
+
+1. [ ] **Apple Distribution certificate**, on the MacBook Pro. Xcode → Settings… → Accounts → your Apple ID → team EA4J68749Z → Manage Certificates… → **+** → Apple Distribution. Check: `security find-identity -v -p codesigning` lists an "Apple Distribution" identity.
+2. [ ] **The API key's ID.** App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys. Find the key whose ID is in the name of the file in `~/.appstoreconnect/private_keys/` (`AuthKey_ID.p8`), and check that it is active and its access is Admin or App Manager. If it was revoked, generate a new one there with App Manager access, and put its `.p8` in that folder.
+3. [ ] **The issuer ID**, shown above the Team Keys table on the same page. Add both to `~/.kanna/.env.release.local`:
+   ```
+   ASC_KEY_ID=…
+   ASC_ISSUER_ID=…
+   ```
+4. [ ] **A dry run with signing.** `scripts/release-ios.sh --dry-run` builds the latest Mac candidate; every check, the signing ones included, says `ok`.
+5. [ ] **A Mac candidate with the phone's fixes.** The planner cuts one (`scripts/release.sh --staging`) once the week's phone fixes are on main; the dry run's Preflight line names the tag it builds, and `scripts/release-ios.sh --status` lists what was uploaded before.
+6. [ ] **Say "upload".** The agent runs `scripts/release-ios.sh` without `--dry-run` and answers its y/N prompt only then. It tags `ios/vX.Y.Z-staging.N` after the upload.
+7. [ ] **Export compliance, first build only.** App Store Connect → Apps → Kanna → TestFlight → iOS Builds: the new build shows "Missing Compliance" → **Manage**. Answer: uses encryption, yes; standard algorithms besides Apple's operating system (TLS 1.3 and QUIC through rustls, Ed25519, SPAKE2); not proprietary; mass market, 5D992.c. Builds after this one carry the answer from the Info.plist key ([§3](#3-what-the-project-needs)).
+8. [ ] **Internal testers.** Same app → TestFlight → Internal Testing → **+** → a group (e.g. "Kanna team") with automatic distribution on → add your Apple ID; testers must be users in Users and Access. On the iPhone, install TestFlight from the App Store and accept the invitation email.
+9. [ ] **The device check.** On Jerome's iPhone 15, the TestFlight build pairs with the Mac and shows the demo from the pairing screen.
+
+The App Store, later: the listing, the privacy label and the review are in the [store listing checklist](ios-store-listing.md); submitting for review waits for the user to say so.
+
 - **The planner** offers a phone build when a Mac candidate is out and the user wants one. It never uploads or submits without being told ([AGENTS.md](../../AGENTS.md)).
 - **`release-ios.sh`** runs on the MacBook Pro, beside `release.sh`.
 
