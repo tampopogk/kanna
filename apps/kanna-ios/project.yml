@@ -9,7 +9,6 @@ settings:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: EA4J68749Z
-    TARGETED_DEVICE_FAMILY: "1"
     GENERATE_INFOPLIST_FILE: "YES"
 targets:
   Kanna:
@@ -25,7 +24,8 @@ targets:
     info:
       path: Kanna/Info.plist
       properties:
-        CFBundleDisplayName: Kanna Dev
+        CFBundleDisplayName: $(KANNA_DISPLAY_NAME)
+        ITSAppUsesNonExemptEncryption: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSCameraUsageDescription: Kanna reads the pairing code on your Mac with the camera.
@@ -41,8 +41,15 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: "NO"
         ENABLE_USER_SCRIPT_SANDBOXING: "NO"
-        PRODUCT_BUNDLE_IDENTIFIER: dev.kanna.phone
+        TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: dev.kanna.phone
+          KANNA_DISPLAY_NAME: Kanna Dev
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app
+          KANNA_DISPLAY_NAME: Kanna
   KannaUITests:
     type: bundle.ui-testing
     platform: iOS

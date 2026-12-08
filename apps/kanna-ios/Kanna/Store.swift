@@ -41,6 +41,7 @@ final class Store {
     @ObservationIgnored private var linkKey = ""
 
     let fixture: Bool
+    var demo = false
     var paired: Bool
     var pairStep = PairStep.start
     var pairError: String?
@@ -60,6 +61,7 @@ final class Store {
     var statsPages: [String: StatsPage] = [:]
     var moving = false
     var noNetwork = false
+    var outdated: String?
     var roundTrip = 0
     var tab = AppTab.chat
     var shelfPath: [String] = []
@@ -86,6 +88,12 @@ final class Store {
             return store
         }
         return Store(backend: LiveBackend(), fixture: false)
+    }
+
+    static func demo() -> Store {
+        let store = Store(backend: FixtureBackend(paired: true, planner: "idle"), fixture: true)
+        store.demo = true
+        return store
     }
 
     init(backend: Backend, fixture: Bool) {
@@ -273,6 +281,7 @@ final class Store {
                 let target = reach(repo.plannerKey)
                 let hello = try await dial(target, mine)
                 guard mine == generation else { return }
+                outdated = nil
                 arrived(hello, on: hello.key)
                 if let target, hello.key != target.key, hello.key != repo.plannerKey { step(.failed) }
                 await measure()
@@ -284,6 +293,7 @@ final class Store {
                 forgetPairing()
             } catch {
                 guard mine == generation else { return }
+                outdated = (error as? Refused).flatMap { $0.code == "other_phone_version" ? $0.message : nil }
                 unlinked()
                 step(.failed)
                 retry()
