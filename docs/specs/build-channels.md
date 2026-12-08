@@ -53,6 +53,7 @@ flowchart LR
 ```
 
 - **One source of truth:** `crates/kanna-build` derives everything from the channel and the worktree's folder name (kept to letters, digits, `-` and `_`, 32 at most; the bundle ID lowercases it). `KANNA_CHANNEL` defaults to `dev`; a plain `cargo build` in a worktree makes that worktree's dev CLI.
+- **Crates carry no version:** no `Cargo.toml` has a `version` field, so Cargo takes them as `0.0.0` and won't publish them, and nothing reads `CARGO_PKG_VERSION`. Kanna's version comes from the git tag through `crates/kanna-build`. A made-up `0.1.0` in the build output read like Kanna's version, and following the release version would rebuild every crate on each release.
 - **The app** reads `KannaChannel`, `KannaInstance`, `KannaCommit` and `KannaVersion` from its Info.plist; staging and dev builds put a STAGING or DEV band on their Dock icon, the Kanna menu's About and Quit items are named after the app, and the About panel reads `Version VERSION (COMMIT)` in production and `Version VERSION (CHANNEL COMMIT)` otherwise, `VERSION` in full, so a staging release shows `X.Y.Z-staging.N`.
 
 ## 3. Which Kanna a command reaches

@@ -1,6 +1,5 @@
 [package]
 name = "kanna-client"
-version.workspace = true
 edition.workspace = true
 license = "MIT"
 description = "Client for the kmux control protocol, used by the kanna CLI. From kmux's kmux-client (MIT)."
