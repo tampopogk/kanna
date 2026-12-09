@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Merge Queue Machines</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --warn: #f0b35a; --bad: #ef6b6b; --machine: #b48cff; --term: #16181c;
+  --page: #0d0e10; --shadow: 0 20px 50px rgba(0,0,0,.5);
+  --mono: "SF Mono", ui-monospace, Menlo, monospace; --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --panel: #f4f5f7; --panel2: #eaecf0; --line: #d8dce2; --text: #1d2026; --muted: #6b7280;
+  --accent: #2f63d8; --ok: #1f9d5c; --warn: #b7791f; --bad: #cf3f3f; --machine: #7c4dcc; --term: #fbfbfc;
+  --page: #dfe2e7; --shadow: 0 20px 50px rgba(0,0,0,.18);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1500px; margin: 0 auto; }
+body.picture main { padding: 0; max-width: none; }
+body.picture .intro { display: none; }
+.intro h1 { font-size: 15px; margin: 0 0 4px; }
+.intro p { color: var(--muted); margin: 0 0 12px; max-width: 920px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); }
+
+.window { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid #000; box-shadow: var(--shadow); background: var(--bg); height: 860px; display: flex; flex-direction: column; }
+body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 100vh; }
+.bar { height: 36px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--bg); }
+.lights { display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--line); display: block; }
+.where { color: var(--muted); font-size: 12px; }
+.where b { color: var(--text); font-weight: 600; }
+
+.content { flex: 1; display: flex; min-height: 0; }
+.agent { flex: 0 0 38%; min-width: 0; display: flex; flex-direction: column; }
+.agent .head { flex: none; height: 34px; padding: 0 8px 0 14px; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
+.term { flex: 1; min-height: 0; background: var(--term); font: 12px/1.6 var(--mono); padding: 10px 12px; white-space: pre-wrap; overflow: hidden; color: var(--text); }
+.term .c { color: var(--accent); } .term .p { color: var(--warn); } .term .g { color: var(--muted); } .term .m { color: var(--machine); }
+.term .ok { color: var(--ok); } .term .bad { color: var(--bad); } .term .warn { color: var(--warn); }
+
+.docs { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+.dtabs { height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); }
+.dtab { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; color: var(--muted); white-space: nowrap; font-weight: 500; border-radius: 6px; cursor: pointer; }
+.dtab.on { color: var(--text); background: var(--panel); }
+.dtab .count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; line-height: 14px; }
+.qpage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane { position: relative; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
+.pane.focus::after { content: ""; position: absolute; inset: 0; border: 2px solid color-mix(in srgb, var(--accent) 80%, transparent); pointer-events: none; z-index: 2; }
+.divider { flex: none; height: 1px; background: var(--line); position: relative; cursor: row-resize; z-index: 3; }
+.divider::before { content: ""; position: absolute; inset: -4px 0; }
+.divider:hover, .divider.drag { background: var(--accent); }
+.tip { position: absolute; z-index: 4; font: 11px var(--mono); color: #fff; background: rgba(0,0,0,.75); padding: 1px 5px; pointer-events: none; }
+.qlist { flex: 1; min-height: 0; overflow: auto; padding: 22px 32px 6px; }
+.qlist .group { max-width: none; margin-bottom: 16px; }
+.row.sel, .row.sel:hover { background: var(--panel2); }
+.row.past { padding: 5px 10px; }
+.row.past .t { display: flex; gap: 10px; align-items: baseline; white-space: nowrap; overflow: hidden; }
+.row.past .t .n { font-weight: 500; flex: none; }
+.row.past .t .s { overflow: hidden; text-overflow: ellipsis; }
+.dot.landed { background: var(--ok); }
+.pane .wait { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); padding: 20px 60px; background: var(--panel); }
+.code { flex: 1; overflow: auto; background: var(--bg); font: 12px/1.6 var(--mono); padding: 8px 0; white-space: pre; counter-reset: line; }
+.code div { padding-right: 16px; }
+.code div::before { counter-increment: line; content: counter(line); display: inline-block; width: 44px; padding-right: 14px; text-align: right; color: var(--muted); opacity: .6; }
+.code .bad { color: var(--bad); } .code .g { color: var(--muted); } .code .ok { color: var(--ok); }
+.doc { flex: 1; overflow: auto; background: var(--bg); padding: 26px 40px; font-size: 14px; line-height: 1.6; }
+.doc h1 { font-size: 21px; margin: 0 0 10px; } .doc h2 { font-size: 15px; margin: 22px 0 6px; }
+.doc p { margin: 0 0 10px; max-width: 760px; } .doc ul { margin: 0 0 10px; padding-left: 22px; max-width: 760px; }
+.doc code { font: 12px var(--mono); background: var(--panel2); border-radius: 4px; padding: 1px 5px; }
+.doc pre { font: 12px/1.6 var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; margin: 0 0 12px; white-space: pre-wrap; color: var(--muted); max-width: 760px; }
+.agent { position: relative; }
+#panes { font: 12px var(--mono); color: var(--muted); margin: 0 0 12px; }
+#panes b { color: var(--accent); font-weight: 600; }
+.empty { flex: 1; overflow: auto; padding: 40px 48px; }
+.empty .sub { color: var(--muted); margin: 0 0 22px; }
+.group { margin-bottom: 22px; max-width: 760px; }
+.group .gh { padding: 0 0 6px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.group .gh b { color: var(--text); }
+.row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin: 0 -10px; border-radius: 8px; cursor: default; }
+.row:hover { background: var(--panel); }
+.row .t { flex: 1; min-width: 0; }
+.row .t .n { font-weight: 600; }
+.row .t .s { color: var(--muted); font-size: 12px; }
+.row .go { color: var(--muted); white-space: nowrap; font-size: 12px; }
+.row .go a { color: var(--accent); cursor: pointer; text-decoration: none; }
+.row.waiting .t .n { font-weight: 500; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot.working { background: var(--accent); }
+.dot.idle { background: var(--ok); }
+.dot.needs { background: var(--warn); }
+.dot.stopped { background: transparent; border: 1.5px solid var(--muted); width: 9px; height: 9px; }
+.dot.queued { background: transparent; border: 1.5px solid var(--accent); width: 9px; height: 9px; }
+.dot.failed { background: var(--bad); }
+.s .bad { color: var(--bad); } .s .warn { color: var(--warn); } .s .ok { color: var(--ok); }
+.n .pos { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; margin-right: 6px; }
+.progress { height: 3px; border-radius: 2px; background: var(--panel2); margin-top: 5px; overflow: hidden; max-width: 320px; }
+.progress i { display: block; height: 100%; background: var(--accent); }
+.log { flex: 1; overflow: auto; background: var(--term); font: 12px/1.6 var(--mono); padding: 12px 16px; white-space: pre-wrap; }
+.log .bad { color: var(--bad); } .log .g { color: var(--muted); } .log .ok { color: var(--ok); }
+.mach { color: var(--machine); font-weight: 500; }
+.offline { position: absolute; left: 0; right: 0; top: 0; z-index: 3; padding: 6px 14px; font-size: 12px; background: color-mix(in srgb, var(--bad) 18%, var(--panel)); color: var(--text); border-bottom: 1px solid var(--line); }
+.dim .term { opacity: .45; }
+.phead { flex: none; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 12px; color: var(--muted); background: var(--panel); border-bottom: 1px solid var(--line); }
+.cli { flex: 1; background: var(--term); font: 12px/1.6 var(--mono); padding: 14px 16px; white-space: pre-wrap; overflow: auto; }
+.cli .c { color: var(--accent); } .cli .g { color: var(--muted); } .cli .m { color: var(--machine); } .cli .ok { color: var(--ok); } .cli .bad { color: var(--bad); } .cli .warn { color: var(--warn); }
+.stale { padding: 7px 32px; font-size: 12px; background: color-mix(in srgb, var(--warn) 16%, var(--panel)); border-bottom: 1px solid var(--line); }
+.stale b { font-weight: 600; }
+.qlist.old .row { opacity: .6; }
+.dtab .count.old { color: var(--muted); border-color: var(--muted); }
+.duo { display: flex; gap: 18px; }
+.duo > div { flex: 1; min-width: 0; }
+.duo .window { height: 640px; }
+.cap { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+.cap b { color: var(--text); }
+.phonewrap { display: flex; gap: 24px; align-items: flex-start; }
+.phone { width: 330px; height: 640px; border-radius: 44px; border: 10px solid #000; background: #f2f2f7; color: #000; overflow: hidden; flex: none; font: 14px/1.4 -apple-system, sans-serif; }
+.phone .ph { padding: 46px 18px 8px; font-size: 26px; font-weight: 700; }
+.phone .sub { padding: 0 18px 10px; color: #6b6b70; font-size: 13px; }
+.phone .card { background: #fff; margin: 0 14px 10px; border-radius: 12px; padding: 10px 14px; }
+.phone .card .n { font-weight: 600; }
+.phone .card .s { color: #6b6b70; font-size: 12px; }
+.phone .mach { color: #7c4dcc; }
+.kojo { background: var(--term); border: 1px solid var(--line); border-radius: 8px; font: 12px/1.6 var(--mono); padding: 12px 16px; white-space: pre; overflow: auto; }
+.kojo .k { color: var(--accent); } .kojo .m { color: var(--machine); } .kojo .g { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>Merge queue across machines: one queue per project, where its kojo says it lands</h1>
+    <p>A project has one merge queue. Its <code>.kanna/pipelines/merge-queue.kojo</code> names the machine whose main it lands on (<code>lands = on gus-macbook-pro</code>) and, stage by stage, where each runs (<code>on jeremys-mac-studio, here</code>). A task on any machine joins that one queue. Every machine's tab, the phone and <code>kanna queue list</code> read the same replicated entries, so the tab's count and its rows can't disagree. Spec: docs/specs/merge-queue-machines.md.</p>
+    <div class="controls">
+      <button id="theme">Light / dark</button>
+      <button data-scene="mbp" class="on">On the MacBook Pro</button>
+      <button data-scene="studio">The same queue on the Studio</button>
+      <button data-scene="away">Where it lands is offline</button>
+      <button data-scene="stageoff">A stage's machine is offline</button>
+      <button data-scene="cli">CLI: merge from the Studio</button>
+      <button data-scene="follow">The Studio's main follows</button>
+      <button data-scene="phone">Phone</button>
+      <button data-scene="kojo">The kojo</button>
+    </div>
+  </div>
+  <div id="stage"></div>
+</main>
+<script>
+const s = { scene: new URLSearchParams(location.search).get("scene") || "mbp" };
+if (new URLSearchParams(location.search).has("picture")) document.body.classList.add("picture");
+const esc = t => String(t).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const M = n => `<span class="mach">${n}</span>`;
+const LAND = "gus-macbook-pro", STUDIO = "jeremys-mac-studio";
+const entries = [
+  { name: "Cloud 0's real-VM test passes on r720-1", from: STUDIO, branch: "cloud-real-vm" },
+  { name: "Shelf rows say which machine", from: LAND, branch: "shelf-machine" },
+];
+const recent = [
+  { name: "Markup refuses remote pages", how: `<span class="ok">landed</span> · from ${M(LAND)} · tested on ${M(STUDIO)} · 5m 02s`, ago: "12m" },
+  { name: "Daemon lost-socket takeover", how: `<span class="ok">landed</span> · from ${M(STUDIO)} · tested on ${M(STUDIO)} · 4m 40s`, ago: "41m" },
+  { name: "Build channel takeover guard", how: `<span class="bad">failed</span> · from ${M(LAND)} · tested here · <span class="bad">judge: stacks.rs a_ref_change_is_heard fails on the branch</span>`, ago: "3h" },
+];
+const first = {
+  mbp: `testing on ${M(STUDIO)} · main a3f2 + cloud-real-vm · 4m 12s`,
+  studio: `testing on ${M(STUDIO)} · main a3f2 + cloud-real-vm · 4m 12s`,
+  away: `testing on ${M(STUDIO)} · main a3f2 + cloud-real-vm · as of 14:02`,
+  stageoff: `<span class="warn">testing waits for ${STUDIO}, which is offline since 14:02</span> · 8m · <span class="g">within 2h</span>`,
+};
+function term(host) {
+  const lines = [
+    `<span class="g">==&gt; ${host === STUDIO ? "/Users/jeremyhale/.kanna-v4/repos/tampopogk/kanna/.kanna-worktrees/merge-queue-gus-macbook-pro" : "/Users/jeremyhale/.kanna-v4/repos/tampopogk/kanna/.kanna-worktrees/merge-queue"}</span>`,
+    `<span class="g">==&gt; target warm: 2 crates to build</span>`,
+    `   Compiling kanna-daemon`,
+    `   Compiling kanna`,
+    `    Finished \`test\` profile [optimized + debuginfo] target(s) in 41.3s`,
+    `     Running unittests src/main.rs (target/debug/deps/kanna_daemon-6c1e…)`,
+    ``,
+    `running 1184 tests`,
+    `test files::tests::a_folder_through_a_link_is_watched ... <span class="ok">ok</span>`,
+    `test stacks::tests::a_ref_change_is_heard ... <span class="ok">ok</span>`,
+    `test queue::tests::the_count_is_the_live_rows ... <span class="ok">ok</span>`,
+    `<span class="g">…</span>`,
+  ];
+  return `<div class="term">${lines.join("\n")}</div>`;
+}
+function rows(sc) {
+  return entries.map((e, i) => i === 0
+    ? `<div class="row sel"><span class="dot ${sc === "stageoff" ? "queued" : "working"}"></span><div class="t"><div class="n"><span class="pos">1</span>${esc(e.name)}</div><div class="s">from ${M(e.from)} · ${first[sc]}</div></div><span class="go"><a>Take out</a></span></div>`
+    : `<div class="row waiting"><span class="dot queued"></span><div class="t"><div class="n"><span class="pos">2</span>${esc(e.name)}</div><div class="s">from ${M(e.from)} · waiting · tested on top of ${esc(entries[0].name)}</div></div><span class="go"><a>Take out</a></span></div>`).join("");
+}
+function lower(sc) {
+  if (sc === "away") return `<div class="pane" style="flex:1"><div class="wait">${LAND}, where this queue lands, is offline since 14:02.<br>The entries are as it last said. A task told to merge now waits on its own machine and joins the queue when ${LAND} is back.</div></div>`;
+  if (sc === "stageoff") return `<div class="pane" style="flex:1"><div class="wait">The kojo places testing on ${STUDIO} alone, which is offline since 14:02.<br>The entry waits for it, and the entries behind it wait too. It fails as testing timed out if ${STUDIO} isn't back within the stage's 2h.<br>With <code>on ${STUDIO}, here</code> it would be testing here now.</div></div>`;
+  return `<div class="pane focus" style="flex:1">${term(STUDIO)}</div>`;
+}
+function windowFor(sc, me, opts = {}) {
+  const away = sc === "away";
+  return `<div class="window"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>kanna</b> · Desk · on ${me}</span></div>
+  <div class="content"><div class="agent"><div class="head">planning agent</div><div class="term"><span class="p">&gt;</span> You are the Kanna planning agent.\n\n<span class="m">●</span> In kanna: 2 in the merge queue, which lands on ${LAND}.</div></div>
+  <div class="docs"><div class="dtabs">${["Desk", "Machines", "Builds", "Stats", "Schedules", "Merge queue"].map(t => `<div class="dtab${t === "Merge queue" ? " on" : ""}">${t}${t === "Merge queue" ? `<span class="count${away ? " old" : ""}">2</span>` : ""}</div>`).join("")}</div>
+  <div class="qpage"><div class="pane" style="flex:0 0 ${opts.small ? 50 : 42}%">${away ? `<div class="stale"><b>${LAND} is offline since 14:02.</b> This is the queue as it last said.</div>` : ""}<div class="qlist${away ? " old" : ""}">
+    <div class="group"><div class="gh"><span><b>Merging</b> into main a3f2 on ${M(LAND)}</span><span>2 in line</span></div>${rows(sc)}</div>
+    <div class="group"><div class="gh"><span><b>Recent</b></span><span>landed or failed</span></div>${recent.map(r => `<div class="row past"><span class="dot ${r.how.includes("failed") ? "failed" : "landed"}"></span><div class="t"><span class="n">${esc(r.name)}</span><span class="s">${r.how} · ${r.ago} ago</span></div></div>`).join("")}</div>
+  </div></div><div class="divider"></div><div class="pane" style="flex:1;flex-direction:column">${lower(sc)}</div></div></div></div></div>`;
+}
+const cli = `<span class="g">jeremys-mac-studio $</span> <span class="c">kanna task merge -m "Cloud 0's real-VM test passes on r720-1"</span>
+Queued 1st in kanna's merge queue, which lands on <span class="m">gus-macbook-pro</span> (merge-queue.kojo: lands = on gus-macbook-pro).
+cloud-real-vm at 7c1e04 went to <span class="m">gus-macbook-pro</span> as a bundle (38 commits, 412 KB). Your agent quits now.
+
+<span class="g">jeremys-mac-studio $</span> <span class="c">kanna queue list</span>
+kanna · lands on <span class="m">gus-macbook-pro</span> · main a3f2
+  1  Cloud 0's real-VM test passes on r720-1   from <span class="m">jeremys-mac-studio</span>  testing on <span class="m">jeremys-mac-studio</span>  4m 12s
+  2  Shelf rows say which machine              from <span class="m">gus-macbook-pro</span>     waiting
+Recent
+     Markup refuses remote pages               from <span class="m">gus-macbook-pro</span>     <span class="ok">landed</span>  tested on <span class="m">jeremys-mac-studio</span>  12m ago
+
+<span class="g">jeremys-mac-studio $</span> <span class="c">kanna task merge -m "Notes search"</span>     <span class="g"># while gus-macbook-pro is offline</span>
+<span class="warn">Waiting to join kanna's merge queue: gus-macbook-pro, where it lands, is offline since 14:02.</span>
+notes-search at 51aa90 is recorded; it goes over and takes its place when gus-macbook-pro is back.
+<span class="c">kanna task merge --cancel</span> takes it back now.
+
+<span class="g">jeremys-mac-studio $</span> <span class="c">kanna task merge --cancel task-7d1e</span>  <span class="g"># an entry already in the queue, mbp offline</span>
+<span class="warn">Taking it out when gus-macbook-pro is back</span>: the queue is there. If it lands first, it has landed.`;
+const follow = `<span class="g">kanna on jeremys-mac-studio · daemon.log</span>
+14:31:07 queue: <span class="m">gus-macbook-pro</span> landed Cloud 0's real-VM test (main a3f2 → 9b07)
+14:31:08 main follows <span class="m">gus-macbook-pro</span>: bundle 9b07 (2 commits), fetched into refs/kanna/main
+14:31:08 main checkout ~/.kanna-v4/repos/tampopogk/kanna: <span class="ok">fast-forwarded a3f2 → 9b07</span>
+14:31:08 tasks here hear main-moved; 1 hears main-conflicts (Shelf rows say which machine: src/shelf.rs)
+
+14:52:40 queue: <span class="m">gus-macbook-pro</span> landed Notes search (main 9b07 → e410)
+14:52:41 main checkout: <span class="warn">waits: local changes to .kanna/config.json</span> (the landing on gus-macbook-pro isn't held up)
+14:52:41 Machines tab: <span class="warn">main here is behind gus-macbook-pro's (e410): local changes to .kanna/config.json</span>
+
+14:52:42 queue: <span class="m">gus-macbook-pro</span> pushed main e410 to origin (lands = on gus-macbook-pro push)
+
+<span class="g">jeremys-mac-studio $</span> <span class="c">kanna queue list</span>
+kanna · lands on <span class="m">gus-macbook-pro</span> · main e410 · pushed
+main here: <span class="warn">9b07, behind gus-macbook-pro's e410: local changes to .kanna/config.json</span>
+  1  Shelf rows say which machine   from <span class="m">gus-macbook-pro</span>  merging`;
+const kojo = `<span class="g"># .kanna/pipelines/merge-queue.kojo, in kanna-v4</span>
+<span class="k">lands</span>   = on <span class="m">gus-macbook-pro</span> push           <span class="g"># the queue and main live here; it pushes main to origin</span>
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
+resolve = agent prompt merge-resolve verdict label "resolving conflicts"
+test    = run scripts/merge-test.sh <span class="k">on</span> <span class="m">jeremys-mac-studio</span>, here within 2h label "testing"
+judge   = agent prompt merge-judge verdict label "judging a failure"
+merge   -[pass]-> test
+merge   -[fail]-> resolve
+resolve -[pass]-> test
+test    -[pass]-> done
+test    -[fail]-> judge
+judge   -[pass]-> done
+
+<span class="g"># by capability: the stage goes to any machine that declares the role merge-test, else here</span>
+test    = run scripts/merge-test.sh <span class="k">on</span> <span class="m">merge-test</span>, here label "testing"
+
+<span class="g"># a single-machine project needs no lands line: its one clone is where it lands, as today</span>`;
+const phone = `<div class="phonewrap"><div class="phone"><div class="ph">Merge queue</div><div class="sub">kanna · lands on <span class="mach">gus-macbook-pro</span></div>
+  <div class="card"><div class="n">1 · Cloud 0's real-VM test passes on r720-1</div><div class="s">from <span class="mach">jeremys-mac-studio</span> · testing on <span class="mach">jeremys-mac-studio</span> · 4m</div></div>
+  <div class="card"><div class="n">2 · Shelf rows say which machine</div><div class="s">from <span class="mach">gus-macbook-pro</span> · waiting</div></div>
+  <div class="sub" style="padding-top:8px">Recent</div>
+  <div class="card"><div class="n">Markup refuses remote pages</div><div class="s">landed 12m ago · tested on <span class="mach">jeremys-mac-studio</span></div></div>
+</div><div class="phone"><div class="ph">Merge queue</div><div class="sub">kanna · lands on <span class="mach">gus-macbook-pro</span></div>
+  <div class="card" style="background:#fff4e0"><div class="n">gus-macbook-pro is offline since 14:02</div><div class="s">This is the queue as it last said.</div></div>
+  <div class="card" style="opacity:.6"><div class="n">1 · Cloud 0's real-VM test passes on r720-1</div><div class="s">from <span class="mach">jeremys-mac-studio</span> · testing on <span class="mach">jeremys-mac-studio</span> · as of 14:02</div></div>
+  <div class="card" style="opacity:.6"><div class="n">2 · Shelf rows say which machine</div><div class="s">from <span class="mach">gus-macbook-pro</span> · waiting</div></div>
+</div></div>`;
+function view() {
+  const sc = s.scene;
+  if (sc === "studio") return `<div class="duo"><div><p class="cap">On <b>gus-macbook-pro</b></p>${windowFor("mbp", LAND, { small: true })}</div><div><p class="cap">On <b>jeremys-mac-studio</b>: the same entries, the same count</p>${windowFor("studio", STUDIO, { small: true })}</div></div>`;
+  if (sc === "cli") return `<div class="window" style="height:560px"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>Terminal</b> · jeremys-mac-studio</span></div><div class="cli">${cli}</div></div>`;
+  if (sc === "follow") return `<div class="window" style="height:440px"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>Terminal</b> · jeremys-mac-studio</span></div><div class="cli">${follow}</div></div>`;
+  if (sc === "kojo") return `<div class="kojo">${kojo}</div>`;
+  if (sc === "phone") return phone;
+  return windowFor(sc, sc === "away" ? STUDIO : LAND);
+}
+function render() {
+  document.querySelectorAll("[data-scene]").forEach(b => b.classList.toggle("on", b.dataset.scene === s.scene));
+  document.getElementById("stage").innerHTML = view();
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-scene]");
+  if (b) { s.scene = b.dataset.scene; render(); }
+  if (e.target.id === "theme") { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "light" ? "dark" : "light"; }
+});
+render();
+</script>
+</body>
+</html>
