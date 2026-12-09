@@ -53,7 +53,7 @@ sequenceDiagram
 ## 3. Accounts
 
 - **Joining:** `kanna cloud join EMAIL` asks the service for a code, which it emails: six digits, good for 10 minutes and 5 tries, at most one a minute and five an hour per address. The daemon then makes a 32-byte account key, sends it with the code, and keeps it in the Mac's Keychain (`cloud-account`); the service keeps its SHA-256 and the email.
-- **A key per Mac:** each Mac that joins makes its own account key, bound to that daemon's endpoint key. The account's **devices** are those endpoint keys. Another Mac joins the same account by the same command; a stolen account key is useless without its daemon's `device.key`, and a Mac leaves (`kanna cloud leave`) without touching the others.
+- **A key per Mac:** each Mac that joins makes its own account key, bound to that daemon's endpoint key. The account's **devices** are those endpoint keys. Another Mac joins the same account by the same command; a stolen account key is useless without its daemon's `device.key`, and a Mac leaves (`kanna cloud leave`) without touching the others, once no VM of the account still takes its streams: each VM keeps the devices it was made for.
 - **Signing in:** every request carries the account key over the link (§4), whose other end is Cloud's pinned key, so it reaches only the service. The service checks the key's hash and that the request came from that key's device.
 - **Kanna v2's accounts** weren't copied: v2's source isn't on the build Macs, and this flow needs no web page or password.
 
@@ -97,7 +97,7 @@ A voucher is the Prototype's, `{domain, vm, account, task, expires}` signed by C
 |---|---|
 | `kanna cloud join EMAIL` | asks for a code, prompts for it, keeps the account key in the Keychain |
 | `kanna cloud` | the account's email, its devices (this one marked), its Cloud tasks |
-| `kanna cloud leave` | this Mac leaves the account; refused while a task of its own is on the cloud |
+| `kanna cloud leave` | this Mac leaves the account; refused (`busy`) while any of the account's VMs takes its streams |
 | `kanna task new NAME [MESSAGE] --cloud` | `no_account` until this Mac has joined |
 | `kanna-cloud serve [--config FILE]` | the service |
 
@@ -124,6 +124,7 @@ Every request but `join` and `confirm` refuses with `signed_out` when the key or
 ## 9. Limits
 
 - A Mac that joins after a VM was made doesn't reach that VM.
+- A lost Mac can't be put off the account from another Mac yet: its key and device stay good until it leaves.
 - Every VM runs the service's one tarball, so a Mac on another protocol can't link to it ([versions](machine-versions.md)).
 - A restart of the service while it makes a VM loses that request: the task stops on the Mac saying why, and the half-made VM is left for `kanna-cloud release`.
 - Only the asking Mac takes the branch home; another Mac's Done is sent to the VM, which still sends the branch to the Mac that asked.

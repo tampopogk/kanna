@@ -279,8 +279,12 @@ impl Service {
     }
 
     fn leave(&self, remote: &str, account: &Value) -> Result<Value, Value> {
+        let reaching: Vec<String> = self.records_of(account).iter().filter(|r| r["devices"].as_array().is_some_and(|d| d.iter().any(|k| k == remote))).map(|r| text(r, "task").to_string()).collect();
+        if !reaching.is_empty() {
+            return Err(refused("busy", format!("this Mac still reaches {} on the cloud: they finish first", reaching.join(", "))));
+        }
         let _files = self.files.lock().unwrap_or_else(|p| p.into_inner());
-        let mut fresh = account.clone();
+        let mut fresh = read_all(&self.accounts()).into_iter().find(|a| a["id"] == account["id"]).unwrap_or_else(|| account.clone());
         if let Some(devices) = fresh["devices"].as_object_mut() {
             devices.remove(remote);
         }
@@ -481,6 +485,9 @@ mod tests {
         let (mbp, studio) = (device(), device());
         let key = rig.join(&mbp, "ann@example.com");
         let other = rig.join(&studio, "ann@example.com");
+        rig.ask(&studio, json!({ "action": "task", "key": other, "task": "task-0000beef" }));
+        assert_eq!(code_of(&rig.ask(&mbp, json!({ "action": "leave", "key": key }))), "busy", "a VM still takes this Mac's streams");
+        rig.ask(&studio, json!({ "action": "release", "key": other, "task": "task-0000beef" }));
         assert_eq!(rig.ask(&mbp, json!({ "action": "leave", "key": key }))["left"], true);
         assert_eq!(code_of(&rig.ask(&mbp, json!({ "action": "account", "key": key }))), "signed_out");
         assert_eq!(rig.ask(&studio, json!({ "action": "account", "key": other }))["devices"].as_array().unwrap().len(), 1);
