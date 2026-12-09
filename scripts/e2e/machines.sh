@@ -67,7 +67,8 @@ PY
   local task; task="$(cd "$repo" && kanna task new "Cloud work" "work 1" --cloud --json | field task.id)" || { echo "cloud_task line $LINENO"; return 1; }
   [[ "$task" == task-* ]] || { echo "cloud_task: no task: $task"; return 1; }
   local started=$SECONDS
-  check wait_for 1200 eval 'kanna machine --json | field cloud.0.name | grep -q cloud-' || { echo "cloud_task: no VM was vouched for"; tail -20 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; kanna task list --json; return 1; }
+  check wait_for 1200 eval 'kanna machine --json | field cloud.0.name | grep -q cloud- || grep -q "$task didn.t start on the cloud" "$out/daemon.log"' || { echo "cloud_task: no VM was vouched for"; tail -20 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; kanna task list --json; return 1; }
+  ! grep -q "$task didn.t start on the cloud" "$out/daemon.log" || { echo "cloud_task: the provision failed"; grep "$task didn.t start on the cloud" "$out/daemon.log"; tail -30 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; return 1; }
   local machine; machine="$(kanna machine --json | field cloud.0.name)"
   echo "cloud_task: the VM was ready in $((SECONDS - started))s"
   check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
