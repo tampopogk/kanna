@@ -19,6 +19,7 @@ public final class DiffPaneView: NSView {
     public private(set) var serial = 0
     public private(set) var pending: (result: DiffResult, serial: Int)?
     public private(set) var notice: String?
+    public private(set) var receipts = 0
     public var stale: Bool { pending != nil }
     public var zoom: CGFloat { fontSize / CodeTheme.fontSize }
     public var current: Int? { columns[0].textView.current }
@@ -40,11 +41,15 @@ public final class DiffPaneView: NSView {
     private var shown: Set<String> = []
     private var waiting: Set<String> = []
     private var closed: Set<String> = []
+    private var picked: Set<String> = []
+    private var goTo: String?
     private var observers: [NSObjectProtocol] = []
     private var syncing = false
     private var highlighted: [String: [Int: [(NSRange, String)]]] = [:]
     private var highlightTask: Task<Void, Never>?
     private let message = NSTextField(labelWithString: "")
+    let banner = NSTextField(wrappingLabelWithString: "")
+    public var boundMessage: String? { banner.isHidden ? nil : banner.stringValue }
 
     public init(view: String?, zoom: CGFloat = 1) {
         self.view = DiffView(rawValue: view ?? "") ?? .unified
@@ -58,6 +63,12 @@ public final class DiffPaneView: NSView {
         message.font = DiffTheme.sans(size: 14)
         message.isHidden = true
         addSubview(message)
+        banner.font = DiffTheme.sans(size: 12)
+        banner.textColor = DiffTheme.warn
+        banner.drawsBackground = true
+        banner.backgroundColor = DiffTheme.background
+        banner.isHidden = true
+        addSubview(banner)
         fileScroll.documentView = fileList
         fileScroll.hasVerticalScroller = true
         fileScroll.autohidesScrollers = true
@@ -126,6 +137,7 @@ public final class DiffPaneView: NSView {
             let clip = column.scrollView.contentView
             return ["x": clip.bounds.minX, "y": clip.bounds.minY, "inset_left": clip.contentInsets.left, "inset_top": clip.contentInsets.top,
                     "gutter": column.gutter.ruleThickness, "clip_x": clip.frame.minX, "frame_x": column.scrollView.frame.minX, "text_x": column.textView.frame.minX,
+                    "text_height": column.textView.frame.height,
                     "find_bar": column.textView.finder.isVisible ? 1 : 0, "find_matches": Double(column.textView.matches.count)]
         }
     }
@@ -133,7 +145,21 @@ public final class DiffPaneView: NSView {
     public var selectedFile: String? { fileList.selected.flatMap { result?.files[safe: $0]?.path } }
     public var stickyFile: String? { sticky.isHidden ? nil : sticky.file?.path }
 
+    public func pick(_ path: String) {
+        guard let file = result?.files.firstIndex(where: { $0.path == path }) else { return }
+        go(toFile: file)
+    }
+
     private func go(toFile file: Int) {
+        if let result, result.bound != nil, let picking = result.files[safe: file], picking.hunks.isEmpty, !picked.contains(picking.path) {
+            picked.insert(picking.path)
+            rebuild()
+            applyHighlights()
+            if picking.fold == "list" {
+                goTo = picking.path
+                showFolded(picking.path)
+            }
+        }
         guard let index = document.rows.firstIndex(where: { $0.file == file && $0.kind == .header }) else { return }
         scroll(toRow: index, top: true)
         let first = navigable.first { $0 > index && document.rows[$0].file == file }
@@ -190,7 +216,13 @@ public final class DiffPaneView: NSView {
         super.layout()
         let headerHeight: CGFloat = 34
         header.frame = NSRect(x: 0, y: bounds.height - headerHeight, width: bounds.width, height: headerHeight)
-        var body = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - headerHeight)
+        var top = bounds.height - headerHeight
+        if !banner.isHidden {
+            let height = ceil(banner.sizeThatFits(NSSize(width: bounds.width - 24, height: .greatestFiniteMagnitude)).height) + 12
+            banner.frame = NSRect(x: 12, y: top - height + 6, width: bounds.width - 24, height: height - 12)
+            top -= height
+        }
+        var body = NSRect(x: 0, y: 0, width: bounds.width, height: top)
         needsDisplay = true
         placeAsides(height: body.height)
         fileScroll.isHidden = !listShown
@@ -223,8 +255,8 @@ public final class DiffPaneView: NSView {
         viewport.height = height - columns[0].scrollView.contentView.contentInsets.top
         overviewWanted = hasFiles && OverviewLayout.wanted(enabled: OverviewSetting.enabled, viewport: viewport)
         let shown = DiffAside.shown((hasFiles ? [.files] : []) + (overviewWanted ? [.overview] : []), width: bounds.width, font: CodeTheme.font(size: fontSize))
-        listShown = shown.contains(.files)
-        overviewShown = shown.contains(.overview)
+        listShown = shown.contains(.files) || (hasFiles && result?.bound != nil)
+        overviewShown = shown.contains(.overview) && !(listShown && !shown.contains(.files))
     }
 
     private var overviewViewport: OverviewViewport {
@@ -340,6 +372,7 @@ public final class DiffPaneView: NSView {
     }
 
     public func receive(_ result: DiffResult, serial: Int) {
+        receipts += 1
         let reading = self.result.map { $0.error == nil && !$0.files.isEmpty } ?? false
         if reading, let error = result.error {
             notice = error
@@ -380,6 +413,10 @@ public final class DiffPaneView: NSView {
         if let (path, row) = anchor, let index = find(path, row) { columns.forEach { $0.textView.current = index } }
         if let (path, row) = top, let index = find(path, row) { scroll(toRow: index, top: true) }
         highlight()
+        if let path = goTo, let file = result.files.firstIndex(where: { $0.path == path && !$0.hunks.isEmpty }) {
+            goTo = nil
+            go(toFile: file)
+        }
     }
 
     private func find(_ path: String, _ row: DiffRow) -> Int? {
@@ -404,10 +441,12 @@ public final class DiffPaneView: NSView {
 
     private func rebuild() {
         guard let result else { return }
-        document = DiffDocument(result: result, view: view, closed: closed)
+        document = DiffDocument(result: result, view: view, closed: closed, only: result.bound == nil ? nil : picked)
         header.show(result, view: view)
-        message.isHidden = result.error == nil && !result.files.isEmpty
-        message.stringValue = result.error ?? "No changes\n\(result.command)"
+        banner.stringValue = result.bound?.message ?? ""
+        banner.isHidden = result.bound == nil
+        message.isHidden = result.error == nil && !result.files.isEmpty && (result.bound == nil || !document.rows.isEmpty)
+        message.stringValue = result.error ?? (result.files.isEmpty ? "No changes\n\(result.command)" : "Pick a file in the list to see its diff.")
         message.textColor = result.error == nil ? DiffTheme.muted : DiffTheme.bad
         for (index, column) in columns.enumerated() {
             column.show(document.columns[index], files: result.files, text: text(for: document.columns[index], files: result.files), size: fontSize)
@@ -764,7 +803,8 @@ final class DiffHeader: NSView {
 
     func show(_ result: DiffResult, view: DiffView) {
         command.stringValue = result.command
-        let text = NSMutableAttributedString(string: "\(result.files.count) file\(result.files.count == 1 ? "" : "s") · ", attributes: [.foregroundColor: DiffTheme.muted])
+        let count = result.bound?.files ?? result.files.count
+        let text = NSMutableAttributedString(string: "\(count) file\(count == 1 ? "" : "s") · ", attributes: [.foregroundColor: DiffTheme.muted])
         text.append(NSAttributedString(string: "+\(result.added)", attributes: [.foregroundColor: DiffTheme.ok]))
         text.append(NSAttributedString(string: " −\(result.removed)", attributes: [.foregroundColor: DiffTheme.bad]))
         text.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), range: NSRange(location: 0, length: text.length))

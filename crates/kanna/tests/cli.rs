@@ -156,7 +156,17 @@ fn the_daemon_diffs_a_subscribed_folder_and_diffs_again_when_the_worktree_change
     std::fs::write(repo.join("a.txt"), "one\n2\n").unwrap();
     let folder = repo.to_string_lossy().to_string();
     app.send(json!({"id": 1, "cmd": "diff.subscribe", "args": {"view": "diff-1", "path": folder, "args": []}}));
-    let read = || app.heard.lock().unwrap().iter().rev().find(|m| !m["diff"].is_null()).cloned().unwrap_or(json!({}));
+    let read = || {
+        let heard = app.heard.lock().unwrap();
+        let Some(at) = heard.iter().rposition(|m| !m["diff"].is_null() && m.get("pieces").is_some()) else { return json!({}) };
+        let mut whole = heard[at].clone();
+        let pieces: Vec<&serde_json::Value> = heard[at..].iter().filter(|m| m["content"] == whole["content"] && m["serial"] == whole["serial"] && m.get("index").is_some()).collect();
+        if pieces.len() as u64 != whole["pieces"].as_u64().unwrap_or(0) {
+            return json!({});
+        }
+        whole["diff"]["files"] = serde_json::Value::Array(pieces.iter().flat_map(|p| p["files"].as_array().cloned().unwrap_or_default()).collect());
+        whole
+    };
     wait_for("the first diff", || read()["serial"] == 1);
     let first = read();
     assert_eq!(first["content"].as_str().map(|id| id.starts_with("diff-")), Some(true));
@@ -342,10 +352,17 @@ fn every_command_works_through_the_daemon_and_the_app() {
     assert_eq!(daemon.kanna(&["workspace", "list", "--all", "--json"]).json()["panes"][5]["markup"], json!(true));
     assert_eq!(daemon.kanna(&["markup", "doc", "--to", "term-1"]).ok(), "comments on in file-1 (doc), sent to term-1");
     assert_eq!(daemon.kanna(&["markup", "doc", "--off"]).ok(), "comments off in file-1 (doc)");
+    assert_eq!(daemon.kanna(&["markup", "site"]).ok(), "comments on in page-1 (site)");
+    daemon.kanna(&["open", "--window", "win-1", "web", "http://127.0.0.1:52688/quiz.html", "--name", "remote", "--tab"]).ok();
+    daemon.kanna(&["markup", "remote"]).fails(1, "remote (page-2) shows http://127.0.0.1:52688/quiz.html, and only a local page (an .html file) takes comments; open the file with kanna markup FILE.html");
+    assert_eq!(daemon.kanna(&["markup", "remote", "--off"]).ok(), "comments off in page-2 (remote)");
+    daemon.kanna(&["raw", r#"{"cmd":"open","args":{"type":"web","url":"http://127.0.0.1:52688/a.html","markup":true,"window":"win-1","tab":true}}"#]).fails(1, "http://127.0.0.1:52688/a.html isn't a local page");
+    daemon.kanna(&["markup", "a"]).fails(1, "a (term-1) is a term pane; comments only work on web and markdown panes");
+    daemon.kanna(&["close", "remote"]).ok();
 
     let capabilities = daemon.kanna(&["capabilities"]).ok();
-    assert!(capabilities.starts_with("pane types: term, web, ios, md, code, diff, log, serial
-commands: accounts, agents, arrange, build, capabilities, close, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
+    assert!(capabilities.starts_with("pane types: term, web, ios, md, code, diff, log, serial, run
+commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool, capabilities, close, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, ios.fetch, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
     assert!(capabilities.ends_with("Kanna.app: attached"), "{capabilities}");
     assert_eq!(daemon.kanna(&["toast", "Build finished", "it took", "3m"]).ok(), "raised toast-1");
     assert_eq!(daemon.kanna(&["toast", "Messages wait", "--pane", "a", "--key", "k1"]).ok(), "raised toast-2");
@@ -355,7 +372,7 @@ commands: accounts, agents, arrange, build, capabilities, close, comment, crashe
     let raw = daemon.kanna(&["raw", r#"{"cmd":"debug.anything","args":{"pane":"a"}}"#]).json();
     assert_eq!(raw, json!({ "cmd": "debug.anything", "args": { "pane": "term-1" } }));
     let shot = daemon.kanna(&["screenshot", "a", "-o", "shot.png", "--force", "--json"]).json();
-    assert_eq!(shot, json!({ "cmd": "screenshot", "args": { "pane": "term-1" }, "window": "win-1", "path": daemon.dir.join("shot.png").to_string_lossy() }));
+    assert_eq!(shot, json!({ "cmd": "screenshot", "args": { "pane": "term-1", "stopped": [] }, "window": "win-1", "path": daemon.dir.join("shot.png").to_string_lossy() }));
     assert_eq!(std::fs::read(daemon.dir.join("shot.png")).unwrap(), b"\x89PNG\r\n\x1a\n");
     let window = daemon.kanna(&["screenshot", "--window", "win-1", "--json"]).json();
     assert_eq!(window["args"], json!({ "window": "win-1" }));
@@ -363,6 +380,9 @@ commands: accounts, agents, arrange, build, capabilities, close, comment, crashe
     assert!(written.starts_with(&format!("{}/kanna-win-1-", std::env::temp_dir().to_string_lossy().trim_end_matches('/'))), "{written}");
     let _ = std::fs::remove_file(written);
     daemon.kanna(&["screenshot", "a", "--window", "win-1"]).fails(2, "give PANE or --window WINDOW, not both");
+    assert_eq!(daemon.kanna(&["screenshot", "a", "--size", "800x500", "--json"]).json()["args"]["size"], json!({ "width": 800, "height": 500 }));
+    daemon.kanna(&["screenshot", "a", "--size", "800"]).fails(2, "--size is WxH in points, e.g. 800x500");
+    daemon.kanna(&["screenshot", "--window", "win-1", "--size", "800x500"]).fails(2, "--size is for a PANE");
     daemon.kanna(&["screenshot"]).fails(2, "screenshot: outside a Kanna terminal there's no window of yours: say PANE or --window WINDOW");
     assert_eq!(daemon.kanna_as("term-1", &["screenshot", "--json"]).json()["args"]["from"], json!("term-1"));
     assert_eq!(daemon.kanna(&["raw", r#"{"cmd":"list"}"#]).json()["panes"].as_array().unwrap().len(), 6);
@@ -408,7 +428,7 @@ commands: accounts, agents, arrange, build, capabilities, close, comment, crashe
     assert_eq!(daemon.kanna(&["focus", "more"]).ok(), format!("focused more in ws-1's win-4 ({task}, on the Desk)"));
     assert_eq!(daemon.kanna(&["zoom", "agent"]).ok(), format!("agent is zoomed in ws-1 ({task}, on the Desk; run again to unzoom)"));
     let mine = daemon.kanna_as("agent", &["workspace", "list"]).ok();
-    assert!(mine.starts_with(&format!("ws-1 ({task}, agent), on the Desk\n  dock: term-5 (agent)  left 2/5  frozen\n  focus: agent, zoomed\n  *tab-7 \"notes\"  notes\n  win-4\n")), "{mine}");
+    assert!(mine.starts_with(&format!("ws-1 ({task}, agent), on the Desk\n  dock: term-5 (agent)  left 2/5  frozen\n  focus: agent, zoomed\n  *tab-8 \"notes\"  notes\n  win-4\n")), "{mine}");
     assert_eq!(daemon.kanna_as("more", &["workspace", "list"]).ok(), mine, "a pane in its window sees the same");
     assert_eq!(daemon.kanna(&["workspace", "list", "--all", "--json"]).json()["workspaces"][0]["id"], "ws-1");
     assert_eq!(daemon.kanna(&["window", "free", "win-4"]).ok(), format!("win-4 is free (out of ws-1 ({task}))"));
@@ -630,11 +650,11 @@ fn help_never_starts_anything_and_marks_what_the_running_kanna_lacks() {
     assert!(kanna_at(&dir, Some(&nowhere), &["raw", "--help"]).ok().starts_with("usage: kanna raw REQUEST"));
     kanna_at(&dir, Some(&nowhere), &["help", "nope"]).fails(2, "unknown command \"nope\"");
     let commands = kanna_at(&dir, Some(&nowhere), &["commands"]).ok();
-    assert_eq!(commands.lines().count(), 39);
+    assert_eq!(commands.lines().count(), 40);
     assert!(commands.starts_with("open          Open a terminal"), "{commands}");
     let described = kanna_at(&dir, Some(&nowhere), &["commands", "--json"]).json();
     assert_eq!(described["running"], false);
-    assert_eq!(described["commands"].as_array().unwrap().len(), 39);
+    assert_eq!(described["commands"].as_array().unwrap().len(), 40);
     assert_eq!(described["exitCodes"]["6"], "needs Kanna.app, which isn't attached and wasn't started");
     assert!(described["globalOptions"].as_array().unwrap().iter().any(|o| o["flag"] == "--"));
 
@@ -677,7 +697,7 @@ fn pipeline_check_prints_the_worst_case_or_each_error_at_its_line() {
     for name in ["plan", "build", "fix", "review"] {
         std::fs::copy(repo.join(format!(".kanna/prompts/{name}.md")), dir.join(format!(".kanna/prompts/{name}.md"))).unwrap();
     }
-    std::fs::copy(repo.join(".kanna/pipelines/feature.kojo"), dir.join(".kanna/pipelines/feature.kojo")).unwrap();
+    std::fs::copy(repo.join("crates/kanna-pipe/tests/examples/feature.kojo"), dir.join(".kanna/pipelines/feature.kojo")).unwrap();
     std::fs::write(dir.join(".kanna/pipelines/broken.kojo"), "budget = 2 sessions\nb = claude prompt build\nb -> c\n").unwrap();
     assert!(std::process::Command::new("git").arg("init").arg("-q").current_dir(&dir).status().unwrap().success());
     let checked = kanna_at(&dir, Some(&nowhere), &["pipeline", "check", "feature"]).ok();
@@ -944,6 +964,20 @@ fn a_shelf_task_is_renamed_and_starts_with_its_new_name() {
     assert_eq!(daemon.kanna(&["task", "name", &id, "Newer name"]).ok(), format!("named task-{short} \"Newer name\""));
     assert!(daemon.kanna(&["workspace", "list", "--all", "--json"]).json()["panes"].as_array().unwrap().iter().any(|p| p["id"] == pane.as_str() && p["name"] == "Newer name"));
     assert_eq!(daemon.kanna(&["--json", "task", "list"]).json()["shelf"][0]["name"], json!("Newer name"));
+}
+
+#[test]
+fn a_panic_in_a_task_on_the_loop_ends_the_daemon_after_its_crash_record() {
+    let mut daemon = Daemon::start_with(&[("KANNA_DEBUG", "1")]);
+    daemon.kanna(&["raw", r#"{"cmd":"debug.panic","args":{"task":true}}"#]).ok();
+    assert_eq!(daemon.exited().code(), Some(101));
+    let records = daemon.crash_records();
+    assert_eq!(records.len(), 1, "one record");
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&records[0]).unwrap()).unwrap();
+    assert!(record["reason"].as_str().unwrap().starts_with("debug.panic in a task on the daemon's main loop at crates/kanna-daemon/src/crashes.rs:"), "{}", record["reason"]);
+    let top = &kanna_crash::site(record["stack"].as_array().unwrap())[0];
+    assert!(top["at"].as_str().is_some_and(|at| at.starts_with("crates/kanna-daemon/src/crashes.rs:")), "{top}");
+    std::fs::remove_file(&records[0]).unwrap();
 }
 
 #[test]

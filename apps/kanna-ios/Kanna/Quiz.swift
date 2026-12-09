@@ -148,7 +148,7 @@ struct QuizHome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            OfflineBanner(detail: "A round already on the phone still plays.")
+            OfflineBanner(detail: "A round already on the phone still plays.", connectingDetail: "A round already on the phone still plays.")
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("What you know")
@@ -213,11 +213,11 @@ struct StartRoundButton: View {
                 StartBanner(title: "Couldn't write your next round", detail: failed + ". Try again", calm: true)
             }
             .buttonStyle(.plain)
-            .disabled(store.offline)
+            .disabled(!store.live)
             .accessibilityIdentifier("try-writing")
         } else {
             StartBanner(title: "Writing your next round",
-                        detail: store.offline ? "Its machine is out of reach" : "The quiz agent started when your last round did",
+                        detail: store.offline ? "Its machine is out of reach" : store.live ? "The quiz agent started when your last round did" : "Connecting to its machine",
                         calm: true, chevron: false)
         }
     }
@@ -277,10 +277,10 @@ struct SubsystemView: View {
                         .buttonStyle(.plain)
                     } else {
                         Button { store.quizMe(name) } label: {
-                            StartBanner(title: "Quiz me on this", detail: store.offline ? "Needs its machine" : "The quiz agent writes it · about a minute")
+                            StartBanner(title: "Quiz me on this", detail: store.offline ? "Needs its machine" : store.live ? "The quiz agent writes it · about a minute" : "Once connected")
                         }
                         .buttonStyle(.plain)
-                        .disabled(store.offline)
+                        .disabled(!store.live)
                         .accessibilityIdentifier("quiz-me")
                     }
                 }
@@ -608,7 +608,7 @@ struct RoundEnd: View {
                         }
                         .padding(.horizontal, 16)
                     }
-                    if store.offline {
+                    if !store.live {
                         Text("These answers sync when \(store.repo.plannerMachine) is back.")
                             .font(.system(size: 13)).foregroundStyle(K.muted).padding(16)
                     }

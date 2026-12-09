@@ -8,6 +8,10 @@ pub const MAX_OPS: usize = 2000;
 
 pub const RUN: &str = "run.";
 
+pub const WORKER: &str = "work-";
+
+pub const MACHINE: &str = "machine";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hlc {
     pub ms: i64,
@@ -59,6 +63,10 @@ pub struct Record {
 impl Record {
     pub fn get(&self, field: &str) -> &Value {
         self.fields.get(field).map_or(&Value::Null, |(_, value)| value)
+    }
+
+    pub fn written(&self, field: &str) -> Option<&Hlc> {
+        self.fields.get(field).map(|(at, _)| at)
     }
 
     pub fn text(&self, field: &str) -> Option<&str> {
@@ -154,14 +162,39 @@ pub struct Peer {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct Vm {
+    pub key: String,
+    pub task: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tenancy {
+    pub task: String,
+    pub home: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Roster {
     pub me: Peer,
     pub peers: Vec<Peer>,
+    pub vms: Vec<Vm>,
+    pub tenant: Option<Tenancy>,
 }
 
 impl Roster {
     pub fn name_of(&self, key: &str) -> String {
+        if self.vms.iter().any(|vm| vm.key == key) || self.tenant.as_ref().is_some_and(|t| t.home == key) {
+            return "cloud".to_string();
+        }
         std::iter::once(&self.me).chain(&self.peers).find(|p| p.key == key).map_or_else(|| key.chars().take(10).collect(), |p| p.name.clone())
+    }
+
+    pub fn vm(&self, key: &str) -> Option<&Vm> {
+        self.vms.iter().find(|vm| vm.key == key)
+    }
+
+    pub fn vm_of(&self, task: &str) -> Option<&Vm> {
+        self.vms.iter().find(|vm| vm.task == task)
     }
 }
 
@@ -227,6 +260,14 @@ impl Replica {
     }
 
     pub fn records(&self) -> impl Iterator<Item = &Record> {
+        self.records.values().filter(|r| r.task != MACHINE && !r.task.starts_with(WORKER))
+    }
+
+    pub fn workers(&self) -> impl Iterator<Item = &Record> {
+        self.records.values().filter(|r| r.task.starts_with(WORKER))
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &Record> {
         self.records.values()
     }
 
@@ -298,6 +339,19 @@ impl Replica {
         })
     }
 
+    pub fn task_ops_after(&self, db: &Db, task: &str, vector: &Value) -> rusqlite::Result<Vec<Op>> {
+        db.atomically(|conn| {
+            let mut out = vec![];
+            for device in self.seen.keys() {
+                let (ms, n) = vector.get(device).and_then(|v| serde_json::from_value::<(i64, i64)>(v.clone()).ok()).unwrap_or((i64::MIN, i64::MIN));
+                let mut statement = conn.prepare("select device, ms, n, task, birth, field, value from record_ops where task = ?1 and device = ?2 and (ms > ?3 or (ms = ?3 and n > ?4)) order by ms, n limit ?5")?;
+                let ops = statement.query_map(params![task, device, ms, n, MAX_OPS as i64], op_row)?.collect::<rusqlite::Result<Vec<Op>>>()?;
+                out.extend(ops);
+            }
+            Ok(out)
+        })
+    }
+
     pub fn authority(db: &Db, task: &str, birth: &str) -> rusqlite::Result<Option<Authority>> {
         db.atomically(|conn| authority(conn, task, birth))
     }
@@ -360,6 +414,18 @@ impl Replica {
         let ops = self.stage(task, birth, &[("owner", json!(me))]);
         db.atomically(|conn| {
             set_authority(conn, task, birth, &Authority { epoch, permit: Permit::Running, to: None })?;
+            self.commit(conn, &ops)
+        })?;
+        self.applied(&ops);
+        Ok(())
+    }
+
+    pub fn retake(&mut self, db: &Db, task: &str, birth: &str) -> rusqlite::Result<()> {
+        let me = self.me.clone();
+        let ops = self.stage(task, birth, &[("owner", json!(me))]);
+        db.atomically(|conn| {
+            let epoch = authority(conn, task, birth)?.map_or(0, |a| a.epoch);
+            set_authority(conn, task, birth, &Authority { epoch, permit: Permit::Ready, to: None })?;
             self.commit(conn, &ops)
         })?;
         self.applied(&ops);
@@ -485,7 +551,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("kanna-replica-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let db = Db::open(&dir);
+            let db = Db::open(&dir).unwrap();
             let mut replica = Replica::open(&db).unwrap();
             replica.set_device(name);
             Machine { dir, db, replica }
@@ -493,7 +559,7 @@ mod tests {
 
         fn restart(mut self) -> Machine {
             let me = self.replica.me().to_string();
-            self.db = Db::open(&self.dir);
+            self.db = Db::open(&self.dir).unwrap();
             self.replica = Replica::open(&self.db).unwrap();
             self.replica.set_device(&me);
             self

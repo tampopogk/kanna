@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod agents;
 pub mod arrange;
 pub mod build;
+pub mod builds;
 pub mod capabilities;
 pub mod close;
 pub mod comment;
@@ -23,6 +24,7 @@ pub mod pipeline;
 pub mod project;
 pub mod projects;
 pub mod phone;
+pub mod queue;
 pub mod quiz;
 pub mod raw;
 pub mod read;
@@ -132,6 +134,7 @@ pub static COMMANDS: &[Command] = &[
     diagrams::COMMAND,
     pipeline::COMMAND,
     run::COMMAND,
+    queue::COMMAND,
     status::COMMAND,
     toast::COMMAND,
     serial::COMMAND,

@@ -41,7 +41,7 @@ pub fn save(conn: &Connection, saved: &Saved) -> rusqlite::Result<()> {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     conn.execute(
         "insert into transfers (id, task, role, peer, state, doc, at) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         on conflict (id) do update set state = excluded.state, doc = excluded.doc, at = excluded.at",
+         on conflict (id) do update set peer = excluded.peer, state = excluded.state, doc = excluded.doc, at = excluded.at",
         params![saved.id, saved.task, saved.role, saved.peer, saved.state, saved.doc.to_string(), at],
     )?;
     Ok(())
@@ -60,6 +60,48 @@ pub fn under_way(db: &Db, role: &str) -> Vec<Saved> {
     db.atomically(|conn| {
         let mut statement = conn.prepare("select id, task, role, peer, state, doc from transfers where role = ?1 and state not in ('done', 'failed') order by at")?;
         let rows = statement.query_map([role], saved_row)?;
+        rows.collect()
+    })
+    .unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CloudVm {
+    pub task: String,
+    pub vm: String,
+    pub state: String,
+    pub doc: Value,
+}
+
+impl CloudVm {
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.doc.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    }
+}
+
+pub fn save_vm(conn: &Connection, vm: &CloudVm) -> rusqlite::Result<()> {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    conn.execute(
+        "insert into cloud_vms (task, vm, state, doc, at) values (?1, ?2, ?3, ?4, ?5)
+         on conflict (task) do update set vm = excluded.vm, state = excluded.state, doc = excluded.doc, at = excluded.at",
+        params![vm.task, vm.vm, vm.state, vm.doc.to_string(), at],
+    )?;
+    Ok(())
+}
+
+fn vm_row(r: &rusqlite::Row) -> rusqlite::Result<CloudVm> {
+    let doc: String = r.get(3)?;
+    Ok(CloudVm { task: r.get(0)?, vm: r.get(1)?, state: r.get(2)?, doc: serde_json::from_str(&doc).unwrap_or(Value::Null) })
+}
+
+pub fn vm_of(db: &Db, task: &str) -> Option<CloudVm> {
+    db.atomically(|conn| conn.query_row("select task, vm, state, doc from cloud_vms where task = ?1", [task], vm_row).optional()).ok().flatten()
+}
+
+pub fn vms_in(db: &Db, state: &str) -> Vec<CloudVm> {
+    db.atomically(|conn| {
+        let mut statement = conn.prepare("select task, vm, state, doc from cloud_vms where state = ?1 order by at")?;
+        let rows = statement.query_map([state], vm_row)?;
         rows.collect()
     })
     .unwrap_or_default()
@@ -193,6 +235,65 @@ fn packed_branch(bundle: &Path, repo: &Path) -> Result<String, String> {
     listed.lines().find_map(|line| line.split_whitespace().nth(1)?.strip_prefix("refs/heads/").map(String::from)).ok_or_else(|| "the bundle has no branch".to_string())
 }
 
+pub fn seed(repo: &Path, out: &Path) -> Result<(String, String), String> {
+    let default = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(|_| format!("{} isn't on a branch", repo.display()))?;
+    let base = git(repo, &["rev-parse", "--verify", "HEAD"]).map_err(|_| format!("{default} has no commits"))?;
+    let refname = format!("refs/heads/{default}");
+    git(repo, &["bundle", "create", &out.to_string_lossy(), &refname])?;
+    Ok((default, base))
+}
+
+pub fn plant(repo: &Path, bundle: &Path, default: &str, origin: Option<&str>, name: Option<&str>, email: Option<&str>) -> Result<(), String> {
+    fs::create_dir_all(repo).map_err(|e| format!("can't make {}: {e}", repo.display()))?;
+    let git = |args: &[&str]| git(repo, args);
+    if !repo.join(".git").exists() {
+        git(&["init", "-q", "-b", default])?;
+    }
+    if let Some(origin) = origin {
+        let _ = git(&["remote", "add", "origin", origin]);
+    }
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        git(&["config", "user.name", name])?;
+    }
+    if let Some(email) = email.filter(|e| !e.is_empty()) {
+        git(&["config", "user.email", email])?;
+    }
+    git(&["fetch", "--quiet", "--no-tags", "--update-head-ok", &bundle.to_string_lossy(), "+refs/heads/*:refs/heads/*"])?;
+    git(&["reset", "--quiet", "--hard", "HEAD"])?;
+    Ok(())
+}
+
+pub fn land(repo: &Path, id: &str, bundle: &Path, branch: &str, task: &str, packed: &Packed) -> Result<String, String> {
+    let bundle_text = bundle.to_string_lossy();
+    git(repo, &["bundle", "verify", "--quiet", bundle_text.as_ref()]).map_err(|e| format!("this clone can't take the bundle: {e}"))?;
+    let private = format!("refs/kanna/transfers/{id}");
+    git(repo, &["fetch", "--quiet", "--no-tags", bundle_text.as_ref(), &format!("+refs/heads/{}:{private}", packed_branch(bundle, repo)?)])?;
+    let fetched = git(repo, &["rev-parse", "--verify", &private])?;
+    let cleared = |result: Result<String, String>| {
+        let _ = git(repo, &["update-ref", "-d", &private]);
+        result
+    };
+    if fetched != packed.wip {
+        return cleared(Err(format!("the bundle's branch is at {fetched}, not {}", packed.wip)));
+    }
+    let tree = |commit: &str| git(repo, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    let tip = if tree(&packed.wip)? == tree(&packed.pre)? { packed.pre.as_str() } else { packed.wip.as_str() };
+    let default = git(repo, &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).ok().and_then(|d| d.split_once('/').map(|(_, b)| b.to_string())).unwrap_or_else(|| "main".into());
+    let current = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
+    let refname = format!("refs/heads/{branch}");
+    let theirs = git(repo, &["rev-parse", "--verify", "--quiet", &refname]).ok();
+    let behind = theirs.as_deref().is_none_or(|theirs| git(repo, &["merge-base", "--is-ancestor", theirs, tip]).is_ok());
+    let free = branch != default && current.as_deref() != Some(branch) && behind && !worktree_on(repo, branch);
+    let landed = if free { branch.to_string() } else { format!("cloud/{task}") };
+    let result = git(repo, &["update-ref", &format!("refs/heads/{landed}"), tip]).map(|_| landed);
+    cleared(result)
+}
+
+fn worktree_on(repo: &Path, branch: &str) -> bool {
+    let line = format!("branch refs/heads/{branch}");
+    git(repo, &["worktree", "list", "--porcelain"]).unwrap_or_default().lines().any(|l| l == line)
+}
+
 pub fn remove(repo: &Path, folder: &Path, branch: &str) -> Result<(), String> {
     if folder.exists() {
         git(repo, &["worktree", "remove", "--force", &folder.to_string_lossy()])?;
@@ -286,6 +387,52 @@ mod tests {
         assert_eq!(run(&folder, &["rev-parse", "HEAD"]), task_commit, "a transfer called off leaves the sender as it was, its changes staged");
         remove(&origin, &folder, "fix-notes").unwrap();
         assert!(!folder.exists() && git(&origin, &["rev-parse", "--verify", "--quiet", "refs/heads/fix-notes"]).is_err());
+    }
+
+    #[test]
+    fn a_vms_clone_is_planted_from_a_seed_and_the_branch_lands_back_home_with_its_uncommitted_work() {
+        let root = dir("seed");
+        let mac = root.join("mac/notes");
+        fs::create_dir_all(&mac).unwrap();
+        run(&mac, &["init", "-q", "-b", "main"]);
+        fs::write(mac.join("tracked.txt"), "one\n").unwrap();
+        run(&mac, &["add", "-A"]);
+        run(&mac, &["commit", "-q", "-m", "base"]);
+        let seed_file = root.join("seed.bundle");
+        let (default, base) = seed(&mac, &seed_file).unwrap();
+        assert_eq!((default.as_str(), base.as_str()), ("main", run(&mac, &["rev-parse", "HEAD"]).as_str()));
+
+        let vm = root.join("vm/cloud/notes");
+        plant(&vm, &seed_file, "main", Some("https://example.com/team/notes"), Some("Ann"), Some("ann@example.com")).unwrap();
+        assert_eq!(run(&vm, &["rev-parse", "main"]), base);
+        assert_eq!(fs::read_to_string(vm.join("tracked.txt")).unwrap(), "one\n", "its main checkout has the files, so the repo's settings apply");
+        assert_eq!((run(&vm, &["remote", "get-url", "origin"]), run(&vm, &["config", "--local", "user.name"])), ("https://example.com/team/notes".to_string(), "Ann".to_string()));
+        plant(&vm, &seed_file, "main", None, None, None).unwrap();
+        let packed = Packed { branch: "task-0000beef".into(), pre: base.clone(), wip: base.clone() };
+        let (folder, branch) = unbundle(&vm, "s1", &seed_file, "task-0000beef", "task-0000beef", &packed, Some(&base)).unwrap();
+        let folder = PathBuf::from(folder);
+        assert_eq!(branch, "task-0000beef");
+
+        git(&folder, &["config", "user.name", "Ann"]).unwrap();
+        git(&folder, &["config", "user.email", "a@e"]).unwrap();
+        fs::write(folder.join("tracked.txt"), "one\ntwo\n").unwrap();
+        run(&folder, &["commit", "-q", "-am", "agent's commit"]);
+        fs::write(folder.join("left.txt"), "uncommitted\n").unwrap();
+        let home = pack(&folder, "task-0000beef").unwrap();
+        let file = root.join("home.bundle");
+        bundle(&folder, &home.branch, std::slice::from_ref(&base), &file).unwrap();
+        assert!(!git(&mac, &["bundle", "verify", &file.to_string_lossy()]).unwrap_or_default().contains("complete history"));
+        assert_eq!(land(&mac, "h1", &file, "task-0000beef", "task-0000beef", &home).unwrap(), "task-0000beef");
+        assert_eq!(run(&mac, &["rev-parse", "task-0000beef"]), home.wip, "the uncommitted work comes back on the branch");
+        assert_eq!(run(&mac, &["show", "task-0000beef:left.txt"]), "uncommitted");
+        assert!(git(&mac, &["rev-parse", "--verify", "--quiet", "refs/kanna/transfers/h1"]).is_err());
+
+        assert_eq!(land(&mac, "h2", &file, "main", "task-0000beef", &home).unwrap(), "cloud/task-0000beef", "the clone's own branch is never moved");
+        assert_eq!(run(&mac, &["rev-parse", "main"]), base);
+        run(&mac, &["branch", "taken", "main"]);
+        run(&mac, &["commit", "-q", "--allow-empty", "-m", "more"]);
+        run(&mac, &["branch", "-f", "taken", "HEAD"]);
+        assert_eq!(land(&mac, "h3", &file, "taken", "task-0000beef", &home).unwrap(), "cloud/task-0000beef", "a branch it can't fast-forward is left as it is");
     }
 
     #[test]

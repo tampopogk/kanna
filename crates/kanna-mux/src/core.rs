@@ -58,6 +58,8 @@ pub trait TaskBook {
 
 pub type CommandHandler = Rc<dyn Fn(Value, Responder)>;
 
+pub type OpenPrep = Rc<dyn Fn(&mut Value) -> Result<(), KmuxError>>;
+
 pub type PrefixHandler = Rc<dyn Fn(&str, Value, Responder)>;
 
 pub const TASKS_PER_PROJECT: usize = 3;
@@ -130,6 +132,7 @@ struct Inner {
     waiters: RefCell<HashMap<String, Vec<Rc<Signal>>>>,
     new_run: RefCell<Vec<Rc<dyn Fn(&str)>>>,
     ended: RefCell<Vec<Rc<dyn Fn(&str)>>>,
+    preps: RefCell<HashMap<&'static str, OpenPrep>>,
 }
 
 pub struct Core(CoreHandle);
@@ -180,6 +183,7 @@ impl Core {
             waiters: RefCell::new(HashMap::new()),
             new_run: RefCell::new(vec![]),
             ended: RefCell::new(vec![]),
+            preps: RefCell::new(HashMap::new()),
         })))
     }
 }
@@ -197,6 +201,7 @@ impl Drop for Core {
         inner.driver.borrow_mut().take();
         inner.waiters.borrow_mut().clear();
         inner.extra.borrow_mut().clear();
+        inner.preps.borrow_mut().clear();
         inner.prefixes.borrow_mut().clear();
         inner.front.borrow_mut().take();
         inner.host.borrow_mut().take();
@@ -320,6 +325,15 @@ impl CoreHandle {
 
     pub fn add_command(&self, name: &str, handler: CommandHandler) {
         self.0.extra.borrow_mut().insert(name.into(), handler);
+    }
+
+    pub fn on_open(&self, kind: PaneType, prep: OpenPrep) {
+        self.0.preps.borrow_mut().insert(kind.as_str(), prep);
+    }
+
+    fn prep_open(&self, args: &mut Value) -> Result<(), KmuxError> {
+        let prep = string(args, "type").and_then(|kind| self.0.preps.borrow().get(kind).cloned());
+        prep.map_or(Ok(()), |prep| prep(args))
     }
 
     pub fn set_tasks(&self, book: Rc<dyn TaskBook>) {
@@ -500,6 +514,25 @@ impl CoreHandle {
         self.launch("end".to_string(), async move { done(core.ended(&id).await) });
     }
 
+    pub fn show_guest(&self, pane: &str, at: Value, done: impl FnOnce(Result<Map, KmuxError>) + 'static) {
+        let core = self.clone();
+        let pane = pane.to_string();
+        self.launch("show guest".to_string(), async move {
+            let placed = core.layout(json!({ "op": "place", "pane": { "id": pane, "type": "term" }, "at": at })).await;
+            core.changed();
+            done(placed)
+        });
+    }
+
+    pub fn drop_guest(&self, pane: &str) {
+        let core = self.clone();
+        let pane = pane.to_string();
+        self.launch("drop guest".to_string(), async move {
+            let _ = core.layout(json!({ "op": "remove", "ids": [pane], "tidy": true })).await;
+            core.changed();
+        });
+    }
+
     pub fn hang_up(&self, task: &str, done: impl FnOnce(Result<Vec<String>, KmuxError>) + 'static) {
         let core = self.clone();
         let task = task.to_string();
@@ -533,7 +566,7 @@ impl CoreHandle {
     }
 
     async fn woken(&self, task: &str) -> Result<Vec<String>, KmuxError> {
-        let held = self.terminals_of(task, |p| p.hung_up && !matches!(p.state, PaneState::Starting | PaneState::Running)).await?;
+        let held = self.terminals_of(task, |p| (p.hung_up || p.lost()) && !matches!(p.state, PaneState::Starting | PaneState::Running)).await?;
         let mut woken = vec![];
         for id in &held {
             let snapshot = self.reload(id, true).await;
@@ -678,7 +711,8 @@ impl CoreHandle {
             Some(cmd) => {
                 let cmd = cmd.to_string();
                 let mut args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-                match if matches!(cmd.as_str(), "window" | "open") { self.task_workspace(&mut args) } else { Ok(()) } {
+                let prepared = if cmd == "open" { self.prep_open(&mut args) } else { Ok(()) };
+                match prepared.and_then(|()| if matches!(cmd.as_str(), "window" | "open") { self.task_workspace(&mut args) } else { Ok(()) }) {
                     Ok(()) => self.run(&cmd, args).await,
                     Err(error) => Err(error),
                 }
@@ -864,6 +898,12 @@ impl CoreHandle {
         if args.get("path").is_some() && !matches!(kind, PaneType::Md | PaneType::Code | PaneType::Diff | PaneType::Log | PaneType::Serial) {
             return Err(bad_request("path is only for markdown, code, diff, log and serial panes"));
         }
+        if kind == PaneType::Run && empty("run") {
+            return Err(bad_request("run panes need a run: its ID"));
+        }
+        if args.get("run").is_some() && kind != PaneType::Run {
+            return Err(bad_request("run is only for run panes"));
+        }
         if (args.get("baud").is_some() || args.get("lineEnding").is_some()) && kind != PaneType::Serial {
             return Err(bad_request("baud and lineEnding are only for serial panes"));
         }
@@ -892,6 +932,11 @@ impl CoreHandle {
         }
         if is_true(args, "markup") && string(args, "diff").is_some_and(is_range) {
             return Err(bad_request("a range (A..B) shows a past version of the doc, so it takes no comments"));
+        }
+        if is_true(args, "markup") && kind == PaneType::Web {
+            if let Some(url) = string(args, "url").map(normalize_url).filter(|url| !takes_comments(url)) {
+                return Err(KmuxError::new("wrong_type", format!("{url} isn't a local page, and only a local page (an .html file) takes comments; open the file with kanna markup FILE.html")));
+            }
         }
         let agent = match string(args, "agent") {
             Some(agent) => Some(self.need_pane(Some(agent))?.id),
@@ -1033,6 +1078,9 @@ impl CoreHandle {
             if matches!(kind, PaneType::Diff | PaneType::Log) {
                 pane.git_args = Some(diff.unwrap_or_default());
                 pane.view = view;
+            }
+            if kind == PaneType::Run {
+                pane.run = field("run");
             }
             if kind == PaneType::Serial {
                 pane.baud = baud;
@@ -1180,7 +1228,16 @@ impl CoreHandle {
         let (path, first, last) = (comment.path.clone(), comment.first, comment.last);
         let placeless = ["name", "tab", "dock", "split", "size"].iter().all(|key| args.get(*key).is_none());
         let from = string(args, "from");
-        let found = if placeless { self.showing(&path, from, string(args, "window")).await? } else { None };
+        let found = match string(args, "pane") {
+            Some(pane) => {
+                let id = self.state().panes.pane(pane).filter(|p| p.kind == PaneType::Code && p.path.as_deref() == Some(path.as_str())).map(|p| p.id.clone());
+                let id = id.ok_or_else(|| KmuxError::new("not_found", format!("{pane} isn't a code pane showing {path}")))?;
+                let location = self.layout(json!({ "op": "location", "pane": id })).await?;
+                Some((id, location))
+            }
+            None if placeless => self.showing(&path, from, string(args, "window")).await?,
+            None => None,
+        };
         let (id, location, was_open) = match found {
             Some((id, location)) => {
                 {
@@ -1521,6 +1578,11 @@ impl CoreHandle {
         if on && pane.diff_base.as_deref().is_some_and(is_range) {
             return Err(bad_request(format!("{} shows a range ({}), a past version of the doc, so it takes no comments", pane.label(), pane.diff_base.as_deref().unwrap_or_default())));
         }
+        if on && pane.kind == PaneType::Web {
+            if let Some(url) = pane.url.as_deref().filter(|url| !takes_comments(url)) {
+                return Err(KmuxError::new("wrong_type", format!("{} shows {url}, and only a local page (an .html file) takes comments; open the file with kanna markup FILE.html", pane.label())));
+            }
+        }
         let agent = match string(args, "agent").filter(|_| on) {
             Some(agent) => Some(self.need_pane(Some(agent))?.id),
             None if on && is_true(args, "route") => Some(self.route(&pane).await?),
@@ -1781,4 +1843,11 @@ pub fn responder() -> (Responder, impl Future<Output = Result<Map, KmuxError>>) 
 
 fn is_range(diff: &str) -> bool {
     diff.contains("..")
+}
+
+fn takes_comments(url: &str) -> bool {
+    let page = url.split(['#', '?']).next().unwrap_or_default();
+    let Some(path) = page.strip_prefix("file://") else { return false };
+    let ext = path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
+    path.starts_with('/') && matches!(ext.as_str(), "html" | "htm")
 }

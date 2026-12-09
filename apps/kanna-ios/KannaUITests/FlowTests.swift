@@ -220,6 +220,25 @@ final class FlowTests: XCTestCase {
         shot("miss-back")
     }
 
+    func testARoundStaysWithItsProject() {
+        quiz()
+        XCTAssertTrue(app.buttons["next-round"].waitForExistence(timeout: 8))
+        app.buttons["next-round"].tap()
+        app.buttons["drawing-1"].tap()
+        app.buttons["next-question"].tap()
+        app.buttons["close-round"].tap()
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Back to your round")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["repo-switcher"].tap()
+        tap("kmux")
+        see("Writing your next round")
+        XCTAssertFalse(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Back to your round")).firstMatch.exists)
+        shot("other-project")
+        app.buttons["repo-switcher"].tap()
+        tap("kanna")
+        tap("Back to your round")
+        see("2 of 5")
+    }
+
     func testARoundPlaysOfflineAndItsAnswersSyncLater() {
         quiz(["-slowWriter", "YES"])
         XCTAssertTrue(app.buttons["next-round"].waitForExistence(timeout: 8))
@@ -285,6 +304,67 @@ final class FlowTests: XCTestCase {
         see("Direct · internet", 12)
     }
 
+    private func neverOffline() {
+        XCTAssertFalse(app.staticTexts["Offline"].exists, "said Offline while connecting")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Can't reach")).firstMatch.exists, "said it can't reach it while connecting")
+    }
+
+    private func talkThenDrop() {
+        see("Planner · idle", 10)
+        say("Did the e2e pass?")
+        see("Schedule history page is out of date", 10)
+        app.staticTexts["Did the e2e pass?"].tap()
+        app.buttons["chip"].tap()
+        app.buttons["fixture-link"].tap()
+    }
+
+    func testAMachineSlowToAnswerSaysConnectingNotOffline() {
+        chip("lan", more: ["-slowAnswer", "YES"])
+        tabBar("Machines")
+        see("Have kanna")
+        tabBar("Chat")
+        talkThenDrop()
+        see("Offline", 10)
+        app.buttons["chip"].tap()
+        app.buttons["fixture-link"].tap()
+        app.buttons["chip"].tap()
+        see("Connecting…", 5)
+        neverOffline()
+        see("Connecting to studio", 5)
+        see("Schedule history page is out of date")
+        neverOffline()
+        say("Typed while connecting")
+        see("Sends once connected", 3)
+        app.staticTexts["Did the e2e pass?"].tap()
+        shot("connecting")
+        app.buttons["chip"].tap()
+        see("Reaching it again")
+        shot("connecting-pop")
+        app.buttons["chip"].tap()
+        tabBar("Machines")
+        if !app.staticTexts["Have kanna"].waitForExistence(timeout: 2) { tabBar("Machines") }
+        see("Have kanna", 3)
+        see("Connecting to studio")
+        shot("connecting-machines")
+        tabBar("Chat")
+        see("Direct · LAN", 20)
+        neverOffline()
+        XCTAssertTrue(app.staticTexts["Sends once connected"].waitForNonExistence(timeout: 5))
+    }
+
+    func testAMachineThatIsGoneSaysOfflineOnceTheDialFails() {
+        chip("lan", more: ["-slowDial", "YES"])
+        talkThenDrop()
+        see("Connecting…", 3)
+        neverOffline()
+        see("Offline", 10)
+        see("Can't reach studio")
+        see("Planner · last seen")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "never")).firstMatch.exists, "offline doesn't say when it was last seen")
+        see("Schedule history page is out of date")
+        shot("gone")
+    }
+
     func testTheChipTellsNoNetworkFromAMachineAsleep() {
         chip("lan", more: ["-noNetwork", "YES"])
         see("Offline")
@@ -341,6 +421,19 @@ final class FlowTests: XCTestCase {
         see("a chart this phone can't draw")
         see("Nothing here yet.")
         shot("stats")
+    }
+
+    func testStatsSaysWhatItIsDoingAndKeepsTheOldNumbers() {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna", "-statsSteps", "YES"]
+        app.launch()
+        tabBar("Stats")
+        see("Updating: measuring code, 3 of 14 commits")
+        see("72.4%")
+        shot("stats-updating")
+        see("Updating: running coverage")
+        see("72.4%")
+        XCTAssertTrue(app.staticTexts["Updating: running coverage"].waitForNonExistence(timeout: 10))
+        see("72.4%")
     }
 
     func testStatsScrub() {

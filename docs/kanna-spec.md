@@ -57,10 +57,11 @@ flowchart TB
 | [The app link](specs/app-link.md) | The app's connection to the daemon: messages, snapshots, the app starting the daemon |
 | [Daemon build](specs/daemon-build.md) | A relaunched app of another build replaces the daemon |
 | [Your machines](specs/machines.md) · [identity and pairing](specs/machine-identity.md) · [tasks across machines](specs/machine-tasks.md) · [agent sign-in](specs/agent-sign-in.md) | The machines your daemons trust, paired by code, sharing a backlog: free, LAN first |
-| [Kanna Cloud](specs/kanna-cloud.md) · [build Macs](specs/build-macs.md) | A service that hands you machines: Kanna-run VMs, enrollment by token, its directory and relays, build Macs; open source, so anyone can run one |
+| [Kanna Cloud](specs/kanna-cloud.md) · [the Prototype](specs/cloud-prototype.md) · [build Macs](specs/build-macs.md) | A service that runs your tasks on Kanna's VMs, its directory and relays, build Macs; open source, so anyone can run one |
 | [Restarting the daemon](specs/daemon-restart.md) | Terminals on disk, adopting the keeper's ptys |
 | [Pane sizes](specs/pane-sizes.md) | A program sees its view's size across a relaunch and a restart, and on the Shelf and in the backlog |
 | [The daemon's socket](specs/daemon-socket.md) | The app keeps `kanna.sock`'s listener, so it answers through a daemon restart |
+| [A daemon that loses its socket](specs/daemon-lost-socket.md) | A daemon whose `kanna.sock` was replaced binds it again or steps down; a new one takes over from a holder nothing reaches |
 | [The daemon's runtime](specs/daemon-runtime.md) | The main loop on tokio: handlers await, nothing blocks it |
 | [The layout](specs/layout.md) | One layout model in the app; layout steps; saving, restoring; working with the app closed |
 | [Windows, tabs and splits](specs/windows.md) · [menus](specs/menus.md) · [zoom](specs/zoom.md) · [docked pane](specs/docked-pane.md) | The windows, their actions and debug commands |
@@ -72,7 +73,7 @@ flowchart TB
 | [Files and threads](specs/files-and-threads.md) | images, links, comment threads, a doc's diff base and screenshots go through the daemon, so a remote task's panes work |
 | [Serial monitor](specs/serial-monitor.md) | A pane on a serial port the daemon owns, shared with `kanna serial` for agents |
 | [Doc markup](specs/doc-markup.md) | Commenting on a doc with the agent beside it |
-| [Terminal behaviour](specs/terminal.md) · [terminal links](specs/terminal-links.md) | What a terminal does, who answers the program; which links open |
+| [Terminal behaviour](specs/terminal.md) · [terminal links](specs/terminal-links.md) · [Ghostty's resources](specs/ghostty-resources.md) | What a terminal does, who answers the program; which links open; where themes, terminfo and shell integration come from |
 | [The shell a command runs in](specs/command-shell.md) | Commands start in an interactive login shell |
 
 **The CLI**
@@ -94,10 +95,10 @@ flowchart TB
 
 | Spec | What it covers |
 |---|---|
-| [Desk](specs/desk.md) · [Desk view](specs/desk-view.md) · [drag to the Shelf](specs/desk-row-shelve.md) · [Shelf row status](specs/shelf-row-status.md) · [internal names](specs/internal-names.md) · [new Desk](specs/new-desk.md) · [a Desk's project](specs/desk-project.md) · [planning terminal](specs/planning-agent.md) · [planner resume](specs/planner-resume.md) | A window holding up to three tasks, one active; ⌘. shows the Desk view |
+| [Desk](specs/desk.md) · [Desk view](specs/desk-view.md) · [the Desk view's tab](specs/desk-view-tab.md) · [drag to the Shelf](specs/desk-row-shelve.md) · [the Desk view's note](specs/desk-note.md) · [Shelf row status](specs/shelf-row-status.md) · [task row animation](specs/task-row-animation.md) · [internal names](specs/internal-names.md) · [new Desk](specs/new-desk.md) · [new GitHub project](specs/new-github-project.md) · [a Desk's project](specs/desk-project.md) · [planning terminal](specs/planning-agent.md) · [planner resume](specs/planner-resume.md) | A window holding up to three tasks, one active; ⌘. shows the Desk view |
 | [Project folder](specs/project-folder.md) | Every project lives in `~/.kanna-v4/repos/OWNER/NAME`; `kanna project import` copies one there |
-| [Tasks](specs/tasks.md) · [Shelf runners](specs/shelf-runners.md) · [Shelf search](specs/shelf-search.md) · [blocked tasks](specs/task-dependencies.md) · [stacked tasks](specs/stacked-tasks.md) · [merge queue](specs/merge-queue.md) · [task IDs](specs/task-ids.md) · [task list](specs/task-list.md) · [task scripts](specs/task-scripts.md) · [durable panes](specs/durable-panes.md) · [agent messaging](specs/agent-messaging.md) · [Desk news for the planner](specs/desk-news.md) | One agent in one worktree; the Shelf |
-| [Software factory](specs/software-factory.md) · [Kojo](specs/kojo.md) · [run commands](specs/run-commands.md) · [build order](specs/software-factory-build-order.md) | Any task's agent builds a change through a pipeline of stages (agents, commands, your approval, merges), driven by the daemon in workers whose terminals are the task's background terminals, with every run measured |
+| [Tasks](specs/tasks.md) · [Shelf runners](specs/shelf-runners.md) · [keeper loss](specs/keeper-loss.md) · [Shelf search](specs/shelf-search.md) · [blocked tasks](specs/task-dependencies.md) · [stacked tasks](specs/stacked-tasks.md) · [merge queue](specs/merge-queue.md) · [default merge-queue pipeline](specs/merge-queue-pipeline.md) · [Kanna's merge pipeline](specs/kanna-merge-pipeline.md) · [task IDs](specs/task-ids.md) · [task list](specs/task-list.md) · [task scripts](specs/task-scripts.md) · [durable panes](specs/durable-panes.md) · [agent messaging](specs/agent-messaging.md) · [Desk news for the planner](specs/desk-news.md) | One agent in one worktree; the Shelf |
+| [Software factory](specs/software-factory.md) · [Kojo](specs/kojo.md) · [pipeline metrics](specs/pipeline-metrics.md) · [run commands](specs/run-commands.md) · [pipeline revisions](specs/pipeline-revisions.md) · [build order](specs/software-factory-build-order.md) | Any task's agent builds a change through a pipeline of stages (agents, commands, your approval, merges), driven by the daemon in workers whose terminals are the task's background terminals, with every run measured |
 | [Agent status](specs/agent-status.md) | Working, needs you, idle, exited |
 | [Toasts](specs/toasts.md) | Notices the daemon raises in the app, such as messages that wait |
 | [Crashes](specs/crashes.md) | Crash records from the app, daemon and keeper; relaunching a crashed app; the banner, `kanna crashes`, and telling the planner |
@@ -107,8 +108,8 @@ flowchart TB
 | [Kanna on the phone](specs/mobile-app.md) | A native iPhone app: chat with the repo's planner, the Shelf, Stats, Machines, and a quiz map |
 | [Stats](specs/stats.md) | The project's numbers over 30 days: quiz, main, tasks |
 | [Schedules tab](specs/schedules-tab.md) | Every repo's schedules, their firings, and pause, run and remove |
-| [Merge queue tab](specs/merge-queue-tab.md) | The repo's merge queue: the entries in line and lately ended, and the picked entry's terminal or log |
-| [The database](specs/database.md) | Tasks and their history in `kanna.db` |
+| [Merge queue tab](specs/merge-queue-tab.md) · [output](specs/merge-queue-output.md) | The repo's merge queue: the entries in line and lately ended, and the picked entry's terminal and every stage's whole output |
+| [The database](specs/database.md) · [terminal records](specs/terminal-records.md) | Tasks and their history, and each pty's pane, in `kanna.db` |
 | [Settings](specs/settings.md) | Kanna's own settings |
 
 **Building Kanna**

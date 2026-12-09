@@ -101,7 +101,9 @@ impl Secrets for Files {
         let failed = |e: std::io::Error| format!("can't keep a secret in {}: {e}", self.0.display());
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.0).map_err(failed)?;
         std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
-        let temporary = self.0.join(format!(".{name}.{}", std::process::id()));
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = self.0.join(format!(".{name}.{}.{write}", std::process::id()));
         let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary).map_err(failed)?;
         file.write_all(value.as_bytes()).and_then(|()| file.sync_all()).map_err(failed)?;
         std::fs::rename(&temporary, self.0.join(name)).map_err(failed)
@@ -245,8 +247,10 @@ pub struct Accounts {
     secrets: Arc<dyn Secrets>,
     path: PathBuf,
     book: Mutex<Value>,
+    offered: Mutex<BTreeMap<String, u64>>,
     refresher: Box<dyn Refresher>,
     refreshing: Mutex<()>,
+    receiving: Mutex<()>,
     broken: Mutex<BTreeMap<String, (String, Instant)>>,
     on_broken: Mutex<Option<Box<dyn Fn(Value) + Send>>>,
 }
@@ -352,7 +356,7 @@ impl Accounts {
     pub fn open(state: &Path, secrets: Arc<dyn Secrets>, refresher: Box<dyn Refresher>) -> Accounts {
         let path = state.join(BOOK);
         let book = book_at(&path);
-        Accounts { secrets, path, book: Mutex::new(book), refresher, refreshing: Mutex::new(()), broken: Mutex::default(), on_broken: Mutex::default() }
+        Accounts { secrets, path, book: Mutex::new(book), offered: Mutex::default(), refresher, refreshing: Mutex::new(()), receiving: Mutex::new(()), broken: Mutex::default(), on_broken: Mutex::default() }
     }
 
     pub fn on_broken(&self, report: Box<dyn Fn(Value) + Send>) {
@@ -429,11 +433,12 @@ impl Accounts {
             let _ = self.secrets.delete(&id);
             return Err(e);
         }
-        let account = json!({ "id": id, "agent": kind.agent(), "kind": kind.name(), "label": label.unwrap_or(kind.name()), "added_at": now(), "holder": kind.held().then_some(me), "program": program });
+        let version = book["version"].as_u64().unwrap_or(0) + 1;
+        let account = json!({ "id": id, "agent": kind.agent(), "kind": kind.name(), "label": label.unwrap_or(kind.name()), "added_at": now(), "holder": kind.held().then_some(me), "program": program, "since": version });
         let mut own = kept;
         own.push(account.clone());
         book["own"] = json!(own);
-        book["version"] = json!(book["version"].as_u64().unwrap_or(0) + 1);
+        book["version"] = json!(version);
         self.save(&book)?;
         drop(book);
         Ok(json!({ "account": account, "replaced": replaced }))
@@ -504,6 +509,16 @@ impl Accounts {
         peers.iter().filter(|peer| book["delivered"][peer.as_str()].as_u64() != Some(version)).cloned().collect()
     }
 
+    pub fn offered(&self, peer: &str, version: u64) {
+        self.offered.lock().unwrap_or_else(|p| p.into_inner()).insert(peer.to_string(), version);
+    }
+
+    fn sent(&self, peer: &str, since: u64) -> bool {
+        let delivered = self.book()["delivered"][peer].as_u64();
+        let offered = self.offered.lock().unwrap_or_else(|p| p.into_inner()).get(peer).copied();
+        delivered.max(offered).is_some_and(|version| version >= since)
+    }
+
     pub fn delivered(&self, peer: &str, version: u64) {
         let mut book = self.book();
         book["delivered"][peer] = json!(version);
@@ -521,6 +536,7 @@ impl Accounts {
                 _ => return Err(bad(format!("a {} account without its {}", kind.name(), if kind.held() { "holder" } else { "secret" }))),
             }
         }
+        let _one_at_a_time = self.receiving.lock().unwrap_or_else(|p| p.into_inner());
         let mut received = self.received().map_err(|why| KmuxError::new("failed", why))?;
         if received.get(source).and_then(|s| s["version"].as_u64()).is_some_and(|v| v > version) {
             return Ok(json!({ "version": received[source]["version"] }));
@@ -535,6 +551,7 @@ impl Accounts {
     }
 
     pub fn prune(&self, trusted: &BTreeSet<String>, me_revoked: bool) -> Result<bool, String> {
+        let one_at_a_time = self.receiving.lock().unwrap_or_else(|p| p.into_inner());
         let listed: BTreeSet<String> = self.listed().map(|listed| listed.keys().cloned().collect()).unwrap_or_default();
         let changed = match me_revoked {
             true => {
@@ -555,6 +572,8 @@ impl Accounts {
                 gone
             }
         };
+        drop(one_at_a_time);
+        self.offered.lock().unwrap_or_else(|p| p.into_inner()).retain(|peer, _| trusted.contains(peer));
         let mut book = self.book();
         let delivered = book["delivered"].as_object().cloned().unwrap_or_default();
         let kept: Map = delivered.iter().filter(|(peer, _)| trusted.contains(peer.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -606,6 +625,15 @@ impl Accounts {
         own.or_else(|| self.listed().ok()?.values().flat_map(|set| set["accounts"].as_array().cloned().unwrap_or_default()).find(|a| a["id"] == account).and_then(|a| string(&a, "holder").map(String::from)))
     }
 
+    pub fn token_for(&self, peer: &str, account: &str, previous: Option<&str>) -> Result<Value, KmuxError> {
+        if let Some(held) = self.own().into_iter().find(|a| a["id"] == account) {
+            if !self.sent(peer, held["since"].as_u64().unwrap_or(0)) {
+                return Err(KmuxError::new("refused", format!("the account {account} wasn't given to that machine")));
+            }
+        }
+        self.token(account, previous)
+    }
+
     pub fn token(&self, account: &str, previous: Option<&str>) -> Result<Value, KmuxError> {
         let Some(held) = self.own().into_iter().find(|a| a["id"] == account && a["kind"] == Kind::CodexChatgpt.name()) else {
             return Err(KmuxError::new("not_found", format!("no Codex account {account} is held here: it was removed")));
@@ -647,7 +675,7 @@ impl Accounts {
     }
 }
 
-pub const COMMAND: &str = "accounts";
+pub const COMMAND: &str = kanna_net::ACCOUNTS;
 
 const SUPPLY_EVERY: Duration = Duration::from_secs(60);
 
@@ -679,6 +707,16 @@ fn peers(status: &Value) -> Peers {
             }
             _ => {}
         }
+    }
+    for vm in status["cloud"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(name)) = (string(vm, "key"), string(vm, "name")) {
+            found.names.insert(key.to_string(), name.to_string());
+            found.trusted.insert(key.to_string());
+        }
+    }
+    if let Some(home) = status["tenant"]["devices"][0].as_str() {
+        found.names.insert(home.to_string(), "owner".to_string());
+        found.trusted.insert(home.to_string());
     }
     found
 }
@@ -732,6 +770,19 @@ impl Service {
     pub fn install(self: &Arc<Self>, core: &CoreHandle) {
         let service = self.clone();
         core.add_command(COMMAND, std::rc::Rc::new(move |args, responder| service.local(args, responder)));
+    }
+
+    pub fn supply_now(&self, peer: &str) -> Result<(), String> {
+        let caller = self.caller.as_ref().ok_or("this daemon has no endpoint")?;
+        if self.accounts.version() == 0 {
+            return Ok(());
+        }
+        let mut payload = self.accounts.payload()?;
+        let version = payload["version"].as_u64().unwrap_or(0);
+        payload["action"] = json!("supply");
+        caller.call(peer, COMMAND, payload).map_err(|error| error.message)?;
+        self.accounts.delivered(peer, version);
+        Ok(())
     }
 
     pub fn withdraw(&self, host: &str) -> Option<bool> {
@@ -822,20 +873,7 @@ impl Service {
         let _ = std::thread::Builder::new().name("kanna.accounts.peer".into()).spawn(move || {
             let id = request.get("id").cloned().unwrap_or(Value::Null);
             let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
-            let result = match string(&args, "action") {
-                Some("supply") => {
-                    let peers = service.peers();
-                    match peers.names.iter().find(|(key, name)| **name == from && peers.trusted.contains(*key)) {
-                        Some((source, _)) => service.accounts.supply(source, &args, &peers.trusted),
-                        None => Err(KmuxError::new("unpaired", format!("{from} isn't one of your machines"))),
-                    }
-                }
-                Some("token") => match string(&args, "account") {
-                    Some(account) => service.accounts.token(account, string(&args, "previous")).map(|tokens| json!({ "tokens": tokens })),
-                    None => Err(bad("accounts token needs an account")),
-                },
-                _ => Err(KmuxError::new("refused", "your other machines may only supply accounts or ask for a Codex token")),
-            };
+            let result = answer(&service.accounts, &service.peers(), &from, &args);
             reply(match result {
                 Ok(fields) => {
                     let mut answer = json!({ "id": id, "ok": true });
@@ -847,6 +885,26 @@ impl Service {
                 Err(error) => json!({ "id": id, "ok": false, "error": { "code": error.code, "message": error.message } }),
             });
         });
+    }
+}
+
+fn answer(accounts: &Accounts, peers: &Peers, from: &str, args: &Value) -> Result<Value, KmuxError> {
+    let action = string(args, "action");
+    if !matches!(action, Some("supply" | "token")) {
+        return Err(KmuxError::new("refused", "your other machines may only supply accounts or ask for a Codex token"));
+    }
+    if peers.me_revoked {
+        return Err(KmuxError::new("revoked", "this machine is revoked from your machines"));
+    }
+    let Some((source, _)) = peers.names.iter().find(|(key, name)| **name == from && peers.trusted.contains(*key)) else {
+        return Err(KmuxError::new("unpaired", format!("{from} isn't one of your machines")));
+    };
+    match action {
+        Some("supply") => accounts.supply(source, args, &peers.trusted),
+        _ => {
+            let account = string(args, "account").ok_or_else(|| bad("accounts token needs an account"))?;
+            accounts.token_for(source, account, string(args, "previous")).map(|tokens| json!({ "tokens": tokens }))
+        }
     }
 }
 
@@ -887,6 +945,7 @@ fn supply(service: std::sync::Weak<Service>, woken: Receiver<()>) {
             };
             let version = payload["version"].as_u64().unwrap_or(0);
             payload["action"] = json!("supply");
+            service.accounts.offered(&peer, version);
             match caller.call(&peer, COMMAND, payload) {
                 Ok(_) => {
                     service.accounts.delivered(&peer, version);
@@ -1339,6 +1398,82 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&mac);
     }
 
+    fn roster() -> Value {
+        json!({ "peers": [
+            { "key": "mac-key", "name": "mac", "me": true, "trusted": true, "revoked": false },
+            { "key": "vm-key", "name": "vm", "me": false, "trusted": true, "revoked": false },
+            { "key": "new-key", "name": "new", "me": false, "trusted": true, "revoked": false },
+            { "key": "gone-key", "name": "gone", "me": false, "trusted": false, "revoked": true },
+            { "key": "twin-1", "name": "twin", "me": false, "trusted": false, "revoked": false },
+            { "key": "twin-2", "name": "twin", "me": false, "trusted": false, "revoked": false },
+        ] })
+    }
+
+    fn code(reply: Result<Value, KmuxError>) -> String {
+        reply.map(|fields| panic!("it was served: {fields}")).unwrap_err().code.to_string()
+    }
+
+    #[test]
+    fn a_token_goes_only_to_a_trusted_machine_that_was_given_the_account() {
+        let mac = folder("token-gate");
+        let (holder, calls, id) = holder(&mac, false, Duration::ZERO, now() + 3600);
+        let machines = peers(&roster());
+        let token = json!({ "action": "token", "account": id });
+        holder.delivered("vm-key", holder.version());
+        holder.delivered("gone-key", holder.version());
+        holder.delivered("twin-1", holder.version());
+
+        let served = answer(&holder, &machines, "vm", &token).unwrap();
+        assert!(access(&served["tokens"]).starts_with("ey"));
+        assert_eq!(code(answer(&holder, &machines, "stranger", &token)), "unpaired");
+        assert_eq!(code(answer(&holder, &machines, "gone", &token)), "unpaired", "a delivery record doesn't outlast a revocation");
+        assert_eq!(code(answer(&holder, &machines, "twin", &token)), "unpaired", "two keys under a name are neither trusted");
+        assert_eq!(code(answer(&holder, &machines, "new", &token)), "refused", "trusted, but it was never given the account");
+
+        holder.offered("new-key", holder.version());
+        assert!(answer(&holder, &machines, "new", &token).is_ok(), "the supply is on its way: the peer may already hold it");
+        assert_eq!(code(answer(&holder, &machines, "stranger", &json!({ "action": "supply", "version": 9, "accounts": [] }))), "unpaired");
+        assert_eq!(code(answer(&holder, &machines, "vm", &json!({ "action": "add" }))), "refused");
+        assert_eq!(code(answer(&holder, &machines, "vm", &json!({ "action": "token" }))), "bad_request");
+
+        let mut revoked = roster();
+        revoked["peers"][0]["revoked"] = json!(true);
+        assert_eq!(code(answer(&holder, &peers(&revoked), "vm", &token)), "revoked", "a revoked holder hands out nothing");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&mac);
+    }
+
+    #[test]
+    fn a_machine_behind_on_the_book_keeps_what_it_was_given_and_only_that() {
+        let mac = folder("token-behind");
+        let (holder, _, id) = holder(&mac, false, Duration::ZERO, now() + 3600);
+        let machines = peers(&roster());
+        holder.delivered("vm-key", holder.version());
+        holder.add(Kind::ClaudeApiKey, "sk-ant-api03-x", None, None, "mac-key").unwrap();
+        assert!(answer(&holder, &machines, "vm", &json!({ "action": "token", "account": id })).is_ok(), "a newer account for another agent takes nothing away");
+
+        let replaced = holder.add(Kind::CodexChatgpt, &login(now() + 3600), None, None, "mac-key").unwrap();
+        let newer = replaced["account"]["id"].as_str().unwrap();
+        assert_eq!(code(answer(&holder, &machines, "vm", &json!({ "action": "token", "account": newer }))), "refused");
+        assert_eq!(code(answer(&holder, &machines, "vm", &json!({ "action": "token", "account": id }))), "not_found", "the replaced one is gone for everyone");
+        holder.delivered("vm-key", holder.version());
+        assert!(answer(&holder, &machines, "vm", &json!({ "action": "token", "account": newer })).is_ok());
+        let _ = std::fs::remove_dir_all(&mac);
+    }
+
+    #[test]
+    fn an_account_from_before_the_since_mark_counts_any_delivery() {
+        let mac = folder("token-old-book");
+        let (holder, _, id) = holder(&mac, false, Duration::ZERO, now() + 3600);
+        holder.book()["own"][0].as_object_mut().unwrap().remove("since");
+        let machines = peers(&roster());
+        let token = json!({ "action": "token", "account": id });
+        assert_eq!(code(answer(&holder, &machines, "vm", &token)), "refused");
+        holder.delivered("vm-key", 1);
+        assert!(answer(&holder, &machines, "vm", &token).is_ok());
+        let _ = std::fs::remove_dir_all(&mac);
+    }
+
     #[test]
     fn a_new_account_replaces_the_agent_s_old_one() {
         let mac = folder("replace");
@@ -1616,6 +1751,24 @@ pub(crate) mod tests {
         fn delete(&self, name: &str) -> Result<(), String> {
             self.0.delete(name)
         }
+    }
+
+    #[test]
+    fn secrets_written_at_once_all_land_whole() {
+        let files = Arc::new(Files::new(folder("together").join(SECRETS)));
+        let writers: Vec<_> = (0..8)
+            .map(|n| {
+                let files = files.clone();
+                std::thread::spawn(move || (0..50).map(|_| files.write("one", &n.to_string().repeat(4096))).collect::<Vec<_>>())
+            })
+            .collect();
+        for writer in writers {
+            for written in writer.join().unwrap() {
+                written.unwrap();
+            }
+        }
+        let kept = files.read("one").unwrap().unwrap();
+        assert!(kept.len() == 4096 && kept.chars().all(|c| Some(c) == kept.chars().next()), "{} bytes", kept.len());
     }
 
     #[test]

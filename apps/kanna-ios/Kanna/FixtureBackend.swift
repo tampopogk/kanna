@@ -18,9 +18,13 @@ final class FixtureBackend: Backend {
     private let writerFails: Bool
     private var unseen: Set<String> = []
     private let slowDial = UserDefaults.standard.bool(forKey: "slowDial")
+    private var slowAnswer = UserDefaults.standard.bool(forKey: "slowAnswer")
+    private var connects = 0
     private var missed = false
     private var written = 0
     private var paths: [LinkPath]
+    private let statsSteps = UserDefaults.standard.bool(forKey: "statsSteps")
+    private var statsAsked = 0
 
     private static let machine = Paired(name: "iphone-fix1", machine: "studio", key: "fixture", addrs: [])
 
@@ -31,6 +35,7 @@ final class FixtureBackend: Backend {
         busy = planner == "busy"
         statuses = ["kanna": planner == "busy" ? "elsewhere" : "idle", "kmux": "not_running"]
         let defaults = UserDefaults.standard
+        down = defaults.bool(forKey: "gone")
         writerSeconds = defaults.bool(forKey: "slowWriter") ? nil : defaults.bool(forKey: "writerFails") ? 8 : 3
         emptyQuiz = defaults.bool(forKey: "emptyQuiz")
         writerFails = defaults.bool(forKey: "writerFails")
@@ -63,6 +68,11 @@ final class FixtureBackend: Backend {
     func connect(to machine: Reach?) async throws -> Hello {
         if down, slowDial { try? await Task.sleep(for: .seconds(4)) }
         if down { throw Refused(code: "unreachable", message: "down") }
+        connects += 1
+        if slowAnswer, connects > 1 {
+            slowAnswer = false
+            try? await Task.sleep(for: .seconds(19))
+        }
         let name = machine?.name ?? "studio"
         guard ups[name] == true else { throw Refused(code: "unreachable", message: "Can't reach \(name)") }
         linked = name
@@ -120,6 +130,24 @@ final class FixtureBackend: Backend {
     }
 
     func stats(repo: String) async throws -> StatsPage {
+        var page = statsReply()
+        guard statsSteps else { return page }
+        statsAsked += 1
+        switch statsAsked {
+        case 1: page.status = "Updating: measuring code, 3 of 14 commits"
+        case 2:
+            page.sections = []
+            page.status = "Updating: running coverage"
+        default: return page
+        }
+        Task {
+            await wait(4)
+            onNotice?(.stats(repo: repo))
+        }
+        return page
+    }
+
+    private func statsReply() -> StatsPage {
         StatsPage(days: Self.days(), sections: [
             StatsSection(id: "quiz", title: "Quiz", note: "what you know of the code", tiles: [
                 StatsTile(id: "right", label: "Answers right, last 30 days", value: 72.4, unit: "%", note: "of 85 answers", span: 3, chart: StatsChart(kind: "line", values: Self.wave(70, 5), max: 100, what: "of the answers in the 30 days before")),

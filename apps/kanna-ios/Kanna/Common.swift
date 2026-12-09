@@ -39,6 +39,10 @@ struct OfflineDot: View {
     var body: some View { Circle().fill(K.bad).frame(width: 10, height: 10) }
 }
 
+struct ConnectingDot: View {
+    var body: some View { Circle().strokeBorder(K.muted, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2])).frame(width: 10, height: 10) }
+}
+
 struct Chip: View {
     var path: LinkPath
     var on = false
@@ -48,6 +52,7 @@ struct Chip: View {
         case .lan: ("circle.fill", "Direct · LAN")
         case .net: ("circle.fill", "Direct · internet")
         case .relay: ("point.3.connected.trianglepath.dotted", "Relayed")
+        case .connecting: ("arrow.triangle.2.circlepath", "Connecting…")
         case .off: ("wifi.slash", "Offline")
         }
     }
@@ -56,7 +61,7 @@ struct Chip: View {
         HStack(spacing: 5) {
             Image(systemName: content.0)
                 .font(.system(size: path == .lan || path == .net ? 7 : 11, weight: .semibold))
-                .foregroundStyle(path == .lan || path == .net ? K.ok : path == .relay ? K.machine : K.bad)
+                .foregroundStyle(path == .lan || path == .net ? K.ok : path == .relay ? K.machine : path == .connecting ? K.muted : K.bad)
             Text(content.1)
         }
         .font(.system(size: 12, weight: .medium))
@@ -78,7 +83,7 @@ struct ChipButton: View {
         Button { store.showChipPop.toggle() } label: { Chip(path: store.plannerPath, on: store.showChipPop) }
             .buttonStyle(.plain)
             .accessibilityIdentifier("chip")
-            .accessibilityValue(store.checking ? "checking" : "live")
+            .accessibilityValue(store.live ? "live" : store.connecting ? "connecting" : "offline")
     }
 }
 
@@ -92,6 +97,7 @@ struct ConnectionPop: View {
         case .lan: "Direct · LAN"
         case .net: "Direct · internet"
         case .relay: "Relayed"
+        case .connecting: "Connecting"
         case .off: "Offline"
         }
     }
@@ -101,7 +107,8 @@ struct ConnectionPop: View {
         case .lan: "On the same network as this phone, with nothing between you."
         case .net: "A direct path across the internet, encrypted end to end."
         case .relay: "Through your relay, encrypted end to end: it passes bytes on and can't read them."
-        case .off: store.noNetwork ? "This phone has no network." : "It may be asleep. Last seen \(store.asOf)."
+        case .connecting: store.lastSeen == nil ? "Reaching it. What you write is sent once connected." : "Reaching it again. What you see is from \(store.asOf), and what you write is sent once connected."
+        case .off: store.noNetwork ? "This phone has no network." : store.timedOut ? "No answer in 20 s. It may be asleep. Last seen \(store.asOf)." : "It may be asleep. Last seen \(store.asOf)."
         }
     }
 
@@ -109,7 +116,7 @@ struct ConnectionPop: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("\(machine) · \(title)").font(.system(size: 15, weight: .semibold))
             Text(about).font(.system(size: 13.5)).foregroundStyle(K.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
-            if store.plannerPath != .off {
+            if store.live {
                 KeyValue(key: "Round trip", value: "\(store.milliseconds(machine)) ms")
                 KeyValue(key: "Direct path", value: store.plannerPath == .relay ? "Trying" : "In use")
             }
@@ -156,6 +163,8 @@ struct PlannerSub: View {
             HStack(spacing: 6) {
                 if store.offline {
                     Text("Planner · last seen \(store.asOf)")
+                } else if store.connecting, store.slow {
+                    ConnectingDot(); Text("Planner · connecting")
                 } else {
                     switch store.repo.planner {
                     case .idle: Dot(status: .idle); Text("Planner · idle")
@@ -230,7 +239,7 @@ extension View {
 
     func offlineSub(_ store: Store, _ fallback: String? = nil) -> some View {
         repoNav {
-            if store.offline { Text("As of \(store.asOf)") } else if let fallback { Text(fallback) }
+            if !store.live, store.offline || store.slow { Text("As of \(store.asOf)") } else if let fallback { Text(fallback) }
         }
     }
 }
@@ -238,12 +247,17 @@ extension View {
 struct OfflineBanner: View {
     @Environment(Store.self) private var store
     var detail: String?
+    var connectingDetail: String?
 
     var body: some View {
         if store.offline {
             Banner(icon: "wifi.slash", color: K.bad, background: K.badTint,
                    title: store.noNetwork ? "No network" : "Can't reach \(store.repo.plannerMachine)",
                    detail: detail ?? (store.noNetwork ? "This phone is offline. What you write waits." : "Last seen \(store.asOf). It may be asleep."))
+        } else if store.connecting, store.slow {
+            Banner(icon: "arrow.triangle.2.circlepath", color: K.muted, background: K.panel,
+                   title: "Connecting to \(store.repo.plannerMachine)",
+                   detail: connectingDetail ?? (store.lastSeen == nil ? "What you write is sent once connected." : "Showing what it had at \(store.asOf). What you write is sent once connected."))
         }
     }
 }
@@ -374,6 +388,7 @@ struct ReceiptLine: View {
         case .waitingPlanner: (true, "Waiting for the planner")
         case .waitingStart: (true, "Waits until it starts")
         case .waitingMachine(let m): (true, "Sends when \(m) is back")
+        case .waitingLink: (true, "Sends once connected")
         case .dayOld: (true, "A day old, not sent")
         }
     }
@@ -529,8 +544,12 @@ struct RepoRow: View {
     var check = false
     @Environment(Store.self) private var store
 
+    private var current: Bool { repo.plannerKey == store.repo.plannerKey }
+    private var down: Bool { current ? store.offline : repo.down }
+
     private var line: String {
-        if repo.down { return "Offline · \(repo.plannerMachine) last seen \(repo.lastSeen)" }
+        if current, store.connecting { return "Connecting to \(repo.plannerMachine)" }
+        if down { return "Offline · \(repo.plannerMachine) last seen \(current ? store.asOf : repo.lastSeen)" }
         if case .working(let d) = repo.planner {
             let m = Int(Date().timeIntervalSince(d)) / 60
             return m > 0 ? "Working · \(m)m" : "Working"
@@ -540,8 +559,10 @@ struct RepoRow: View {
 
     var body: some View {
         Row(title: repo.name, sub: AttributedString(line)) {
-            if repo.down {
+            if down {
                 OfflineDot()
+            } else if current, store.connecting {
+                ConnectingDot()
             } else {
                 switch repo.planner {
                 case .idle: Dot(status: .idle)

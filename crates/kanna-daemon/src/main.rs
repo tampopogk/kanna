@@ -9,11 +9,15 @@ mod agent_stats;
 mod agents;
 mod app_link;
 mod builds;
+mod build_queue;
 mod cli;
 mod guests;
+mod holder;
 mod instance_move;
+mod ios_apps;
 mod tasks;
 mod db;
+mod exits;
 mod desk_news;
 mod host;
 mod keeper;
@@ -40,6 +44,7 @@ mod stats;
 mod quality;
 mod coverage;
 mod reader;
+mod run_notice;
 mod runtime;
 mod runs;
 mod schedule;
@@ -59,6 +64,8 @@ mod store;
 mod stacks;
 mod task_events;
 mod task_scripts;
+mod pipelines;
+mod usage;
 mod terminals;
 mod transfer;
 mod toasts;
@@ -69,7 +76,7 @@ use kanna_mux::json::{Map, Value};
 use host::Host;
 use kanna_build::Build;
 use kanna_mux::json::json;
-use kanna_mux::{Brand, Core, Instance, SocketServer, DEFAULT_NAME};
+use kanna_mux::{Brand, Core, Hold, Instance, SocketServer, DEFAULT_NAME};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -98,6 +105,16 @@ serves on that listening socket, which the app keeps, instead of binding one.
 const APP_TIMEOUT: Duration = Duration::from_secs(10);
 
 const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+const HOLDER_PROBE_WAIT: Duration = Duration::from_secs(2);
+
+const HOLDER_GRACE: Duration = Duration::from_secs(15);
+
+const STEP_DOWN_WAIT: Duration = Duration::from_secs(10);
+
+const KILL_WAIT: Duration = Duration::from_secs(3);
+
+const SOCKET_CHECK: Duration = Duration::from_secs(2);
 const LISTEN_FD: &str = "KANNA_LISTEN_FD";
 
 const STOP_GRACE: libc::c_uint = 5;
@@ -117,16 +134,18 @@ enum Shutdown {
 pub enum Event {
     Request(Value, Box<dyn FnOnce(Value) + Send>),
     Output { terminal: String, serial: u64 },
+    Typed { terminal: String },
     Drained { terminal: String, serial: u64 },
     Status { terminal: String, serial: u64, status: Option<&'static str>, ended: bool },
     TooOld { terminal: String, serial: u64, why: String },
+    Moved { terminal: String, serial: u64, session: String },
     Reported { terminal: String, serial: u64, kept: reports::Kept },
     Unreported { terminal: String },
     Stacks { seen: Vec<stacks::Seen> },
     Heads,
     Turn { token: u64 },
     Merged { task: String, merge: desk_news::Merge },
-    Diff { id: String, diff: Value },
+    Diff { id: String, diff: diffs::Loaded },
     DiffUpdating { id: String },
     Log { id: String, log: Value },
     File { id: String, read: files::Read },
@@ -136,8 +155,11 @@ pub enum Event {
     KeeperReadable,
     KeeperHeard,
     KeeperLost(String),
+    SessionLeft(i32),
+    Exited(Vec<i32>),
     AppHello { conn: u64, hello: Value, out: Outbox, stream: UnixStream, remote: Option<String> },
     AppCaughtUp { conn: u64 },
+    AppDrained { conn: u64 },
     AppBehind { conn: u64, queued: usize },
     AppUsed { conn: u64, terminal: String },
     AppMessage { conn: u64, message: Value },
@@ -148,6 +170,8 @@ pub enum Event {
     AccountBroken(Value),
     AccountUnreadable(Value),
     Replica { token: u64, reply: Result<Value, String> },
+    SocketRebound,
+    SocketLost(String),
     Quit(i32),
     Shutdown(String),
 }
@@ -157,26 +181,30 @@ impl Event {
         match self {
             Event::Request(..) => "loop.request",
             Event::Output { .. } => "loop.output",
+            Event::Typed { .. } => "loop.typed",
             Event::Drained { .. } => "loop.drained",
             Event::Status { .. } => "loop.status",
-            Event::TooOld { .. } => "loop.status",
+            Event::TooOld { .. } | Event::Moved { .. } => "loop.status",
             Event::Reported { .. } | Event::Unreported { .. } => "loop.reported",
-            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } => "loop.tasks",
+            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } | Event::Exited(_) => "loop.tasks",
             Event::Diff { .. } | Event::DiffUpdating { .. } => "loop.diff",
             Event::Log { .. } => "loop.log",
             Event::File { .. } => "loop.file",
             Event::Serial(_) => "loop.serial",
             Event::Sampled(_) => "loop.stats",
             Event::Covered(_) => "loop.coverage",
-            Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) => "loop.keeper",
-            Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
+            Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) | Event::SessionLeft(_) => "loop.keeper",
+            Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppDrained { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
             Event::AppMessage { .. } => "loop.app.message",
             Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
+            Event::SocketRebound | Event::SocketLost(_) => "loop.socket",
             Event::Quit(_) | Event::Shutdown(_) => "loop.stop",
         }
     }
 }
+
+const PANICKED: i32 = 101;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -193,9 +221,13 @@ fn main() {
         }
     }
     let unstamped = std::panic::take_hook();
+    let main_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
         eprint!("{} ", stamp());
-        unstamped(info)
+        unstamped(info);
+        if std::thread::current().id() == main_thread {
+            std::process::exit(PANICKED);
+        }
     }));
     match run() {
         Ok(()) => {}
@@ -244,11 +276,14 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let state_dir = env_path("KANNA_STATE_DIR").unwrap_or_else(|| socket.parent().map(Path::to_path_buf).unwrap_or_default());
+    if let Some(refusal) = [Some(state_dir.as_path()), socket.parent()].into_iter().flatten().find_map(|folder| build.refusal(folder)) {
+        return Err(refusal);
+    }
     if let Ok(helper) = std::env::current_exe() {
         tasks::serve_codex_remotely(&helper, &state_dir);
     }
     std::fs::create_dir_all(&state_dir).map_err(|e| format!("can't make {}: {e}", state_dir.display()))?;
-    let (_lock, waited) = lock(&state_dir)?;
+    let (_lock, waited) = lock(&state_dir, &socket)?;
     let marker = state_dir.join(SHUTDOWN_MARKER);
     if marker.exists() && (waited || started_before(&marker)) {
         log!("kanna-daemon: the daemon before it shut this Kanna down while it waited; not starting");
@@ -271,7 +306,7 @@ fn run() -> Result<(), String> {
     let retired = instance_move::settle(&state_dir, &socket)?;
     let socket = kanna_build::own_socket(&given);
     let socket_path = socket.to_string_lossy().into_owned();
-    let db = Rc::new(db::Db::open(&state_dir));
+    let db = Rc::new(db::Db::open(&state_dir).map_err(|error| format!("can't keep the records in {}: {error}", state_dir.display()))?);
     if let Some(old) = &retired {
         if let Err(error) = db.keep_from_moved(old) {
             log!("kanna-daemon: couldn't keep the windows of {}: {error}", old.display());
@@ -300,7 +335,7 @@ fn run() -> Result<(), String> {
     server.take_over(HELLO, app_link::takeover(events.clone(), wire.clone()));
     let build_callers: builds::Callers = Default::default();
     server.take_over(builds::OPEN, builds::takeover(build_callers.clone()));
-    let server = std::mem::ManuallyDrop::new(server);
+    let server = Arc::new(std::mem::ManuallyDrop::new(server));
     match inherited_listener()? {
         Some(listener) => server.start_with(listener),
         None => server.start(),
@@ -316,7 +351,7 @@ fn run() -> Result<(), String> {
         }
     };
     log!("kanna-daemon: using the keeper of {} (pid {})", state_dir.display(), keeper.pid());
-    let store = match Store::open(&state_dir) {
+    let store = match Store::open(&state_dir, db.clone()) {
         Ok(store) => store,
         Err(error) => {
             server.stop();
@@ -379,8 +414,7 @@ fn run() -> Result<(), String> {
         let program = detector.program(&terminal)?;
         Some(match program.agent.as_str() {
             "claude" => {
-                let config = kanna_detect::program::environment(program.pid, "CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).unwrap_or_else(|| agents::home().join(".claude"));
-                messages::Channel::Claude(messages::inbox(&config, program.pid))
+                messages::Channel::Claude(messages::inbox(&messages::claude_config(program.pid), program.pid))
             }
             "codex" => messages::Channel::Codex(messages::codex_socket(&detector.argv(&terminal))),
             "antigravity" => messages::Channel::Other("agy".to_string()),
@@ -394,8 +428,30 @@ fn run() -> Result<(), String> {
     let (trees, run) = (Rc::downgrade(&detector), run_of.clone());
     *tasks.background.borrow_mut() = Some(Box::new(move |pane| {
         let program = trees.upgrade()?.program(&run(pane)?)?;
-        kanna_detect::agents::idle_with_background(&program.agent).then(|| kanna_detect::program::background(program.pid))
+        kanna_detect::agents::idle_with_background(&program.agent).then(|| {
+            let job = (program.agent == "claude").then(|| messages::parked_job(&messages::claude_config(program.pid), program.pid)).flatten().and_then(Result::ok);
+            let mut found = kanna_detect::program::background(program.pid);
+            found.extend(job.map(|job| kanna_detect::program::background(job.pid)).unwrap_or_default());
+            found
+        })
     }));
+    let (parking, run) = (Rc::downgrade(&detector), run_of.clone());
+    *tasks.parked_job.borrow_mut() = Some(Box::new(move |pane| {
+        let program = parking.upgrade()?.program(&run(pane)?)?;
+        if program.agent != "claude" {
+            return None;
+        }
+        let job = messages::parked_job(&messages::claude_config(program.pid), program.pid)?.ok()?;
+        let command = kanna_detect::program::command_of(&program);
+        let env = kanna_detect::program::environ(program.pid);
+        let id = job.id.clone();
+        let stop: tasks::StopJob = Box::new(move || messages::stop_job(&command, &env, &job));
+        Some((id, stop))
+    }));
+    match exits::watch(events.clone()) {
+        Ok(exits) => *tasks.exits.borrow_mut() = Some(Box::new(exits)),
+        Err(error) => log!("kanna-daemon: can't watch processes exit, so a turn doesn't wait for its agent's background work: {error}"),
+    }
     let argvs = Rc::downgrade(&detector);
     *tasks.permissions.borrow_mut() = Some(Box::new(move |pane| messages::permissions(&argvs.upgrade()?.argv(&run_of(pane)?))));
     let projects = Rc::new(projects::Projects::new(db.clone(), std::env::var_os("HOME").map(std::path::PathBuf::from), Some(projects::repos())));
@@ -433,6 +489,16 @@ fn run() -> Result<(), String> {
             queue.task_closed(task);
         }
     }));
+    let staging = Rc::downgrade(&runs);
+    *tasks.run_of.borrow_mut() = Some(Box::new(move |task| staging.upgrade().and_then(|runs| runs.stage_of(task))));
+    let heeding = wire.clone();
+    *runs.heed.borrow_mut() = Some(Box::new(move |terminal| heeding.heed(terminal)));
+    let waking = Rc::downgrade(&runs);
+    tasks.on_worker(Box::new(move || {
+        if let Some(runs) = waking.upgrade() {
+            runs.wake();
+        }
+    }));
     let (stopping, starting) = (Rc::downgrade(&runs), Rc::downgrade(&runs));
     *tasks.on_stop.borrow_mut() = Some(Box::new(move |task| {
         if let Some(runs) = stopping.upgrade() {
@@ -459,6 +525,8 @@ fn run() -> Result<(), String> {
     scheduler.watch_deliveries(&tasks);
     let guests = guests::Guests::new(&state_dir);
     guests.install(&core);
+    builds::install(&state_dir, &core, build_callers.clone());
+    ios_apps::install(&state_dir, &core, build_callers.clone());
     if cfg!(target_os = "macos") {
         guests.start();
     }
@@ -517,6 +585,21 @@ fn run() -> Result<(), String> {
             match sending.upgrade() {
                 Some(machines) => machines.transfer(peer, id, args, path, done),
                 None => done(Err("the daemon is stopping".into())),
+            }
+        }));
+    }
+    if let Some(machines) = &machines {
+        let vouching = Rc::downgrade(machines);
+        *tasks.vouch.borrow_mut() = Some(Box::new(move |pinned, voucher, name, addrs| {
+            let machines = vouching.upgrade().ok_or("the daemon is stopping")?;
+            machines.vouch(pinned, voucher, name, addrs).map(|vouched| vouched["key"].as_str().unwrap_or_default().to_string())
+        }));
+        let supplying = accounts.clone();
+        *tasks.supply.borrow_mut() = Some(Arc::new(move |key| supplying.supply_now(key)));
+        let withdrawing = Rc::downgrade(machines);
+        *tasks.unvouch.borrow_mut() = Some(Box::new(move |key| {
+            if let Some(machines) = withdrawing.upgrade() {
+                machines.withdraw_voucher(key);
             }
         }));
     }
@@ -608,6 +691,7 @@ fn run() -> Result<(), String> {
     tasks.repair_comment_targets();
     tasks.settle_statuses();
     tasks.close_ended_planners();
+    tasks.resume_lost();
     if let Err(error) = keeper.watch() {
         server.stop();
         terminals.shutdown();
@@ -649,7 +733,16 @@ fn run() -> Result<(), String> {
             app.status(pane, core.pane(pane).and_then(|p| p.status().map(String::from)).as_deref());
         }
     }));
-    let _phone = phone::Phone::install(&core, db.clone(), tasks.clone(), quiz.clone(), machines.as_ref().and_then(|m| m.caller()), app.clone());
+    let phone = phone::Phone::install(&core, db.clone(), tasks.clone(), quiz.clone(), machines.as_ref().and_then(|m| m.caller()), app.clone());
+    let (stats_link, stats_phone) = (Rc::downgrade(&app), Rc::downgrade(&phone));
+    *stats.on_change.borrow_mut() = Some(Box::new(move |repo| {
+        if let Some(app) = stats_link.upgrade() {
+            app.stats_changed(repo);
+        }
+        if let Some(phone) = stats_phone.upgrade() {
+            phone.stats_changed(repo);
+        }
+    }));
     if let Some(machines) = &machines {
         let machines = Rc::downgrade(machines);
         *app.machine.borrow_mut() = Some(Box::new(move || machines.upgrade().map_or(Value::Null, |m| m.machine())));
@@ -695,14 +788,21 @@ fn run() -> Result<(), String> {
     let crashes = Rc::new(crashes::Crashes::new(db.clone(), &state_dir, build.clone()));
     crashes.install(&core);
     let posting = Rc::downgrade(&tasks);
-    *crashes.post.borrow_mut() = Some(Box::new(move |repo, text| posting.upgrade().ok_or_else(|| "the daemon is stopping".to_string())?.post(messages::PLANNER, Some(repo), "kanna", text).map_err(|error| error.message)));
+    *crashes.post.borrow_mut() = Some(Box::new(move |repo, text| posting.upgrade().ok_or_else(|| "the daemon is stopping".to_string())?.post(messages::PLANNER, Some(repo), messages::KANNA, text).map_err(|error| error.message)));
     let banner_link = Rc::downgrade(&app);
     *crashes.show.borrow_mut() = Some(Box::new(move |record| banner_link.upgrade().is_some_and(|app| app.toast(record))));
     crashes.scan();
     let diff_link = Rc::downgrade(&app);
-    *diffs.on_diff.borrow_mut() = Some(Box::new(move |views, payload| {
+    *diffs.on_diff.borrow_mut() = Some(Box::new(move |views, note| {
         if let Some(app) = diff_link.upgrade() {
-            app.diff(views, payload);
+            app.diff(views, note);
+        }
+    }));
+    app.connect_runs(&runs);
+    let run_link = Rc::downgrade(&app);
+    *runs.on_run.borrow_mut() = Some(Box::new(move |views, payload| {
+        if let Some(app) = run_link.upgrade() {
+            app.run(views, payload);
         }
     }));
     let log_link = Rc::downgrade(&app);
@@ -737,11 +837,15 @@ fn run() -> Result<(), String> {
     }));
     let link = Rc::downgrade(&app);
     let screenshot = link.clone();
+    let shelved = Rc::downgrade(&tasks);
     let shooting = machines.as_ref().and_then(|m| m.caller());
     core.add_command(
         "screenshot",
-        Rc::new(move |args, responder| {
+        Rc::new(move |mut args, responder| {
             if let Some(link) = screenshot.upgrade() {
+                if args.get("pane").is_some() {
+                    args["stopped"] = Value::Array(shelved.upgrade().map(|tasks| tasks.stopped_on_shelf()).unwrap_or_default());
+                }
                 screenshot::take(&link, shooting.clone(), args, responder);
             }
         }),
@@ -812,6 +916,8 @@ fn run() -> Result<(), String> {
             }
         })
         .map_err(|e| e.to_string())?;
+    let (stop_watching, watching) = std::sync::mpsc::channel();
+    let socket_watch = watch_socket(server.clone(), events.clone(), watching)?;
     if let Some(owner) = lifeline::watch(events.clone()) {
         log!("kanna-daemon: stops when its owner (pid {owner}, {}) exits", lifeline::OWNER);
     }
@@ -819,6 +925,7 @@ fn run() -> Result<(), String> {
 
     let mut failure = None;
     let mut shutdown: Option<Shutdown> = None;
+    let mut stepping_down = None;
     let begin = |why: &str, shutdown: &mut Option<Shutdown>| {
         if shutdown.is_some() {
             return;
@@ -834,6 +941,10 @@ fn run() -> Result<(), String> {
         let signal = stopping.load(Ordering::SeqCst);
         if signal != 0 {
             log!("kanna-daemon: stopping (signal {signal})");
+            break;
+        }
+        if let Some(why) = stepping_down.take() {
+            log!("kanna-daemon: {why}; stepping down, leaving the terminals in the keeper for the next daemon");
             break;
         }
         if let Some(Shutdown::App(by)) = shutdown {
@@ -922,6 +1033,11 @@ fn run() -> Result<(), String> {
                     app.resync(conn, &terminal);
                 }
             }
+            Event::Typed { terminal } => {
+                if let Some(pane) = terminals.pane_of(&terminal) {
+                    runs.typed(&pane);
+                }
+            }
             Event::Drained { terminal, serial } => {
                 if let Some(code) = terminals.drained(&terminal, serial) {
                     ended(&terminals, &tasks, &app, &terminal, code);
@@ -933,6 +1049,12 @@ fn run() -> Result<(), String> {
                     app.status(&pane, core.pane(&pane).and_then(|p| p.status().map(String::from)).as_deref());
                     tasks.status(&pane, status, ended);
                     runs.status(&pane, ended);
+                    tasks.worker_status(&pane, ended);
+                }
+            }
+            Event::Moved { terminal, serial, session } => {
+                if let Some(pane) = terminals.pane_of(&terminal).filter(|_| terminals.current(&terminal, serial)) {
+                    tasks.moved(&pane, &session);
                 }
             }
             Event::Reported { terminal, serial, kept } => {
@@ -968,7 +1090,7 @@ fn run() -> Result<(), String> {
             }
             Event::Serial(event) => serial.event_in(event),
             Event::Sampled(sampled) => stats.sampled(sampled),
-            Event::Covered(covered) => stats.coverage().covered(covered),
+            Event::Covered(covered) => stats.covered(covered),
             Event::KeeperReadable | Event::KeeperHeard => {
                 let heard = keeper.take();
                 if matches!(event, Event::KeeperReadable) {
@@ -990,6 +1112,8 @@ fn run() -> Result<(), String> {
                     }
                 }
             }
+            Event::SessionLeft(session) => terminals.session_left(session),
+            Event::Exited(pids) => tasks.background_exited(&pids),
             Event::KeeperLost(_) if matches!(shutdown, Some(Shutdown::Keeper(_))) => {
                 log!("kanna-daemon: the keeper stopped");
                 break;
@@ -1019,7 +1143,7 @@ fn run() -> Result<(), String> {
                             args.remove(kanna_net::PEER);
                         }
                     }
-                    if let Some(refused) = machines::refuse_remote(&request).filter(|_| !app.is_here(conn)) {
+                    if let Some(refused) = machines::refuse_link(&request).filter(|_| !app.is_here(conn)) {
                         app.answer_app(conn, refused);
                         continue;
                     }
@@ -1039,6 +1163,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::AppCaughtUp { conn } => app.caught_up(conn),
+            Event::AppDrained { conn } => app.pump(conn),
             Event::AppBehind { conn, queued } => {
                 if app.is_current(conn) {
                     app.fell_behind(conn, queued);
@@ -1077,6 +1202,11 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::Replica { token, reply } => tasks.replied(token, reply),
+            Event::SocketRebound => {
+                log!("kanna-daemon: {} wasn't this daemon's socket any more (removed, or left by a daemon that's gone); bound it again", server.path);
+                app.socket_rebound(server.listener());
+            }
+            Event::SocketLost(why) => stepping_down = Some(why),
             Event::Quit(_) => continue,
             Event::Shutdown(why) => begin(&why, &mut shutdown),
         }
@@ -1085,6 +1215,8 @@ fn run() -> Result<(), String> {
     } });
     core.turn();
 
+    drop(stop_watching);
+    let _ = socket_watch.join();
     let keep_socket = shutdown.is_none() && app.holds_socket();
     app.close();
     layout.flush();
@@ -1107,6 +1239,30 @@ fn run() -> Result<(), String> {
         Some(reason) => Err(format!("{reason}; stopping")),
         None => Ok(()),
     }
+}
+
+fn watch_socket(server: Arc<std::mem::ManuallyDrop<SocketServer>>, events: runtime::Events, stop: std::sync::mpsc::Receiver<()>) -> Result<std::thread::JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("kanna.socket-watch".into())
+        .spawn(move || loop {
+            if !matches!(stop.recv_timeout(SOCKET_CHECK), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                return;
+            }
+            let lost = match server.check() {
+                Hold::Ours | Hold::Unsure => continue,
+                Hold::Gone => match server.rebind() {
+                    Ok(()) => {
+                        let _ = events.send(Event::SocketRebound);
+                        continue;
+                    }
+                    Err(error) => format!("{} isn't this daemon's socket any more and it can't bind it again ({})", server.path, error.message),
+                },
+                Hold::Taken => format!("{} is another listener's now", server.path),
+            };
+            let _ = events.send(Event::SocketLost(lost));
+            return;
+        })
+        .map_err(|e| e.to_string())
 }
 
 fn request_name(request: &Value) -> String {
@@ -1157,11 +1313,10 @@ fn app_bundle() -> Option<PathBuf> {
     (helpers.file_name()? == "Helpers" && contents.file_name()? == "Contents" && app.extension()? == "app").then(|| app.to_path_buf())
 }
 
-fn lock(state_dir: &Path) -> Result<(std::fs::File, bool), String> {
-    use std::os::fd::AsRawFd;
+fn lock(state_dir: &Path, socket: &Path) -> Result<(std::fs::File, bool), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = state_dir.join("daemon.lock");
-    let file = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -1170,17 +1325,64 @@ fn lock(state_dir: &Path) -> Result<(std::fs::File, bool), String> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(&path)
         .map_err(|e| format!("can't open {}: {e}", path.display()))?;
-    let deadline = Instant::now() + LOCK_WAIT;
-    let mut waited = false;
-    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        if Instant::now() >= deadline {
-            let other = std::fs::read_to_string(state_dir.join("daemon.pid")).unwrap_or_default();
-            return Err(format!("another daemon (pid {}) uses {}", other.trim(), state_dir.display()));
+    let waited = !try_lock(&file, Duration::ZERO);
+    if waited && !try_lock(&file, LOCK_WAIT) {
+        take_over(&mut file, &path, state_dir, socket)?;
+    }
+    holder::record(&mut file, socket);
+    Ok((file, waited))
+}
+
+fn take_over(file: &mut std::fs::File, path: &Path, state_dir: &Path, socket: &Path) -> Result<(), String> {
+    let pid = loop {
+        let holder = holder::recorded(file, state_dir);
+        let other = format!("another daemon (pid {}) uses {}", holder.pid.map_or_else(|| "?".into(), |pid| pid.to_string()), state_dir.display());
+        let Some(serves) = holder.socket.or_else(|| (socket.parent() == Some(state_dir)).then(|| socket.to_path_buf())) else {
+            return Err(other);
+        };
+        let answer = kanna_mux::probe(&serves.to_string_lossy(), HOLDER_PROBE_WAIT);
+        if matches!(answer, kanna_mux::Probe::Answered(_)) || state_dir.join(SHUTDOWN_MARKER).exists() {
+            return Err(other);
         }
-        waited = true;
+        let Some(pid) = holder.pid.filter(|pid| holder::is_daemon_of(*pid, path)) else {
+            return Err(format!("{other}, and nothing answers on {}; it isn't a {} holding this folder, so it's left alone", serves.display(), holder::DAEMON));
+        };
+        let age = lifeline::age_of(pid).unwrap_or_default();
+        if age >= HOLDER_GRACE {
+            log!("kanna-daemon: the daemon holding {} (pid {pid}) doesn't answer on {}; telling it to step down", state_dir.display(), serves.display());
+            break pid;
+        }
+        if try_lock(file, HOLDER_GRACE - age) {
+            return Ok(());
+        }
+    };
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    if !try_lock(file, STEP_DOWN_WAIT) {
+        if !holder::is_daemon_of(pid, path) {
+            return Err(format!("another daemon uses {} after its holder (pid {pid}) was told to step down", state_dir.display()));
+        }
+        log!("kanna-daemon: the daemon (pid {pid}) didn't step down in {}s; killing it", STEP_DOWN_WAIT.as_secs());
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        if !try_lock(file, KILL_WAIT) {
+            return Err(format!("the daemon (pid {pid}) still holds {} after it was killed", state_dir.display()));
+        }
+    }
+    log!("kanna-daemon: took over {} from the daemon (pid {pid}) nothing could reach", state_dir.display());
+    Ok(())
+}
+
+fn try_lock(file: &std::fs::File, wait: Duration) -> bool {
+    use std::os::fd::AsRawFd;
+    let deadline = Instant::now() + wait;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Ok((file, waited))
 }
 
 fn started_before(file: &Path) -> bool {

@@ -522,6 +522,17 @@ async fn a_phone_pairs_opens_its_stream_and_nothing_else_until_revoked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_tasks_vm_pairs_with_nothing() {
+    let (mac, _) = machine("mbp", json!({})).await;
+    let (vm, _) = machine("task-vm", json!({})).await;
+    vm.become_tenant("task-1", vec![mac.key()]).unwrap();
+    assert_eq!(vm.offer().unwrap_err().code, "tenant");
+    assert_eq!(vm.offer_phone().unwrap_err().code, "tenant");
+    let code = mac.offer().unwrap()["code"].as_str().unwrap().to_string();
+    assert_eq!(vm.pair(&code, Some("mbp")).await.unwrap_err().code, "tenant");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_machine_opens_no_phone_stream() {
     let (a, _) = machine("studio", Value::Null).await;
     let (_phone, _, _) = phone_of(&a).await;

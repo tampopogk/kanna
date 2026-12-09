@@ -18,15 +18,26 @@ final class WindowController: NSObject, NSWindowDelegate {
     let deskStrip = DeskStrip()
     let deskView = DeskView()
     let machinesPage = MachinesPage()
+    let buildsPage = BuildsPage()
     let statsPage = StatsPage()
     let schedulesPage = SchedulesPage()
     let queuePage = MergeQueuePage()
-    static let pages = ["Desk", "Machines", "Stats", "Schedules", MergeQueuePage.title]
+    let queueNote = QueueNote()
+    enum QueueRole { case entries, entry, ended }
+    var queueEndedShare = 0.4
+    var queueFocus: QueueRole?
+    var queueMachine: String?
+    private var splitTab: String?
+    static let pages = ["Desk", "Machines", "Builds", "Stats", "Schedules", MergeQueuePage.title]
+    var builds: [BuildMac] = []
     var queue: [QueueEntry]?
     var stats: StatsReport?
+    var statsRoot: String?
     var schedules: [ScheduleRow]?
     var schedulesRepo: String?
     var page: String?
+    var deskTab: String?
+    var onDeskTab: ((String?, String?) -> Void)?
     var machines: [MachineRow] = []
     var phones: [String] = []
     var stale: String?
@@ -34,7 +45,7 @@ final class WindowController: NSObject, NSWindowDelegate {
     private var pageShown: String?
     var shownPage: String? { pageShown }
     private(set) var pages: [String] = []
-    private var dockedTask: String?
+    private var deskViewed = false
     var deskTasks: [DeskTask] = []
     var active: String?
     var others: [DeskTask] { deskTasks.filter { $0.id != active } }
@@ -51,7 +62,7 @@ final class WindowController: NSObject, NSWindowDelegate {
     private var deskTask = false
     let agentHeader = AgentHeader()
     var headerText = ""
-    var taskTitle: String?
+    var titlePrefix: String?
     private(set) var desk = false
     private(set) var emptyDesk = false
     private(set) var leadShown: String?
@@ -89,17 +100,17 @@ final class WindowController: NSObject, NSWindowDelegate {
         content.addSubview(deskStrip)
         content.addSubview(deskView)
         content.addSubview(machinesPage)
+        content.addSubview(buildsPage)
         content.addSubview(statsPage)
         content.addSubview(schedulesPage)
-        content.addSubview(queuePage)
         content.addSubview(deskStage)
         deskStage.isHidden = true
         deskStrip.isHidden = true
         deskView.isHidden = true
         machinesPage.isHidden = true
+        buildsPage.isHidden = true
         statsPage.isHidden = true
         schedulesPage.isHidden = true
-        queuePage.isHidden = true
         window.contentView = content
         if let previous {
             window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX, y: previous.frame.maxY)))
@@ -125,18 +136,14 @@ final class WindowController: NSObject, NSWindowDelegate {
     func render(_ state: JSON, _ panes: PaneViews) {
         let span = Perf.begin(.render, "WindowController.render")
         defer { Perf.end(span) }
-        let shownBefore = tab
         tab = state["tab"]?.string
         let instance = AppController.instanceName
         desk = state["desk"]?.bool == true
-        let named = desk ? taskTitle ?? "Desk" : state["lead"]?["name"]?.string ?? "\(state["title"]?.string ?? "Kanna") — \(id)"
+        let named = desk ? titlePrefix ?? "Desk" : titlePrefix.map { WindowTitles.title($0, state["lead"]?["name"]?.string ?? state["title"]?.string) }
+            ?? state["lead"]?["name"]?.string ?? "\(state["title"]?.string ?? "Kanna") — \(id)"
         window.title = named + (instance == "default" ? "" : " · \(instance)")
         let root = state["root"] ?? .null
         let task = Self.side(state["dock"])
-        if task?["pane"]?.string != dockedTask {
-            dockedTask = task?["pane"]?.string
-            if dockedTask != nil { page = nil }
-        }
         let lead = task == nil ? Self.side(state["lead"]) : nil
         let dock = task ?? lead
         let docked = dock?["pane"]?.string
@@ -145,14 +152,35 @@ final class WindowController: NSObject, NSWindowDelegate {
         shown = Self.shownPanes(state)
         emptyDesk = desk && task == nil && ids.isEmpty
         pages = desk && task == nil ? Self.pages : []
-        if !pages.isEmpty {
-            if deskTask || shownBefore == nil && page == nil {
-                page = Self.pages[0]
-            } else if let tab, tab != shownBefore {
+        if pages.isEmpty {
+            deskViewed = false
+        } else if deskTab == nil || state["planner"]?.string != nil {
+            let tabs = (state["tabs"]?.array ?? []).compactMap { $0["id"]?.string }
+            if deskViewed {
+                if let tab, tab != deskTab { page = nil }
+            } else if page.map({ !pages.contains($0) }) ?? (deskTab == nil) {
+                page = pages[0]
+            } else if let tab, tab != deskTab, deskTab.map(tabs.contains) ?? true {
                 page = nil
+            } else if page == nil, tab != deskTab {
+                page = pages[0]
             }
+            deskTab = tab
+            deskViewed = true
+            onDeskTab?(page, deskTab)
         }
         pageShown = pages.isEmpty ? nil : emptyDesk ? page ?? pages[0] : page
+        if pageShown != MergeQueuePage.title { queueFocus = nil }
+        let queued = state["queue"]
+        let fixed = queued?["panes"]?.array?.compactMap(\.string) ?? []
+        splitTab = queued?["tab"]?.string ?? tab
+        if fixed.count >= 2 {
+            _ = panes.view(fixed[0], type: "queue", holding: queuePage)
+            if queued?["type"]?.string == "note" {
+                if case .note(let text) = queuePage.entryShown { queueNote.text = text }
+                _ = panes.view(queued?["entry"]?.string ?? fixed[fixed.count - 1], type: "note", holding: queueNote)
+            }
+        }
         tabBar.show(state, pages: pages, page: pageShown, counts: merging.isEmpty ? [:] : [MergeQueuePage.title: merging.count])
         if deskTask && emptyDesk { cheerAt = (cheerAt + 1) % DeskView.cheers.count }
         deskTask = desk && task != nil
@@ -181,9 +209,6 @@ final class WindowController: NSObject, NSWindowDelegate {
             agentHeader.toolTip = headerTip
         }
         hold(deskDocks, panes)
-        let tester = queuePage.wantedTerminal
-        queuePage.host(tester.flatMap { panes.view($0, type: "term") })
-        if let tester { panes.started(tester) }
         window.invalidateCursorRects(for: content)
         let focusedID = state["focused"]?.string
         let visibleIDs = ids + (docked.map { [$0] } ?? [])
@@ -192,7 +217,8 @@ final class WindowController: NSObject, NSWindowDelegate {
             guard let view = panes[id] else { continue }
             panes.started(id)
             view.focused = many && id == focusedID && window.isKeyWindow
-            view.grip.isHidden = id == docked && dock?["frozen"]?.bool == true
+            view.grip.isHidden = id == docked && dock?["frozen"]?.bool == true || fixed.contains(id)
+            view.terminal?.readOnly = fixed.contains(id)
         }
         if let focusedID, let target = panes.keyView(focusedID) {
             if Keyboard.moves(from: holder(of: target, panes), keyed: keyed) { window.makeFirstResponder(target) }
@@ -210,6 +236,28 @@ final class WindowController: NSObject, NSWindowDelegate {
 
     private enum Zoom { case dock, tab }
 
+    var queueEntry: (id: String, type: String, path: String?) {
+        let file = { [queueMachine] (kind: String, entry: String) in "file-\(kind)\(entry.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })" + (queueMachine.map { "@\($0)" } ?? "") }
+        switch queuePage.entryShown {
+        case .terminal(let id): return (id, "term", nil)
+        case .log(let entry, let path): return ("term-mq\(entry.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })", "term", path)
+        case .doc(let entry, let path): return (file("mqd", entry), "md", path)
+        case .note: return ("queue-note-\(id)", "note", nil)
+        }
+    }
+
+    var queueEnded: (id: String, path: String, stamp: String)? {
+        guard let ended = queuePage.endedShown else { return nil }
+        let stamp = String(ended.version.utf8.reduce(UInt32(5381)) { ($0 &* 33) &+ UInt32($1) }, radix: 36)
+        return ("term-mqe\(ended.entry.filter { $0.isASCII && ($0.isLetter || $0.isNumber) })\(stamp)", ended.path, stamp)
+    }
+
+    var queuePanes: QueuePanes? {
+        guard pageShown == MergeQueuePage.title else { return nil }
+        let entry = queueEntry
+        return QueuePanes(tab: "queue-tab-\(id)", entries: "queue-\(id)", entry: entry.id, type: entry.type, ended: queueEnded?.id)
+    }
+
     private func arrange(_ dock: JSON?, zoomed: Zoom?) {
         var bounds = content.bounds
         let taskless = desk && leadShown != nil || emptyDesk
@@ -219,9 +267,9 @@ final class WindowController: NSObject, NSWindowDelegate {
             if !showsDeskView { deskView.clearSearch() }
         }
         machinesPage.isHidden = pageShown != Self.pages[1]
-        statsPage.isHidden = pageShown != Self.pages[2]
-        schedulesPage.isHidden = pageShown != Self.pages[3]
-        queuePage.isHidden = pageShown != Self.pages[4]
+        buildsPage.isHidden = pageShown != Self.pages[2]
+        statsPage.isHidden = pageShown != Self.pages[3]
+        schedulesPage.isHidden = pageShown != Self.pages[4]
         if deskStrip.isHidden == (desk && !taskless) { deskStrip.isHidden = !desk || taskless }
         if taskless {
         } else if desk {
@@ -261,16 +309,16 @@ final class WindowController: NSObject, NSWindowDelegate {
             machinesPage.frame = below
             machinesPage.show(machines, phones: phones)
         } else if pageShown == Self.pages[2] {
+            buildsPage.frame = below
+            buildsPage.show(builds)
+        } else if pageShown == Self.pages[3] {
             statsPage.frame = below
             statsPage.show(stats, project: project)
-        } else if pageShown == Self.pages[3] {
+        } else if pageShown == Self.pages[4] {
             schedulesPage.frame = below
             schedulesPage.show(schedules, here: schedulesRepo)
-        } else if pageShown == Self.pages[4] {
-            queuePage.frame = below
-            queuePage.show(queue)
         }
-        stage.isHidden = side.isEmpty || pageShown != nil
+        stage.isHidden = side.isEmpty || pageShown != nil && pageShown != Self.pages[5]
         stage.frame = below
     }
 
@@ -316,6 +364,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         if case .array(let tabs)? = window["tabs"], case .array(let list)? = tabs.first(where: { $0["id"]?.string == tab })?["panes"] {
             ids = list.compactMap(\.string)
         }
+        if let queued = window["queue"]?["panes"]?.array { ids = queued.compactMap(\.string) }
         guard let dock = window["dock"], let pane = dock["pane"]?.string else {
             guard let lead = window["lead"]?["pane"]?.string else { return ids }
             return [lead] + ids
@@ -342,19 +391,11 @@ final class WindowController: NSObject, NSWindowDelegate {
             view.autoresizingMask = []
             return
         }
-        guard case .array(let children)? = node["children"], !children.isEmpty else { return }
         let horizontal = node["split"]?.string == "row"
-        let total = (horizontal ? rect.width : rect.height) - Self.divider * CGFloat(children.count - 1)
-        var offset: CGFloat = 0
         var previous: (frame: NSRect, size: Double, last: String?)?
-        for (index, child) in children.enumerated() {
-            let size = child["size"]?.number ?? 1 / Double(children.count)
-            let length = (total * CGFloat(size)).rounded()
-            let frame = horizontal
-                ? NSRect(x: rect.minX + offset, y: rect.minY, width: length, height: rect.height)
-                : NSRect(x: rect.minX, y: rect.maxY - offset - length, width: rect.width, height: length)
+        for (index, (child, frame, size)) in Self.split(node, in: rect).enumerated() {
             place(child, path: path + [index], in: frame, panes)
-            if let previous, let tab {
+            if let previous, let tab = splitTab {
                 let line = horizontal
                     ? NSRect(x: previous.frame.maxX, y: rect.minY, width: Self.divider, height: rect.height)
                     : NSRect(x: rect.minX, y: previous.frame.minY - Self.divider, width: rect.width, height: Self.divider)
@@ -367,8 +408,33 @@ final class WindowController: NSObject, NSWindowDelegate {
                 dividers.append(handle)
             }
             previous = (frame, size, child["pane"]?.string)
-            offset += length + Self.divider
         }
+    }
+
+    static func split(_ node: JSON, in rect: NSRect) -> [(node: JSON, frame: NSRect, size: Double)] {
+        guard case .array(let children)? = node["children"], !children.isEmpty else { return [] }
+        let horizontal = node["split"]?.string == "row"
+        let total = (horizontal ? rect.width : rect.height) - divider * CGFloat(children.count - 1)
+        var offset: CGFloat = 0
+        return children.map { child in
+            let size = child["size"]?.number ?? 1 / Double(children.count)
+            let length = (total * CGFloat(size)).rounded()
+            let frame = horizontal
+                ? NSRect(x: rect.minX + offset, y: rect.minY, width: length, height: rect.height)
+                : NSRect(x: rect.minX, y: rect.maxY - offset - length, width: rect.width, height: length)
+            offset += length + divider
+            return (child, frame, size)
+        }
+    }
+
+    static func paneFrames(_ node: JSON, in rect: NSRect) -> [(pane: String, frame: NSRect)] {
+        if let id = node["pane"]?.string { return [(id, rect.integral)] }
+        return split(node, in: rect).flatMap { paneFrames($0.node, in: $0.frame) }
+    }
+
+    var stageFrame: NSRect? {
+        guard !stage.isHiddenOrHasHiddenAncestor, stage.bounds.width >= 1, stage.bounds.height >= 1 else { return nil }
+        return stage.convert(stage.bounds, to: nil)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

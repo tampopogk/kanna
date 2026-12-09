@@ -1,6 +1,62 @@
 import Foundation
 
-enum LinkPath { case lan, net, relay, off }
+enum LinkPath { case lan, net, relay, connecting, off }
+
+extension LinkPath {
+    var up: Bool { self != .off && self != .connecting }
+}
+
+struct LinkState: Decodable, Equatable {
+    var state: String
+    var path: String?
+    var why: String?
+    var since: Double
+    var until: Double?
+    var seen: Double?
+
+    var connected: Bool { state == "connected" }
+    var connecting: Bool { state == "connecting" }
+    var offline: Bool { state == "offline" }
+
+    var linkPath: LinkPath {
+        switch state {
+        case "connected": ["lan": LinkPath.lan, "net": .net][path ?? ""] ?? .relay
+        case "connecting": .connecting
+        default: .off
+        }
+    }
+
+    static func word(_ path: LinkPath) -> String? {
+        switch path {
+        case .lan: "lan"
+        case .net: "net"
+        case .relay: "relay"
+        case .connecting, .off: nil
+        }
+    }
+}
+
+enum LinkEvent {
+    case start(seen: Date?)
+    case dial, retry, failed, tick, networkDown, networkUp
+    case answered(LinkPath)
+
+    var wire: [String: Any] {
+        let at = Int((Date().timeIntervalSince1970 * 1000).rounded())
+        switch self {
+        case .start(let seen):
+            guard let seen else { return ["event": "start", "at": at] }
+            return ["event": "start", "at": at, "seen": Int((seen.timeIntervalSince1970 * 1000).rounded())]
+        case .dial: return ["event": "dial", "at": at]
+        case .retry: return ["event": "retry", "at": at]
+        case .failed: return ["event": "failed", "at": at]
+        case .tick: return ["event": "tick", "at": at]
+        case .networkDown: return ["event": "network_down", "at": at]
+        case .networkUp: return ["event": "network_up", "at": at]
+        case .answered(let path): return ["event": "answered", "at": at, "path": LinkState.word(path) ?? "relay"]
+        }
+    }
+}
 
 enum Planner: Equatable {
     case idle, asks, stopped, starting
@@ -26,6 +82,7 @@ enum Receipt: Equatable {
     case none, sent, read
     case waitingTurn, waitingPlanner, waitingStart, dayOld
     case waitingMachine(String)
+    case waitingLink
 }
 
 struct CodeLine: Identifiable {

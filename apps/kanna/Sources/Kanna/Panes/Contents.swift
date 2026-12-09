@@ -6,6 +6,7 @@ import KannaLog
 import KannaDocs
 import KannaLinks
 import KannaMarkdown
+import KannaRun
 import KannaSerial
 import WebKit
 
@@ -47,6 +48,7 @@ final class Contents {
     var onRequest: ((String, [String: JSON]) -> Void)?
     var onNotice: ((String, [String: JSON]) -> Void)?
     var onCall: ((String, [String: JSON], @escaping (JSON) -> Void) -> Void)?
+    private var approvedApps = Set<String>()
     var onFocus: ((String) -> Void)?
     var portOpen: ((Int, String) -> Result<Int, KannaError>)?
     var contextMenu: (() -> NSMenu?)?
@@ -61,6 +63,7 @@ final class Contents {
     private var diffSources: [String: (path: String, args: [String])] = [:]
     private var diffContents: [String: String] = [:]
     private var diffLatest: [String: JSON] = [:]
+    private var diffParts: [String: (message: JSON, pieces: [Int: [JSON]], count: Int)] = [:]
     private var logSources: [String: (path: String, args: [String])] = [:]
     private var logContents: [String: String] = [:]
     private var logLatest: [String: JSON] = [:]
@@ -71,6 +74,8 @@ final class Contents {
     private var threadContents: [String: String] = [:]
     private var threadLatest: [String: JSON] = [:]
     private var serialContents: [String: String] = [:]
+    private var runContents: [String: String] = [:]
+    var onBadge: (() -> Void)?
 
     func slot(_ id: String) -> PaneSlot {
         if let slot = slots[id] { return slot }
@@ -119,8 +124,14 @@ final class Contents {
     func diff(_ id: String) -> DiffPaneView? { slots[id]?.content as? DiffPaneView }
     func log(_ id: String) -> LogPaneView? { slots[id]?.content as? LogPaneView }
     func serial(_ id: String) -> SerialPaneView? { slots[id]?.content as? SerialPaneView }
-    func keyView(_ id: String) -> NSView? { web(id)?.webView ?? ios(id) ?? markdown(id)?.keyView ?? code(id)?.keyView ?? diff(id)?.keyView ?? log(id)?.keyView ?? serial(id)?.keyView }
+    func run(_ id: String) -> RunPaneView? { slots[id]?.content as? RunPaneView }
+    func badge(_ id: String) -> String? { run(id)?.notice?.badge }
+    func keyView(_ id: String) -> NSView? { web(id)?.webView ?? ios(id) ?? markdown(id)?.keyView ?? code(id)?.keyView ?? diff(id)?.keyView ?? log(id)?.keyView ?? serial(id)?.keyView ?? run(id)?.keyView }
     func keyViews(_ id: String) -> [NSView] { diff(id)?.keyViews ?? keyView(id).map { [$0] } ?? [] }
+
+    private func tell(_ text: String, to agent: String, doc: String, thread: String, state: String) {
+        onCall?("tasks", ["action": .string("thread_event"), "pane": .string(agent), "text": .string(text), "doc": .string(doc), "thread": .string(thread), "state": .string(state)]) { _ in }
+    }
 
     private func send(_ text: String, to agent: String, doc: String, thread: String, done: @escaping (DocDelivery) -> Void) {
         guard let onCall else { return done(.failed("not connected to the daemon")) }
@@ -140,7 +151,11 @@ final class Contents {
 
     static func refusal(_ type: String, _ pane: JSON, from machine: String) -> String? {
         switch type {
-        case "ios": return "an iOS pane runs only for this Mac's own tasks"
+        case "ios":
+            guard let app = pane["app"]?.string, app.hasPrefix("/"), app.hasSuffix(".app") else {
+                return "an iOS pane from \(machine) runs a .app: give its full path on \(machine)"
+            }
+            return nil
         case "web":
             guard let url = pane["url"]?.string.flatMap(URL.init(string:)), ["http", "https", "file"].contains(url.scheme?.lowercased() ?? "") else {
                 return "a page from \(machine) opens only over http or https, or from a file"
@@ -197,6 +212,7 @@ final class Contents {
             markdown.agent = pane["agent"]?.string
             markdown.agentStatus = markdown.agent.flatMap { self.agentStatus?($0) }
             markdown.onSend = { [weak self] agent, text, doc, thread, done in self?.send(text, to: agent, doc: doc, thread: thread, done: done) }
+            markdown.onThreadEvent = { [weak self] agent, text, doc, thread, state in self?.tell(text, to: agent, doc: doc, thread: thread, state: state) }
             markdown.agentName = { [weak self] agent in self?.agentName?(agent) ?? agent }
             markdown.onComments = { [weak self] button in self?.onComments?(id, button) }
             if let mark = pane["tour"], let thread = mark["thread"]?.string, let at = mark["at"]?.number, let owner = mark["owner"]?.string {
@@ -306,6 +322,23 @@ final class Contents {
             slot(id).content = serial
             subscribe(serial: id)
             return
+        case "run":
+            let view = RunPaneView()
+            let runID = pane["run"]?.string ?? ""
+            view.onFocus = { [weak self] in self?.onFocus?(id) }
+            view.contextMenu = { [weak self] in self?.contextMenu?() }
+            view.onAction = { [weak self, weak view] action, args in
+                var call: [String: JSON] = ["action": .string(action), "run": .string(runID), "by": "user"]
+                for (key, value) in args { call[key] = .string(value) }
+                self?.onCall?("run", call) { answer in
+                    if answer["ok"]?.bool != true { view?.flash(answer["error"]?["message"]?.string ?? "couldn't \(action) the run") }
+                    else if action == "edit", let file = answer["file"]?.string { view?.say("\((file as NSString).lastPathComponent) is read-only here: edit the file, then kanna run edit FILE applies it") }
+                }
+            }
+            runContents[id] = runID
+            slot(id).content = view
+            subscribe(run: id)
+            return
         case "web":
             var url = pane["url"]?.string ?? "about:blank"
             var unmap: (URL) -> URL = { $0 }
@@ -348,6 +381,7 @@ final class Contents {
             web.agent = pane["agent"]?.string
             web.agentStatus = web.agent.flatMap { self.agentStatus?($0) }
             web.onSend = { [weak self] agent, text, doc, thread, done in self?.send(text, to: agent, doc: doc, thread: thread, done: done) }
+            web.onThreadEvent = { [weak self] agent, text, doc, thread, state in self?.tell(text, to: agent, doc: doc, thread: thread, state: state) }
             web.agentName = { [weak self] agent in self?.agentName?(agent) ?? agent }
             web.onComments = { [weak self] button in self?.onComments?(id, button) }
             web.onMarkup = { [weak self] markup in self?.marked(markup, in: id) }
@@ -357,7 +391,11 @@ final class Contents {
             ios.onFocus = { [weak self] in self?.onFocus?(id) }
             ios.contextMenu = { [weak self] in self?.contextMenu?() }
             slot(id).content = ios
-            startSimulator(id, app: pane["app"]?.string ?? "", device: pane["device"]?.string, restoring: restoring, in: ios)
+            if let machine = MachineIDs.machine(of: id) {
+                startRemote(id, app: pane["app"]?.string ?? "", machine: machine, device: pane["device"]?.string, in: ios)
+            } else {
+                startSimulator(id, app: pane["app"]?.string ?? "", device: pane["device"]?.string, restoring: restoring, in: ios)
+            }
             return
         default:
             return
@@ -367,6 +405,32 @@ final class Contents {
         DispatchQueue.main.async { [weak self] in
             guard self?.slots[id]?.content === content else { return }
             self?.report(id, ["state": "running"])
+        }
+    }
+
+    private func startRemote(_ id: String, app: String, machine: String, device: String?, in view: IosPaneView) {
+        let name = (app as NSString).lastPathComponent
+        let appName = (name as NSString).deletingPathExtension
+        view.show(device: device ?? "iPhone", app: appName)
+        let fetch: @MainActor () -> Void = { [weak self] in
+            guard let self, self.slots[id]?.content === view else { return }
+            view.show(status: "Fetching \(name) from \(machine)…")
+            guard let onCall = self.onCall else { return self.report(id, ["state": "failed", "error": "Kanna.app isn't connected to its daemon"]) }
+            onCall("ios.fetch", ["peer": .string(machine), "path": .string(app)]) { [weak self] answer in
+                guard let self, self.slots[id]?.content === view else { return }
+                guard answer["ok"]?.bool == true, let local = answer["path"]?.string else {
+                    view.show(status: nil)
+                    return self.report(id, ["state": "failed", "error": .string(answer["error"]?["message"]?.string ?? "can't fetch \(name) from \(machine)")])
+                }
+                self.startSimulator(id, app: local, device: device, restoring: false, in: view)
+            }
+        }
+        if approvedApps.contains(machine) { return fetch() }
+        view.ask("Run \(name) from \(machine) on this Mac? A simulator app runs with your account's access to this Mac.") { [weak self] run in
+            guard let self, self.slots[id]?.content === view else { return }
+            guard run else { return self.report(id, ["state": "failed", "error": "not run: declined on this Mac"]) }
+            self.approvedApps.insert(machine)
+            fetch()
         }
     }
 
@@ -381,6 +445,7 @@ final class Contents {
                 guard current() else { return }
                 if device.name != wanted { self?.onUpdate?(id, ["device": .string(device.name)]) }
                 view.show(device: device.name, app: appName)
+                if !restoring, app.hasSuffix(".app") { try Simulator.checkFits(app, on: device) }
                 view.show(status: "Booting \(device.name)…")
                 try await Simulator.boot(device)
                 guard current() else { return }
@@ -409,6 +474,11 @@ final class Contents {
             diffContents.removeValue(forKey: id)
             diffLatest = diffLatest.filter { diffContents.values.contains($0.key) }
             onNotice?("diff.unsubscribe", ["view": .string(id)])
+        }
+        if let run = content as? RunPaneView {
+            run.stop()
+            runContents.removeValue(forKey: id)
+            onNotice?("run.unsubscribe", ["view": .string(id)])
         }
         if let log = content as? LogPaneView {
             log.stop()
@@ -448,7 +518,7 @@ final class Contents {
     }
 
     func subscribeDiffs(on machine: String?) {
-        diffLatest = diffLatest.filter { MachineIDs.machine(of: $0.key) != machine }
+        diffParts = diffParts.filter { MachineIDs.machine(of: $0.key) != machine }
         for id in ids where MachineIDs.machine(of: id) == machine {
             if let view = diff(id) { subscribe(diff: view, id) }
         }
@@ -456,7 +526,8 @@ final class Contents {
 
     private func subscribe(diff view: DiffPaneView, _ id: String) {
         guard let source = diffSources[id] else { return }
-        let args: [String: JSON] = ["view": .string(id), "path": .string(source.path), "args": .array(source.args.map { .string($0) })]
+        var args: [String: JSON] = ["view": .string(id), "path": .string(source.path), "args": .array(source.args.map { .string($0) })]
+        if let have = diffContents[id].flatMap({ diffLatest[$0]?["diff"]?["digest"] }) { args["have"] = have }
         guard let onCall else { return view.receive(DiffResult.failed(folder: source.path, args: source.args, error: "Kanna.app isn't connected to its daemon"), serial: 0) }
         onCall("diff.subscribe", args) { [weak self, weak view] answer in
             guard let self, let view, slots[id]?.content === view else { return }
@@ -465,12 +536,37 @@ final class Contents {
                 return view.receive(DiffResult.failed(folder: source.path, args: source.args, error: message), serial: 0)
             }
             diffContents[id] = content
-            let latest = diffLatest[content]
-            show(diff: (latest?["serial"]?.number ?? -1) > (answer["serial"]?.number ?? 0) ? latest ?? answer : answer, in: view)
+            if let latest = diffLatest[content], DiffAnswer.showsLatest(latest: latest["diff"]?["digest"]?.string, answered: answer["digest"]?.string) {
+                show(diff: latest, in: view)
+            } else {
+                show(diff: answer, in: view)
+            }
         }
     }
 
     func received(diff message: JSON, content: String) {
+        guard let count = message["pieces"]?.number.map(Int.init), message["diff"] != nil, message["diff"] != .null else { return deliver(diff: message, content: content) }
+        diffParts[content] = (message, [:], count)
+        if count == 0 { assembled(content) }
+    }
+
+    func received(diffPiece message: JSON, content: String) {
+        guard var part = diffParts[content], part.message["serial"]?.number == message["serial"]?.number,
+              let index = message["index"]?.number.map(Int.init), let files = message["files"]?.array else { return }
+        part.pieces[index] = files
+        diffParts[content] = part
+        if part.pieces.count == part.count { assembled(content) }
+    }
+
+    private func assembled(_ content: String) {
+        guard let part = diffParts.removeValue(forKey: content), case .object(var message) = part.message, case .object(var diff)? = message["diff"] else { return }
+        diff["files"] = .array((0..<part.count).flatMap { part.pieces[$0] ?? [] })
+        message["diff"] = .object(diff)
+        message.removeValue(forKey: "pieces")
+        deliver(diff: .object(message), content: content)
+    }
+
+    private func deliver(diff message: JSON, content: String) {
         if let found = message["diff"], found != .null { diffLatest[content] = message }
         for (id, shown) in diffContents where shown == content {
             if let view = diff(id) { show(diff: message, in: view) }
@@ -657,6 +753,103 @@ final class Contents {
         let state = failure == nil ? "running" : "failed"
         guard states[id] != state else { return }
         report(id, failure.map { ["state": .string(state), "error": .string($0)] } ?? ["state": .string(state)])
+    }
+
+    func subscribeRuns(on machine: String?) {
+        for id in ids where run(id) != nil && MachineIDs.machine(of: id) == machine { subscribe(run: id) }
+    }
+
+    private func subscribe(run id: String) {
+        guard let view = run(id), let runID = runContents[id] else { return }
+        guard let onCall else { return view.show(failure: "Kanna.app isn't connected to its daemon") }
+        onCall("run.subscribe", ["view": .string(id), "run": .string(runID)]) { [weak self, weak view] answer in
+            guard let self, let view, run(id) === view else { return }
+            guard answer["ok"]?.bool == true else {
+                let message = answer["error"]?["message"]?.string ?? "The daemon has no run \(runID)"
+                view.show(failure: message)
+                return report(id, ["state": "failed", "error": .string(message)])
+            }
+            view.load(Self.runNotice(answer))
+            onBadge?()
+            if states[id] != "running" { report(id, ["state": "running"]) }
+        }
+    }
+
+    func received(run message: JSON, content: String) {
+        var changed = false
+        for (id, shown) in runContents where shown == content {
+            guard let view = run(id) else { continue }
+            let notice = Self.runNotice(message)
+            if view.notice?.badge != notice.badge { changed = true }
+            view.load(notice)
+        }
+        if changed { onBadge?() }
+    }
+
+    static func runNotice(_ json: JSON) -> RunNotice {
+        var notice = RunNotice()
+        let text = { (key: String) in json[key]?.string ?? "" }
+        let number = { (value: JSON?) in value?.number }
+        notice.run = text("run")
+        notice.task = text("task")
+        notice.name = json["name"]?.string
+        notice.pipeline = text("pipeline")
+        notice.branch = text("branch")
+        notice.state = text("state")
+        notice.outcome = json["outcome"]?.string
+        notice.why = json["why"]?.string
+        notice.startedAt = number(json["startedAt"]) ?? 0
+        notice.endedAt = number(json["endedAt"])
+        notice.now = number(json["now"]) ?? 0
+        notice.startedBy = json["startedBy"]?.string ?? "you"
+        if let revision = json["revision"], let n = revision["n"]?.number {
+            notice.revision = (Int(n), revision["by"]?.string ?? "file", revision["at"]?.number ?? 0)
+        }
+        notice.revisions = (json["revisions"]?.array ?? []).map { r in
+            RunRevision(n: r["n"]?.number.map { Int($0) }, by: r["by"]?.string ?? "user", at: r["at"]?.number ?? 0, summary: r["summary"]?.string, worst: r["worst"]?.number.map { Int($0) },
+                        budget: r["budget"]?.number.map { Int($0) },
+                        diff: (r["diff"]?.array ?? []).compactMap { line in line.array.flatMap { $0.count == 2 ? RunDiffLine(sign: $0[0].string ?? " ", text: $0[1].string ?? "") : nil } },
+                        errors: (r["errors"]?.array ?? []).compactMap(\.string))
+        }
+        if let place = json["place"] {
+            notice.place = (place["stage"]?.string ?? "", Int(place["at"]?.number ?? 0), Int(place["of"]?.number ?? 0))
+        }
+        let graph = json["graph"]
+        notice.columns = Int(graph?["columns"]?.number ?? 0)
+        notice.rows = Int(graph?["rows"]?.number ?? 0)
+        notice.nodes = (graph?["nodes"]?.array ?? []).map { n in
+            RunNode(id: n["id"]?.string ?? "", kind: n["kind"]?.string ?? "agent", who: n["who"]?.string ?? "", col: Int(n["col"]?.number ?? 0), row: Int(n["row"]?.number ?? 0),
+                    state: n["state"]?.string, visits: Int(n["visits"]?.number ?? 0))
+        }
+        notice.edges = (graph?["edges"]?.array ?? []).map { e in
+            RunEdge(from: e["from"]?.string ?? "", to: e["to"]?.string ?? "", route: e["route"]?.string ?? "next", label: e["label"]?.string ?? "", fail: e["fail"]?.bool == true,
+                    lane: Int(e["lane"]?.number ?? 0), lanes: Int(e["lanes"]?.number ?? 1), taken: e["taken"]?.bool == true)
+        }
+        notice.visits = (json["visits"]?.array ?? []).map { v in
+            RunVisit(n: Int(v["n"]?.number ?? 0), stage: v["stage"]?.string ?? "", visit: Int(v["visit"]?.number ?? 1), kind: v["kind"]?.string ?? "", who: v["who"]?.string ?? "",
+                     startedAt: v["startedAt"]?.number ?? 0, endedAt: v["endedAt"]?.number, verdict: v["verdict"]?.string, turns: v["turns"]?.number, tokens: v["tokens"]?.number, note: v["note"]?.string ?? "")
+        }
+        notice.workers = (json["workers"]?.array ?? []).map { w in
+            RunWorker(stage: w["stage"]?.string ?? "", visit: Int(w["visit"]?.number ?? 1), who: w["who"]?.string ?? "", terminal: w["terminal"]?.string, worktree: w["worktree"]?.string, startedAt: w["startedAt"]?.number ?? 0)
+        }
+        if let card = json["card"], card["title"]?.string != nil {
+            notice.card = RunCard(kind: card["kind"]?.string ?? "need", stage: card["stage"]?.string ?? "", title: card["title"]?.string ?? "", detail: card["detail"]?.string ?? "")
+        }
+        let numbers = json["numbers"]
+        notice.numbers.visits = Int(numbers?["visits"]?.number ?? 0)
+        notice.numbers.sessions = Int(numbers?["sessions"]?.number ?? 0)
+        notice.numbers.budget = numbers?["budget"]?.number.map { Int($0) }
+        notice.numbers.waited = numbers?["waited"]?.number ?? 0
+        notice.numbers.waitingSince = numbers?["waitingSince"]?.number
+        notice.numbers.turns = numbers?["turns"]?.number
+        notice.numbers.tokens = numbers?["tokens"]?.number
+        notice.numbers.cost = numbers?["cost"]?.number
+        notice.numbers.rework = Int(numbers?["rework"]?.number ?? 0)
+        notice.numbers.interventions = Int(numbers?["interventions"]?.number ?? 0)
+        if let lines = numbers?["lines"], let added = lines["added"]?.number {
+            notice.numbers.lines = (Int(added), Int(lines["removed"]?.number ?? 0), Int(lines["files"]?.number ?? 0))
+        }
+        return notice
     }
 
     static func compared(_ message: JSON) -> MarkdownComparison? {
