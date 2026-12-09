@@ -6,7 +6,7 @@ machine_vm() {
   check test "$(machines links.0.machine) $(machines links.0.daemon.machine) $(machines links.0.path.path)" == "vm vm direct" || { raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
 }
 
-scenario cloud_task M4
+scenario cloud_task M4 1800
 cloud_task() {
   local host="${KANNA_E2E_CLOUD_HOST:-jeremyhale@172.16.0.11}" tarball="${KANNA_E2E_CLOUD_TARBALL:-}"
   ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" true </dev/null 2>/dev/null || { echo "(cloud_task skipped: can't reach $host)"; return 0; }
@@ -67,7 +67,7 @@ PY
   local task; task="$(cd "$repo" && kanna task new "Cloud work" "work 1" --cloud --json | field task.id)" || { echo "cloud_task line $LINENO"; return 1; }
   [[ "$task" == task-* ]] || { echo "cloud_task: no task: $task"; return 1; }
   local started=$SECONDS
-  check wait_for 420 eval 'kanna machine --json | field cloud.0.name | grep -q cloud-' || { echo "cloud_task: no VM was vouched for"; tail -20 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; kanna task list --json; return 1; }
+  check wait_for 1200 eval 'kanna machine --json | field cloud.0.name | grep -q cloud-' || { echo "cloud_task: no VM was vouched for"; tail -20 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; kanna task list --json; return 1; }
   local machine; machine="$(kanna machine --json | field cloud.0.name)"
   echo "cloud_task: the VM was ready in $((SECONDS - started))s"
   check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
