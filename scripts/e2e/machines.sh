@@ -102,7 +102,7 @@ sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in
   vm_shell 'echo cloud-change >cloud.txt' || { echo "cloud_task line $LINENO"; return 1; }
   local diff; diff="$(vm_shell "KANNA_TERMINAL=${agent%@*} kanna open diff --tab --name cloud-diff --json" | field pane.id)@$machine"
   diffpane() { raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}" | field "$1"; }
-  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; vm_shell 'git status --short'; vm_log; return 1; }
+  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; vm_shell 'git status --short'; echo "--- the VM's diffs"; vm_shell 'kanna raw "{\"cmd\":\"diffs\"}"'; wait_for 30 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' && echo "--- it showed 30s later" || echo "--- not shown 30s later either"; vm_log; return 1; }
   (cd "$repo" && kanna task send "$task" "a word from the Mac") >/dev/null || { echo "cloud_task: a message to the task"; return 1; }
   check wait_for 10 eval 'kanna --host "$machine" task messages --json | grep -q "a word from the Mac"' || { echo "cloud_task: the message didn't reach the VM"; return 1; }
   vm_shell "KANNA_TERMINAL=${agent%@*} kanna task send planner \"a word from the cloud\"" >/dev/null || { echo "cloud_task: a message from the task"; return 1; }
