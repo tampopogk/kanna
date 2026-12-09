@@ -13,7 +13,7 @@ pub const COMMAND: Command = Command {
         ("--agent CMD", "new: the agent to start (default: claude)."),
         ("--after TASK,...|none", "new, edit: the tasks it waits for; it can't start until each is done or ready. edit: replaces the list, and none clears it."),
         ("--on MACHINE,...", "new: the machines it may run on (see `kanna machine`); without it, any of your machines with a clone of the repo and a free runner."),
-        ("--cloud", "new: run it on a VM of its own on Kanna Cloud (docs/specs/cloud-prototype.md); its branch comes home when it's done."),
+        ("--cloud", "new: run it on a VM of its own on Kanna Cloud, once this Mac has joined it (kanna cloud join EMAIL; docs/specs/cloud-service.md); its branch comes home when it's done."),
         ("--include-done", "list: also the done tasks, newest first: with QUERY, every one that matches; without, the 5 done last."),
         ("--keep", "done: end it without the repo's tasks.teardown, keeping its worktree and branch."),
         ("-m, --message MESSAGE", "merge: the merge commit's message (default: Merge branch 'BRANCH': NAME)."),

@@ -3,23 +3,25 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE' >&2
-usage: scripts/build-linux.sh [production|staging|dev] [--arch x86_64|aarch64] [--out DIR]
+usage: scripts/build-linux.sh [production|staging|dev] [--arch x86_64|aarch64] [--out DIR] [--cloud]
 
 Builds Kanna's Linux tarball on this Mac or a Linux machine: the daemon, keeper and CLI
 cross-compiled with Zig (baseline CPU, glibc 2.35), Kanna's skills and release.json, as
 DIR/Kanna-VERSION-linux-ARCH.tar.gz (default DIR: target/release-linux). The version is the
 last vX.Y.Z tag's, as X.Y.Z-dev unless KANNA_VERSION sets it. docs/specs/machine-versions.md
-says what's in it.
+says what's in it. --cloud also builds kanna-cloud, Kanna Cloud's operator tool and service,
+beside the tarball as DIR/kanna-cloud-linux-ARCH; it never goes in the tarball.
 USAGE
   exit 2
 }
 
-channel="${KANNA_CHANNEL:-production}" arch=x86_64 out=""
+channel="${KANNA_CHANNEL:-production}" arch=x86_64 out="" cloud=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     production|staging|dev) channel="$1"; shift ;;
     --arch) arch="${2:-}"; shift 2 ;;
     --out) out="${2:-}"; shift 2 ;;
+    --cloud) cloud=1; shift ;;
     *) usage ;;
   esac
 done
@@ -67,7 +69,7 @@ triple_lower="$(echo "$target" | tr '-' '_')"
 env "CC_$triple_lower=$wrappers/cc" "CXX_$triple_lower=$wrappers/c++" "AR_$triple_lower=$wrappers/ar" \
   "CARGO_TARGET_${triple_env}_LINKER=$wrappers/cc" \
   CARGO_PROFILE_RELEASE_STRIP=debuginfo KANNA_CHANNEL="$channel" KANNA_VERSION="$version" KANNA_COMMIT="$commit" \
-  cargo build --release --manifest-path "$repo_root/Cargo.toml" --target "$target" -p kanna -p kanna-daemon -p kanna-keeper
+  cargo build --release --manifest-path "$repo_root/Cargo.toml" --target "$target" -p kanna -p kanna-daemon -p kanna-keeper $([[ "$cloud" == 1 ]] && echo -p kanna-cloud)
 built="$repo_root/target/$target/release"
 
 step "Tarball"
@@ -86,3 +88,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -czf "$tarball.new" -C "$stage" kanna
 mv "$tarball.new" "$tarball"
 rm -rf "$stage"
 echo "    $tarball"
+if [[ "$cloud" == 1 ]]; then
+  cp "$built/kanna-cloud" "$out/kanna-cloud-linux-$arch"
+  echo "    $out/kanna-cloud-linux-$arch"
+fi

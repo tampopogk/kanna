@@ -1,6 +1,6 @@
 # Kanna Cloud
 
-**Status:** the [Prototype](cloud-prototype.md) is built; the rest is planned · **Beside:** [the customer's own machines](machines.md) · **Parts:** [the Prototype](cloud-prototype.md), [installing a host](cloud-provisioning.md), [how Kanna provisions](cloud-vms.md), [build Macs](build-macs.md), [build Mac isolation](build-mac-isolation.md) · **Order:** [build order](machines-build-order.md#kanna-cloud)
+**Status:** the [Prototype](cloud-prototype.md) and [the service](cloud-service.md) are built; the rest is planned · **Beside:** [the customer's own machines](machines.md) · **Parts:** [the Prototype](cloud-prototype.md), [the service](cloud-service.md), [installing a host](cloud-provisioning.md), [how Kanna provisions](cloud-vms.md), [build Macs](build-macs.md), [build Mac isolation](build-mac-isolation.md) · **Order:** [build order](machines-build-order.md#kanna-cloud)
 
 **Kanna Cloud is Kanna's product:** a paid service that runs work for its customers on Kanna's servers. A customer uses it from Kanna itself (the app and the `kanna` CLI), signed in to a Cloud account. **They see only tasks:** any task can run on the cloud instead of on one of their machines, and Kanna provisions whatever it runs on. Hosts, VMs and their records are Kanna's internal business, run with Kanna's own tool, `kanna-cloud`, which no customer installs.
 
@@ -36,7 +36,7 @@ It is open source like the rest of Kanna. **A self-hosted Kanna Cloud is the sam
 
 The first stage you can try ([the Prototype](cloud-prototype.md), Cloud V0): `kanna task new … --cloud` makes a VM on r720-1, in this spec's shape: a link from the customer's daemon to the VM with a voucher for that one task (§6), the repo and branch as bundles (§5), the VM never in their peer log and holding no git credential.
 
-It skips the service, accounts and sign-in (one hard-coded account, with `kanna-cloud` on the Mac as the service: V1), relays and the directory (LAN only: V2), moving a task to the cloud (V3), the laptop closed (V4), the cloud Shelf (V5), the cloud planner (V6), placement (V7), and billing and quotas (V8). [The build order](machines-build-order.md#kanna-cloud) says what each slice adds.
+[The service](cloud-service.md) (V1) adds accounts by emailed code, the link to the service and vouchers for every Mac on the account. Still to come: relays and the directory (LAN only: V2), moving a task to the cloud (V3), the laptop closed (V4), the cloud Shelf (V5), the cloud planner (V6), placement (V7), and billing and quotas (V8). [The build order](machines-build-order.md#kanna-cloud) says what each slice adds.
 
 ## 1. Rules
 
@@ -60,7 +60,7 @@ It skips the service, accounts and sign-in (one hard-coded account, with `kanna-
 
 | Key | For | Where it lives | Who can read it |
 |---|---|---|---|
-| **Cloud account key** | authenticates their Kanna to the service: requests, billing | the Mac's Keychain; the service keeps a hash | the customer |
+| **Cloud account key** | authenticates their Kanna to the service: requests, billing | one per Mac, in its Keychain, bound to its daemon's key; the service keeps a hash ([accounts](cloud-service.md#3-accounts)) | the customer |
 | **Git access: none by default** | — | the VM gets the repo as a git bundle from the customer's Kanna and hands back branches the same way (§5); it never holds a credential for the customer's git host | — |
 | **Git access, opt-in** | fetching new commits, pushing finished branches and opening pull requests with the laptop closed | a GitHub App installed on chosen repos; its tokens go only to the project's **cloud planner** (§5), never to a task's VM | the planner's VM, so the operator |
 | **Agent account** | the agent runs on their own Claude or Codex usage | supplied as to any of their machines ([agent sign-in](agent-sign-in.md)); a Codex ChatGPT login stays on their Mac and the VM gets short-lived tokens | the VM, so the operator, for a setup token or API key (§9) |
@@ -71,7 +71,7 @@ Kanna never holds the customer's GitHub sign-in, and by default no Cloud VM can 
 
 No web app of Kanna's own: a customer joins from Kanna and pays on a payment provider's page.
 
-- **`kanna cloud join EMAIL`** (and the same from the app's menu): Kanna sends a code to the address, the customer types it, and the account exists. Their Kanna makes the account key there and keeps it in the Mac's Keychain; the service keeps its hash. Another Mac of theirs joins the same account by the same command, or is given the key by a machine already on it.
+- **`kanna cloud join EMAIL`** (and the same from the app's menu): Kanna sends a code to the address, the customer types it, and the account exists. Their Kanna makes the account key there and keeps it in the Mac's Keychain; the service keeps its hash. Another Mac of theirs joins the same account by the same command, and makes a key of its own ([accounts](cloud-service.md#3-accounts)).
 - **Billing:** the first time it's needed (`kanna cloud join` on a paid plan, or the first Cloud task), Kanna opens the payment provider's hosted checkout page in the browser (Stripe Checkout, say) to take card details; nothing about payment passes through Kanna. `kanna cloud billing` opens the provider's own customer portal for invoices, cards and cancelling.
 - **`kanna cloud`** shows the account, its plan and what it's used this month; `kanna cloud leave` closes the account, after its tasks are done or stopped.
 
@@ -128,7 +128,7 @@ With the R720 backend:
 3. **Releasing** destroys it with its disks, snapshots, logs and network state; nothing of it is reused (§10).
 
 - **Networking, on any backend:** a tenant VM reaches the internet and relays, never another tenant's VM, the host's or provider's management or Kanna's LAN; enforced outside the VM (on the host, or by the provider's network), IPv4 and IPv6. Customers reach their VMs through iroh: direct when it can punch through, else relayed.
-- **Before the service exists,** the customer's daemon runs `kanna-cloud` itself, which makes and destroys VMs and signs vouchers ([the Prototype §4](cloud-prototype.md#4-what-stands-in-for-what)).
+- **The service** is `kanna-cloud serve`, holding Cloud's key and running these steps; it runs at home on r720-1 while every host is on that LAN ([the service §6](cloud-service.md#6-reaching-the-hosts)).
 
 ## 5. Cloud tasks
 
@@ -174,7 +174,7 @@ sequenceDiagram
     C->>C: destroy V, withdraw the voucher
 ```
 
-- **Cloud's key is pinned** in each build of Kanna (one per channel); the customer's daemon reaches it through Kanna's relay and signs in with the account key (§3).
+- **Cloud's key is pinned** in each build of Kanna (one per channel, with the service's address); the customer's daemon dials it and signs in with the account key (§3); through Kanna's relay from V2 ([the service §4](cloud-service.md#4-the-link-to-the-service)).
 - **A voucher, not a peer-log entry:** for each Cloud task, Kanna Cloud signs `{VM key, account, task, expiry}`. The customer's daemon accepts streams from that VM's key only with a current voucher, and only for that task: its Shelf record, its terminals, files and diffs, its transfer. Never `kanna --host`, `machine` commands, other tasks or other projects. The VM accepts streams only from the account's device keys that Cloud gave it. A VM can't dial a customer behind NAT, so the customer's daemon dials and the VM's streams come back over that connection.
 - **The customer's peer log never changes:** no Cloud key can add, revoke or sign anything in it. Their own machines pair, trust and revoke each other exactly as without Cloud.
 - **The Shelf in the cloud** (§5) is a replica held by the service, synced over the same link.
@@ -224,7 +224,7 @@ A Linux task's `xcodebuild`, `xcrun`, `simctl` and chosen `swift` calls run on a
 - **The first tenant:** **Decided:** Cloud's VMs go on the host-enforced tenant network (§4) from the first; the network check runs on each host before a second tenant.
 - **A customer's own Mac as their private build Mac.** **Proposed:** not in the first Cloud milestone; the pool is Kanna's Macs.
 - **Billing:** VM and build-Mac time per account, with the account key; the directory's $5 a month as decided before. Joining and paying are the CLI plus the provider's hosted pages (§3).
-- **Kanna v2's accounts:** v2 had an account flow; whether any of it is worth copying for joining (§3) is to be checked before V1, not assumed.
+- **Kanna v2's accounts:** not copied: joining by emailed code needs no web page or password ([the service §3](cloud-service.md#3-accounts)).
 
 ## 12. Glossary
 

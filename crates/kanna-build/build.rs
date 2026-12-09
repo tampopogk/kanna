@@ -27,6 +27,21 @@ fn main() {
     println!("cargo::rerun-if-env-changed=KANNA_COMMIT");
     let commit = std::env::var("KANNA_COMMIT").ok().filter(|c| !c.is_empty()).or_else(|| head(&checkout)).unwrap_or_else(|| "unknown".into());
     println!("cargo::rustc-env=KANNA_BUILD_COMMIT={commit}");
+    let pins = manifest.join("cloud.json");
+    println!("cargo::rerun-if-changed={}", pins.display());
+    let cloud = cloud_pin(&std::fs::read_to_string(&pins).unwrap_or_default(), &channel);
+    println!("cargo::rustc-env=KANNA_BUILD_CLOUD={cloud}");
+}
+
+fn cloud_pin(text: &str, channel: &str) -> String {
+    let quoted = format!("\"{channel}\"");
+    let Some(at) = text.find(&quoted) else { return String::new() };
+    let rest = text[at + quoted.len()..].trim_start().trim_start_matches(':').trim_start();
+    let pin = rest.strip_prefix('"').and_then(|r| r.split_once('"')).map(|(pin, _)| pin).unwrap_or_default();
+    if !pin.bytes().all(|b| b.is_ascii_alphanumeric() || b"@.:-[]".contains(&b)) {
+        panic!("crates/kanna-build/cloud.json's {channel} pin is \"{pin}\": use KEY@HOST:PORT");
+    }
+    pin.to_string()
 }
 
 fn tag_version(checkout: &std::path::Path) -> String {

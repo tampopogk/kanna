@@ -1,6 +1,6 @@
 # Kanna Cloud: The Service
 
-**Status:** building (Cloud V1) · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Replaces:** the stand-ins of [the Prototype §4](cloud-prototype.md#4-what-stands-in-for-what) that name V1
+**Status:** built (Cloud V1); not yet deployed · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Tested:** `cargo test -p kanna-cloud`, `-p kanna --test machines_cloud`, `-p kanna-net cloud`, e2e `cloud_task` · **Replaces:** the stand-ins of [the Prototype §4](cloud-prototype.md#4-what-stands-in-for-what) that name V1
 
 V1 puts Kanna Cloud behind a service. A customer joins with `kanna cloud join EMAIL` and a code sent to that address; from then on `kanna task new … --cloud` asks the service, which makes the VM, vouches for it to every Mac on the account, renews the voucher while the task runs, and withdraws it when the VM is gone. Their Mac needs no `kanna-cloud`, no `cloud.host` and no `cloud.key`.
 
@@ -68,7 +68,7 @@ sequenceDiagram
 A voucher is the Prototype's, `{domain, vm, account, task, expires}` signed by Cloud's key, now naming the real account.
 
 - **Issued** for each Cloud task, for 7 days. The VM takes streams from every device the account had when it was made, the asking Mac first: that's where its branch goes home.
-- **The account's other devices:** every signed-in daemon asks for the account's `vouchers` each minute while the account has Cloud tasks. A Mac that lacks one adds it and reaches the VM like the Mac that asked: the task's record comes from the VM, and its commands go there.
+- **The account's other devices:** every signed-in daemon asks for the account's `vouchers` each minute. A Mac that lacks one adds it and reaches the VM like the Mac that asked: the task's record comes from the VM, and its commands go there.
 - **Renewed:** a voucher with under 3 days left is signed again for 7 more when asked for; the daemons swap it in.
 - **Withdrawn:** once a release has destroyed the VM, the service drops its voucher and answers it as `withdrawn`; each daemon drops it and closes any link to that key.
 
@@ -87,7 +87,7 @@ A voucher is the Prototype's, `{domain, vm, account, task, expires}` signed by C
 ## 7. Running the service
 
 - **State:** `cloud.key`, `accounts/ACCOUNT.json`, `vms/INSTANCE.json` (the records `kanna-cloud` already keeps), in `kanna-cloud`'s folder; written whole and renamed.
-- **Config:** `serve.json` beside the state: `port` (UDP, 7480), `hosts` (`local`, or ssh destinations), `tarball` (the Kanna each VM runs, else the latest release), `agents`, `mail`.
+- **Config:** `serve.json` beside the state: `port` (UDP, 7480), `address` (what it prints in its pin), `hosts` (`local`, or ssh destinations; the first is used), `tarball` (the Kanna each VM runs, else the latest release), `agents`, `mail`; for tests, `backend` (a program run as `make TASK DEVICES` and `release INSTANCE` in place of the hosts) and `codeEvery` (seconds between codes to one address).
 - **Mail:** `mail` is a command run with the address and subject as its arguments and the message on stdin; the service holds no mail credential. In production it's `scripts/cloud/mail-resend.sh`, which sends through [Resend](https://resend.com) from `Kanna Cloud <cloud@tampopomyoko.com>` (Kanna has no mail domain of its own yet) with the API key in `/etc/kanna-cloud/resend-key`. Tests write the message to a file.
 - **Deploy:** `scripts/cloud/deploy-service.sh DEST [--dry-run]` builds `kanna-cloud` for Linux, then on DEST (an ssh destination with sudo) makes the `kanna-cloud` user and its folder, installs the binary, the mail script, `serve.json` and a systemd unit, and prints the service's `KEY@ADDRESS` to pin. `--dry-run` prints every command and changes nothing.
 
@@ -113,8 +113,19 @@ A voucher is the Prototype's, `{domain, vm, account, task, expires}` signed by C
 
 Every request but `join` and `confirm` refuses with `signed_out` when the key or its device doesn't match.
 
+| Code | |
+|---|---|
+| `crates/kanna-net/src/cloud.rs` | the `kanna-cloud/1` link: the service's endpoint, a request from a daemon, the pin |
+| `crates/kanna-cloud/src/service.rs` | accounts, codes, VMs, vouchers, behind a `Backend` (hosts, or a program) and a `Mail` |
+| `crates/kanna-daemon/src/cloud.rs` | the account key, the pin, the `cloud` command |
+| `crates/kanna-daemon/src/tasks/cloud.rs` | a Cloud task asked for, vouched, polled, released |
+| `scripts/cloud/deploy-service.sh`, `mail-resend.sh` | §7 |
+
 ## 9. Limits
 
 - A Mac that joins after a VM was made doesn't reach that VM.
+- Every VM runs the service's one tarball, so a Mac on another protocol can't link to it ([versions](machine-versions.md)).
+- A restart of the service while it makes a VM loses that request: the task stops on the Mac saying why, and the half-made VM is left for `kanna-cloud release`.
+- Only the asking Mac takes the branch home; another Mac's Done is sent to the VM, which still sends the branch to the Mac that asked.
 - The service is one process: while it's down, `--cloud` fails with `unreachable` and vouchers aren't renewed (a week's grace).
 - LAN only, as in [the Prototype §5](cloud-prototype.md#5-the-door).

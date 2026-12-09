@@ -1,3 +1,5 @@
+mod service;
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -12,18 +14,22 @@ const IMAGE: &str = "images:ubuntu/26.04/cloud";
 const VM_DIR: &str = "/var/lib/kanna-cloud";
 const DOOR: &str = include_str!("../../../scripts/cloud/door.sh");
 const VOUCHER_DAYS: u64 = 7;
+const LOCAL: &str = "local";
+const OPERATOR: &str = "operator";
 
 const USAGE: &str = "usage: kanna-cloud list [--json]
        kanna-cloud key
        kanna-cloud setup-host HOST
        kanna-cloud provision HOST [--for LABEL] [--tarball FILE] [--relay URL [--relay-token-file FILE]]
                              [--agents LIST] [--cpus N] [--memory SIZE] [--disk SIZE] [--json]
-                             [--task TASK --device KEY] [--tool FILE]
+                             [--task TASK --device KEY[,KEY…]] [--tool FILE]
        kanna-cloud release INSTANCE [--yes] [--json]
+       kanna-cloud serve [--config FILE]
 
 Kanna Cloud's internal operator tool (docs/specs/cloud-vms.md): it sets up hosts and makes and
-destroys the VMs Cloud tasks run on. HOST is a host's ssh destination with passwordless sudo.
-Customers never run it.";
+destroys the VMs Cloud tasks run on. HOST is a host's ssh destination with passwordless sudo,
+or local for this machine. serve is Kanna Cloud's service (docs/specs/cloud-service.md): it keeps
+accounts, makes and releases a VM for each Cloud task, and vouches for it. Customers never run it.";
 
 struct Failure(String);
 
@@ -53,7 +59,7 @@ struct Args {
     yes: bool,
 }
 
-const TAKES_VALUE: &[&str] = &["--for", "--tarball", "--relay", "--relay-token-file", "--agents", "--cpus", "--memory", "--disk", "--task", "--device", "--tool"];
+const TAKES_VALUE: &[&str] = &["--for", "--tarball", "--relay", "--relay-token-file", "--agents", "--cpus", "--memory", "--disk", "--task", "--device", "--tool", "--config"];
 
 fn parse(words: Vec<String>) -> Result<Args> {
     let mut args = Args::default();
@@ -79,7 +85,8 @@ fn parse(words: Vec<String>) -> Result<Args> {
         return Err(failed(format!("unexpected {extra}\n{USAGE}")));
     }
     let provisioning = args.action == "provision";
-    if !provisioning && !args.options.is_empty() {
+    let serving = args.action == "serve" && args.options.keys().all(|k| k == "--config");
+    if !provisioning && !serving && !args.options.is_empty() {
         return Err(failed(format!("{} go with provision", args.options.keys().cloned().collect::<Vec<_>>().join(", "))));
     }
     if args.yes && args.action != "release" {
@@ -99,8 +106,8 @@ fn parse(words: Vec<String>) -> Result<Args> {
     if args.options.get("--task").is_some_and(|t| t.len() != 13 || !t.starts_with("task-") || !t[5..].bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(failed("--task is a task's ID: task- and eight hex digits"));
     }
-    if args.options.get("--device").is_some_and(|d| !kanna_net::is_key(d)) {
-        return Err(failed("--device is a daemon's key"));
+    if args.options.get("--device").is_some_and(|d| !d.split(',').all(kanna_net::is_key)) {
+        return Err(failed("--device is a daemon's key, or several with commas"));
     }
     if args.options.get("--agents").is_some_and(|a| !a.split(',').all(|a| matches!(a, "claude" | "codex" | "none"))) {
         return Err(failed("--agents is claude, codex, both (claude,codex) or none"));
@@ -109,7 +116,7 @@ fn parse(words: Vec<String>) -> Result<Args> {
         return Err(failed("--relay is a relay's URL, like https://relay.example.com:8443"));
     }
     match args.action.as_str() {
-        "list" | "key" => {}
+        "list" | "key" | "serve" => {}
         "setup-host" | "provision" if args.target.is_none() => return Err(failed(format!("{} needs a HOST: its ssh destination", args.action))),
         "release" if !args.target.as_deref().is_some_and(valid_instance) => return Err(failed("release needs an INSTANCE: kc- and eight hex digits (kanna-cloud list)")),
         "setup-host" | "provision" | "release" => {}
@@ -125,6 +132,7 @@ fn run(words: Vec<String>) -> Result<()> {
         "setup-host" => setup_host(&target),
         "provision" => provision(&target, &args),
         "release" => release(&target, &args),
+        "serve" => serve(args.options.get("--config").map(PathBuf::from)),
         "key" => {
             println!("{}", cloud_key()?.public());
             Ok(())
@@ -149,6 +157,11 @@ pub fn quote(word: &str) -> String {
 }
 
 fn ssh_command(host: &str, command: &str) -> Command {
+    if host == LOCAL {
+        let mut local = Command::new("bash");
+        local.args(["-c", command]);
+        return local;
+    }
     let mut ssh = Command::new("ssh");
     ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, "--", command]);
     ssh
@@ -279,6 +292,21 @@ fn tarball_protocol(local: &str) -> Option<u64> {
 }
 
 fn provision(host: &str, args: &Args) -> Result<()> {
+    let mut record = make_vm(host, args)?;
+    if let Some(task) = args.options.get("--task") {
+        let expires = unix_time() + VOUCHER_DAYS * 24 * 60 * 60;
+        record["voucher"] = kanna_net::voucher::issue(&cloud_key()?, record["key"].as_str().unwrap_or_default(), OPERATOR, task, expires);
+        save(&record)?;
+    }
+    if args.json {
+        println!("{record}");
+    } else {
+        println!("{} on {host} runs Kanna, key {}", record["instance"].as_str().unwrap_or_default(), record["key"].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
+fn make_vm(host: &str, args: &Args) -> Result<Value> {
     let option = |key: &str| args.options.get(key).map(String::as_str);
     if let Some(local) = option("--tarball") {
         if tarball_protocol(local).is_none() {
@@ -313,18 +341,11 @@ fn provision(host: &str, args: &Args) -> Result<()> {
     record["key"] = json!(key);
     record["ready"] = json!(unix_time());
     if let (Some(task), Some(door)) = (option("--task"), door) {
-        let expires = unix_time() + VOUCHER_DAYS * 24 * 60 * 60;
         record["task"] = json!(task);
         record["addrs"] = json!([door]);
-        record["voucher"] = kanna_net::voucher::issue(&cloud_key()?, &key, task, expires);
     }
     save(&record)?;
-    if args.json {
-        println!("{record}");
-    } else {
-        println!("{instance} on {host} runs Kanna, key {key}");
-    }
-    Ok(())
+    Ok(record)
 }
 
 fn set_up(host: &str, instance: &str, args: &Args, relay_token: Option<&str>) -> Result<String> {
@@ -357,7 +378,8 @@ fn set_up(host: &str, instance: &str, args: &Args, relay_token: Option<&str>) ->
     let daemon = "KANNA_SOCKET=$HOME/.local/share/kanna-prod/kanna.sock kanna";
     if let (Some(task), Some(device)) = (option("--task"), option("--device")) {
         step(&format!("{instance} takes {task} from this account's device, and nothing else"));
-        ssh(host, &as_kanna(instance, &format!("{daemon} machine tenant {} {}", quote(task), quote(device))), None)?;
+        let devices: Vec<String> = device.split(',').map(quote).collect();
+        ssh(host, &as_kanna(instance, &format!("{daemon} machine tenant {} {}", quote(task), devices.join(" "))), None)?;
     }
     let status = ssh(host, &as_kanna(instance, &format!("{daemon} machine list --json")), None)?;
     let status: Value = serde_json::from_str(&status).map_err(|_| failed(format!("{instance}'s daemon didn't answer: {}", status.trim())))?;
@@ -403,6 +425,16 @@ fn list(json_output: bool) -> Result<()> {
     Ok(())
 }
 
+fn release_vm(instance: &str, host: &str) -> Result<String> {
+    step(&format!("Destroying {instance} on {host}"));
+    ssh(host, &script(&format!("close {instance}")), Some(DOOR.as_bytes()))?;
+    let released = ssh(host, &script(instance), Some(RELEASE_VM.as_bytes()))?;
+    match std::fs::remove_file(records().join(format!("{instance}.json"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(format!("released, but can't remove its record: {e}"))),
+        _ => Ok(released),
+    }
+}
+
 fn release(instance: &str, args: &Args) -> Result<()> {
     let record = load(instance)?;
     let host = record["host"].as_str().unwrap_or_default().to_string();
@@ -414,16 +446,113 @@ fn release(instance: &str, args: &Args) -> Result<()> {
             return Err(failed("not released"));
         }
     }
-    step(&format!("Destroying {instance} on {host}"));
-    ssh(&host, &script(&format!("close {instance}")), Some(DOOR.as_bytes()))?;
-    let released = ssh(&host, &script(instance), Some(RELEASE_VM.as_bytes()))?;
-    std::fs::remove_file(records().join(format!("{instance}.json"))).map_err(|e| failed(format!("released, but can't remove its record: {e}")))?;
+    let released = release_vm(instance, &host)?;
     if args.json {
         println!("{}", json!({ "instance": instance, "host": host, "released": released.trim() }));
     } else {
         println!("{}", released.trim());
     }
     Ok(())
+}
+
+struct Hosts {
+    hosts: Vec<String>,
+    tarball: Option<String>,
+    agents: Option<String>,
+    relay: Option<String>,
+}
+
+impl service::Backend for Hosts {
+    fn make(&self, task: &str, devices: &[String]) -> std::result::Result<Value, String> {
+        let host = self.hosts.first().ok_or("no host is set up in serve.json")?;
+        let mut options = std::collections::BTreeMap::new();
+        options.insert("--for".to_string(), task.to_string());
+        options.insert("--task".to_string(), task.to_string());
+        options.insert("--device".to_string(), devices.join(","));
+        for (key, value) in [("--tarball", &self.tarball), ("--agents", &self.agents), ("--relay", &self.relay)] {
+            if let Some(value) = value {
+                options.insert(key.to_string(), value.clone());
+            }
+        }
+        let args = Args { action: "provision".into(), target: Some(host.clone()), options, json: true, yes: false };
+        make_vm(host, &args).map_err(|Failure(why)| why)
+    }
+
+    fn release(&self, instance: &str) -> std::result::Result<(), String> {
+        let record = load(instance).map_err(|Failure(why)| why)?;
+        release_vm(instance, record["host"].as_str().unwrap_or(LOCAL)).map(|_| ()).map_err(|Failure(why)| why)
+    }
+}
+
+struct Program(String);
+
+impl Program {
+    fn run(&self, args: &[&str], input: &str) -> std::result::Result<String, String> {
+        let mut child = Command::new(&self.0).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("can't run {}: {e}", self.0))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| format!("{}: {e}", self.0))?;
+        let said = String::from_utf8_lossy(&out.stderr);
+        eprint!("{said}");
+        match out.status.success() {
+            true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            false => Err(said.lines().rev().find(|l| !l.trim().is_empty()).map_or_else(|| format!("{} {} failed", self.0, args.first().unwrap_or(&"")), |l| l.trim().to_string())),
+        }
+    }
+}
+
+impl service::Backend for Program {
+    fn make(&self, task: &str, devices: &[String]) -> std::result::Result<Value, String> {
+        let out = self.run(&["make", task, &devices.join(",")], "")?;
+        out.lines().rev().find_map(|line| serde_json::from_str::<Value>(line).ok().filter(Value::is_object)).ok_or_else(|| format!("{} printed no record", self.0))
+    }
+
+    fn release(&self, instance: &str) -> std::result::Result<(), String> {
+        self.run(&["release", instance], "").map(|_| ())
+    }
+}
+
+impl service::Mail for Program {
+    fn send(&self, to: &str, subject: &str, body: &str) -> std::result::Result<(), String> {
+        self.run(&[to, subject], body).map(|_| ())
+    }
+}
+
+fn serve(config: Option<PathBuf>) -> Result<()> {
+    let dir = records().parent().map(PathBuf::from).unwrap_or_default();
+    let path = config.unwrap_or_else(|| dir.join("serve.json"));
+    let text = std::fs::read_to_string(&path).map_err(|e| failed(format!("can't read {}: {e}", path.display())))?;
+    let config: Value = serde_json::from_str(&text).map_err(|e| failed(format!("{} isn't JSON: {e}", path.display())))?;
+    let words = |key: &str| config[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let mail = words("mail").ok_or_else(|| failed(format!("{} names no mail command", path.display())))?;
+    let backend: Box<dyn service::Backend> = match words("backend") {
+        Some(program) => Box::new(Program(program)),
+        None => {
+            let hosts: Vec<String> = config["hosts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+            if hosts.is_empty() {
+                return Err(failed(format!("{} names no hosts (\"hosts\": [\"local\"])", path.display())));
+            }
+            Box::new(Hosts { hosts, tarball: words("tarball"), agents: words("agents"), relay: words("relay") })
+        }
+    };
+    let port = config["port"].as_u64().map_or(kanna_net::cloud::PORT, |p| p as u16);
+    let secret = cloud_key()?;
+    let mut made = service::Service::new(dir, secret.clone(), backend, Box::new(Program(mail)), Box::new(unix_time)).map_err(failed)?;
+    if let Some(every) = config["codeEvery"].as_u64() {
+        made.code_every = every;
+    }
+    let key = made.key();
+    let handling = std::sync::Arc::new(made);
+    let handler: kanna_net::cloud::Handler = std::sync::Arc::new(move |remote, request| handling.handle(remote, request));
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| failed(format!("no runtime: {e}")))?;
+    runtime.block_on(async move {
+        let served = kanna_net::cloud::Service::start(secret, port, handler).await.map_err(failed)?;
+        println!("{key}@{}:{}", words("address").unwrap_or_else(|| "HOST".into()), served.port());
+        step(&format!("Kanna Cloud serves on UDP port {}", served.port()));
+        std::future::pending::<()>().await;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -445,6 +574,12 @@ mod tests {
             assert!(parse(words(bad)).is_err(), "{bad}");
         }
         assert!(parse(words("release kc-0a1b2c3d --yes")).is_ok());
+        let two = "1111111111111111111111111111111111111111111111111111111111111111,2222222222222222222222222222222222222222222222222222222222222222";
+        assert!(parse(words(&format!("provision h --task task-0000beef --device {two}"))).is_ok());
+        assert!(parse(words(&format!("provision h --task task-0000beef --device {two},x"))).is_err());
+        assert_eq!(parse(words("serve --config /etc/kanna-cloud/serve.json")).ok().unwrap().options["--config"], "/etc/kanna-cloud/serve.json");
+        assert!(parse(words("serve --cpus 4")).is_err());
+        assert!(parse(words("list --config f")).is_err());
     }
 
     #[test]
