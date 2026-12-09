@@ -160,6 +160,28 @@ extension AppController {
             }
             return ["name": links.name.map { .string($0) } ?? .null, "links": .array(remotes)]
         }
+        commands["debug.tabbar"] = { [weak self] args in
+            guard let self else { return [:] }
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id] else { throw KannaError("not_found", "no window \"\(id)\"") }
+            if case .array(let size)? = args["size"], size.count == 2, let width = size[0].number, let height = size[1].number {
+                controller.window.setContentSize(NSSize(width: width, height: height))
+                controller.window.layoutIfNeeded()
+            }
+            let bar = controller.tabBar
+            if let lines = args["wheel"]?.number, let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 0, wheel2: Int32(lines), wheel3: 0).flatMap(NSEvent.init(cgEvent:)) {
+                bar.scrollWheel(with: event)
+            }
+            if let pick = args["pick"]?.number { bar.pickFromList(Int(pick)) }
+            let shape = bar.shape
+            let hidden = shape.hidden(at: bar.offset)
+            let frame = bar.convert(bar.bounds, to: nil)
+            return ["width": .number(Double(bar.bounds.width)), "offset": .number(Double(bar.offset)), "maxOffset": .number(Double(shape.maxOffset)), "overflow": .bool(shape.overflow),
+                    "viewport": [.number(Double(shape.start)), .number(Double(shape.start + shape.viewport))], "fades": [.bool(hidden.left), .bool(hidden.right)],
+                    "active": bar.activeTab.map { .string($0) } ?? .null, "list": .array(bar.listTitles.map { .string($0) }), "listShown": .bool(bar.listCenter != nil),
+                    "plus": [.number(Double(bar.plusCenter.x)), .number(Double(bar.plusCenter.y))], "inWindow": .bool(controller.window.contentView.map { $0.bounds.contains(NSPoint(x: frame.minX + bar.plusCenter.x, y: frame.minY + bar.plusCenter.y)) } ?? false),
+                    "tabs": .array(bar.visibleTabs.map { ["id": .string($0.id), "x": .number(Double($0.frame.minX)), "width": .number(Double($0.frame.width)), "label": .number(Double($0.label)), "full": .bool($0.full)] })]
+        }
         commands["debug.desk"] = { [weak self] args in
             guard let self else { return [:] }
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
@@ -644,7 +666,7 @@ extension AppController {
         } else {
             let id = args["tab"]?.string ?? ""
             guard let state = windowOf(tab: id), let controller = state["id"]?.string.flatMap({ controllers[$0] }),
-                  let center = controller.tabBar.center(of: id) else { throw KannaError("not_found", "no tab \"\(id)\" on screen") }
+                  let center = { controller.tabBar.reveal(id); return controller.tabBar.center(of: id) }() else { throw KannaError("not_found", "no tab \"\(id)\" on screen") }
             window = controller.window
             point = center
         }
