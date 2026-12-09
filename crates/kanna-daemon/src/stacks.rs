@@ -116,6 +116,9 @@ pub fn follow_heads(events: crate::runtime::Events) -> Sender<Heads> {
     let changes = to.clone();
     std::thread::spawn(move || {
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.as_ref().is_ok_and(|e| !crate::fswatch::changed(e)) {
+                return;
+            }
             let _ = changes.send(Heads::Changed(event.ok().filter(|e| !e.need_rescan()).map(|e| e.paths)));
         });
         match watcher {
