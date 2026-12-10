@@ -361,7 +361,7 @@ impl Tasks {
         let machines = self.machines();
         let now = Instant::now();
         for saved in transfer::under_way(&self.db, OUT) {
-            let reachable = machines.peers.iter().any(|p| p.key == saved.peer) || machines.vm(&saved.peer).is_some() || machines.tenant.as_ref().is_some_and(|t| t.home == saved.peer);
+            let reachable = machines.peers.iter().any(|p| p.key == saved.peer) || machines.vm(&saved.peer).is_some() || machines.tenant.as_ref().is_some_and(|t| t.devices.iter().any(|d| *d == saved.peer));
             if !sending.contains(&saved.id) && reachable && !self.is_away(&saved.peer, now) {
                 self.send_transfer(saved, None);
             }

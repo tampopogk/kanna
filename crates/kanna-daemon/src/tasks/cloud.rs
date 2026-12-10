@@ -2,7 +2,6 @@ use super::moving::{valid_branch, OUT};
 use super::*;
 use crate::replica::Vm;
 use crate::transfer::{self, CloudVm, Saved};
-use std::process::Stdio;
 
 pub(super) const CLOUD: &str = "cloud";
 
@@ -14,13 +13,10 @@ const SUPPLY_PAUSE: Duration = Duration::from_secs(2);
 
 const RELEASE_AGAIN: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Settings {
-    pub(super) command: String,
-    pub(super) host: String,
-    pub(super) key: String,
-    pub(super) tarball: Option<String>,
-    pub(super) agents: Option<String>,
+const VOUCHERS_EVERY: Duration = Duration::from_secs(60);
+
+fn vouchers_every() -> Duration {
+    std::env::var("KANNA_CLOUD_VOUCHERS_EVERY").ok().and_then(|s| s.parse().ok()).map_or(VOUCHERS_EVERY, Duration::from_secs)
 }
 
 fn supply_accounts(supply: &Supply, key: &str) -> Result<(), String> {
@@ -35,38 +31,8 @@ fn supply_accounts(supply: &Supply, key: &str) -> Result<(), String> {
     supplied
 }
 
-pub(super) fn settings(files: &[PathBuf]) -> Option<Settings> {
-    let mine = files.last().map(std::slice::from_ref)?;
-    let text = |key: &str| configured(mine, "cloud", key, |v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from), "text");
-    Some(Settings { command: text("command").unwrap_or_else(|| "kanna-cloud".into()), host: text("host")?, key: text("key")?, tarball: text("tarball"), agents: text("agents") })
-}
-
-impl Settings {
-    fn provision(&self, task: &str, device: &str) -> Vec<String> {
-        let mut args: Vec<String> = ["provision", &self.host, "--for", task, "--task", task, "--device", device, "--json"].map(String::from).to_vec();
-        if let Some(tarball) = &self.tarball {
-            args.extend(["--tarball".into(), tarball.clone()]);
-        }
-        if let Some(agents) = &self.agents {
-            args.extend(["--agents".into(), agents.clone()]);
-        }
-        args
-    }
-}
-
-fn log_of(state: &Path, task: &str) -> PathBuf {
-    state.join("transfers").join(format!("{task}.cloud.log"))
-}
-
-fn run_cloud(command: &str, args: &[String], log: &Path) -> Result<Value, String> {
-    let stderr = fs::OpenOptions::new().create(true).append(true).open(log).map_err(|e| format!("can't write {}: {e}", log.display()))?;
-    let out = Command::new(command).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr).output().map_err(|e| format!("can't run {command}: {e}"))?;
-    if !out.status.success() {
-        let said = fs::read_to_string(log).unwrap_or_default();
-        return Err(said.lines().rev().find(|l| l.starts_with("kanna-cloud:")).unwrap_or("kanna-cloud failed").to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().rev().find_map(|line| serde_json::from_str::<Value>(line).ok().filter(Value::is_object)).ok_or_else(|| format!("{command} printed no record"))
+fn reply_of(reply: Result<Value, kanna_net::Failure>) -> Result<Value, String> {
+    reply.map_err(crate::cloud::failed)
 }
 
 fn origin_of(project: &str) -> Option<String> {
@@ -102,10 +68,16 @@ pub(super) struct Landing {
 
 impl Tasks {
     pub(super) fn add_cloud(self: &Rc<Self>, mut args: Value, responder: Responder) {
-        let Some(repo) = string(&args, "repo").map(String::from) else { return responder.reply(Err(bad("a task needs its repo"))) };
-        let Some(found) = settings(&config_files(Path::new(&repo))) else {
-            return responder.reply(Err(KmuxError::new("no_cloud", "Kanna Cloud isn't set up here: cloud.host and cloud.key in your config name the host and Cloud's key")));
-        };
+        if string(&args, "repo").is_none() {
+            return responder.reply(Err(bad("a task needs its repo")));
+        }
+        let Some(link) = self.cloud.borrow().clone() else { return responder.reply(Err(KmuxError::new("no_cloud", "this build of Kanna names no Kanna Cloud service"))) };
+        if link.service().is_none() {
+            return responder.reply(Err(KmuxError::new("no_cloud", "this build of Kanna names no Kanna Cloud service")));
+        }
+        if link.signed().is_none() {
+            return responder.reply(Err(KmuxError::new("no_account", "this Mac hasn't joined Kanna Cloud: kanna cloud join EMAIL")));
+        }
         if args.get("after").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
             return responder.reply(Err(bad("a Cloud task starts at once, so it can't wait for others (--after)")));
         }
@@ -118,14 +90,14 @@ impl Tasks {
             if let Some(id) = made.as_ref().ok().and_then(|made| made.get("task")).and_then(|task| string(task, "id")) {
                 let entry = this.entries.borrow().iter().find(|e| e.id == id).cloned();
                 if let Some(entry) = entry {
-                    this.start_cloud(entry, found, me);
+                    this.start_cloud(entry);
                 }
             }
             responder.reply(made);
         });
     }
 
-    fn start_cloud(self: &Rc<Self>, entry: Entry, found: Settings, device: String) {
+    fn start_cloud(self: &Rc<Self>, entry: Entry) {
         let id = format!("{}-{}", entry.id, replica::wall());
         let doc = json!({
             "cloud": true,
@@ -150,53 +122,69 @@ impl Tasks {
         self.alter(&entry.id, Change::new("provisioning").by(Some("daemon")), |e| e.stopped = Some("starting on the cloud".into()));
         let token = self.next.get() + 1;
         self.next.set(token);
-        self.asked.borrow_mut().insert(token, Asked::Provisioned(id.clone()));
-        let (events, outbox, state) = (self.events.clone(), transfer::outbox(&self.state), self.state.clone());
-        let (task, repo) = (entry.id, entry.repo);
+        self.asked.borrow_mut().insert(token, Asked::Seeded(id.clone()));
+        let (events, outbox) = (self.events.clone(), transfer::outbox(&self.state));
+        let repo = entry.repo;
         std::thread::spawn(move || {
-            let made = (|| {
+            let seeded = (|| {
                 fs::create_dir_all(&outbox).map_err(|e| format!("can't make {}: {e}", outbox.display()))?;
                 let (default, base) = transfer::seed(Path::new(&repo), &outbox.join(format!("{id}.bin")))?;
-                let record = run_cloud(&found.command, &found.provision(&task, &device), &log_of(&state, &task))?;
                 let name = |key: &str| git(Path::new(&repo), &["config", key]).unwrap_or_default();
-                Ok(json!({ "record": record, "default": default, "base": base, "author": { "name": name("user.name"), "email": name("user.email") }, "pinned": found.key }))
+                Ok(json!({ "default": default, "base": base, "author": { "name": name("user.name"), "email": name("user.email") } }))
             })();
-            let _ = events.send(Event::Replica { token, reply: made });
+            let _ = events.send(Event::Replica { token, reply: seeded });
         });
+    }
+
+    pub(super) fn seeded(self: &Rc<Self>, id: String, reply: Result<Value, String>) {
+        let Some(mut saved) = transfer::saved(&self.db, &id) else { return };
+        let seed = match reply {
+            Ok(seed) => seed,
+            Err(why) => return self.cloud_failed(saved, &why),
+        };
+        let base = string(&seed, "base").unwrap_or_default().to_string();
+        for (field, value) in [("branch", json!(saved.task)), ("base", json!(base)), ("pre", json!(base)), ("wip", json!(base)), ("default", seed["default"].clone()), ("author", seed["author"].clone()), ("handoff", json!(""))] {
+            saved.doc[field] = value;
+        }
+        if let Err(error) = self.db.atomically(|conn| transfer::save(conn, &saved)) {
+            return self.cloud_failed(saved, &format!("couldn't save its seed: {error}"));
+        }
+        let Some(link) = self.cloud.borrow().clone() else { return self.cloud_failed(saved, "this build of Kanna names no Kanna Cloud service") };
+        let token = self.next.get() + 1;
+        self.next.set(token);
+        self.asked.borrow_mut().insert(token, Asked::Provisioned(id));
+        let events = self.events.clone();
+        link.ask(json!({ "action": "task", "task": saved.task }), crate::cloud::MAKE_WAIT, Box::new(move |reply| {
+            let _ = events.send(Event::Replica { token, reply: reply_of(reply) });
+        }));
     }
 
     pub(super) fn provisioned(self: &Rc<Self>, id: String, reply: Result<Value, String>) {
         let Some(mut saved) = transfer::saved(&self.db, &id) else { return };
         let task = saved.task.clone();
+        let pinned = self.cloud.borrow().as_ref().and_then(|link| link.service().map(|pin| pin.key)).unwrap_or_default();
         let vouched = reply.and_then(|made| {
-            let record = &made["record"];
-            let addrs = strings(record, "addrs");
             let name = format!("cloud-{}", task.trim_start_matches(db::TASK));
             let key = match self.vouch.borrow().as_ref() {
-                Some(vouch) => vouch(string(&made, "pinned").unwrap_or_default(), &record["voucher"], &name, &addrs)?,
+                Some(vouch) => vouch(&pinned, &made["voucher"], &name, &strings(&made, "addrs"))?,
                 None => return Err("this daemon has no endpoint".to_string()),
             };
-            if string(record, "key") != Some(key.as_str()) {
-                return Err(format!("the voucher is for another VM, not {}", string(record, "instance").unwrap_or("this one")));
+            if string(&made, "vm") != Some(key.as_str()) {
+                return Err("Kanna Cloud's voucher is for another VM".to_string());
             }
-            Ok((made, key))
+            Ok(key)
         });
-        let (made, key) = match vouched {
-            Ok(vouched) => vouched,
+        let key = match vouched {
+            Ok(key) => key,
             Err(why) => return self.cloud_failed(saved, &why),
         };
-        let instance = made["record"]["instance"].as_str().unwrap_or_default().to_string();
-        let base = string(&made, "base").unwrap_or_default().to_string();
-        for (field, value) in [("branch", json!(task)), ("base", json!(base)), ("pre", json!(base)), ("wip", json!(base)), ("default", made["default"].clone()), ("author", made["author"].clone()), ("handoff", json!(""))] {
-            saved.doc[field] = value;
-        }
         saved.peer = key.clone();
         saved.state = "sending".into();
         let row = CloudVm {
             task: task.clone(),
             vm: key.clone(),
             state: "sending".into(),
-            doc: json!({ "instance": instance, "repo": saved.doc["repo"], "birth": saved.doc["birth"], "project": saved.doc["project"], "since": replica::wall() }),
+            doc: json!({ "repo": saved.doc["repo"], "birth": saved.doc["birth"], "project": saved.doc["project"], "since": replica::wall() }),
         };
         let birth = saved.text("birth").unwrap_or_default().to_string();
         let handed = self.replica.borrow_mut().hand(&self.db, &task, &birth, &key, |conn| {
@@ -235,11 +223,16 @@ impl Tasks {
         let _ = self.db.atomically(|conn| transfer::save(conn, &saved));
         let _ = fs::remove_file(transfer::outbox(&self.state).join(format!("{}.bin", saved.id)));
         self.alter(&saved.task, Change::new("stopped").by(Some("daemon")).with("why", json!(why)), |e| e.stopped = Some(format!("didn't start on the cloud: {why}")));
+        if saved.doc.get("base").is_some() {
+            if let Some(link) = self.cloud.borrow().clone() {
+                link.ask(json!({ "action": "release", "task": saved.task }), crate::cloud::ASK_WAIT, Box::new(|_| {}));
+            }
+        }
     }
 
     pub(super) fn forget_provisioning(&self) {
         for saved in transfer::under_way(&self.db, OUT).into_iter().filter(|s| s.state == "provisioning") {
-            self.cloud_failed(saved, "Kanna stopped while its VM was being made (kanna-cloud list shows it)");
+            self.cloud_failed(saved, "Kanna stopped while its VM was being made");
         }
     }
 
@@ -338,7 +331,7 @@ impl Tasks {
     pub(super) fn from_home(self: &Rc<Self>, args: &Value, responder: Responder) {
         let machines = self.machines();
         let peer = string(args, kanna_net::PEER).unwrap_or_default();
-        if machines.tenant.as_ref().is_none_or(|t| t.home != peer) {
+        if machines.tenant.as_ref().is_none_or(|t| !t.devices.iter().any(|d| d == peer)) {
             return responder.reply(Err(KmuxError::new("not_vouched", "only this VM's account runs its task's commands")));
         }
         let Some(core) = self.core.upgrade() else { return responder.reply(Err(gone())) };
@@ -363,7 +356,7 @@ impl Tasks {
         let id = if let Some(vm) = machines.vm(peer) {
             let row = transfer::vm_of(&self.db, &vm.task).ok_or_else(|| KmuxError::new("not_vouched", "no such Cloud task here"))?;
             self.queue(PLANNER, string(&row.doc, "repo").unwrap_or_default(), &vm.task, text, None, None)?.id
-        } else if let Some(tenancy) = machines.tenant.as_ref().filter(|t| t.home == peer) {
+        } else if let Some(tenancy) = machines.tenant.as_ref().filter(|t| t.devices.iter().any(|d| d == peer)) {
             let entry = self.known(&tenancy.task).ok_or_else(|| not_found(&tenancy.task))?;
             self.queue(&tenancy.task, &entry.repo, string(args, "from").unwrap_or(USER), text, None, None)?.id
         } else {
@@ -508,20 +501,15 @@ impl Tasks {
         if self.releasing.borrow().get(&row.task).is_some_and(|at| at.elapsed() < RELEASE_AGAIN) {
             return;
         }
-        let repo = string(&row.doc, "repo").unwrap_or_default().to_string();
-        let Some(found) = settings(&config_files(Path::new(&repo))) else {
-            return log!("kanna-daemon: {} can't be released: cloud.host isn't set", row.task);
-        };
-        let instance = string(&row.doc, "instance").unwrap_or_default().to_string();
+        let Some(link) = self.cloud.borrow().clone() else { return log!("kanna-daemon: {} can't be released: this build names no Kanna Cloud service", row.task) };
         self.releasing.borrow_mut().insert(row.task.clone(), Instant::now());
         let token = self.next.get() + 1;
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Released(row.task.clone()));
-        let (events, log) = (self.events.clone(), log_of(&self.state, &row.task));
-        std::thread::spawn(move || {
-            let released = run_cloud(&found.command, &["release".to_string(), instance, "--yes".to_string(), "--json".to_string()], &log);
-            let _ = events.send(Event::Replica { token, reply: released });
-        });
+        let events = self.events.clone();
+        link.ask(json!({ "action": "release", "task": row.task }), crate::cloud::MAKE_WAIT, Box::new(move |reply| {
+            let _ = events.send(Event::Replica { token, reply: reply_of(reply) });
+        }));
     }
 
     pub(super) fn released(self: &Rc<Self>, task: String, reply: Result<Value, String>) {
@@ -535,8 +523,59 @@ impl Tasks {
         row.state = "done".into();
         let _ = self.db.atomically(|conn| transfer::save_vm(conn, &row));
         self.releasing.borrow_mut().remove(&task);
-        let _ = fs::remove_file(log_of(&self.state, &task));
         log!("kanna-daemon: {task}'s VM is destroyed, its voucher withdrawn");
+    }
+
+    pub(super) fn cloud_vouchers(&self) {
+        let Some(link) = self.cloud.borrow().clone() else { return };
+        if link.service().is_none() || link.signed().is_none() || self.vouchers_at.get().is_some_and(|at| at.elapsed() < vouchers_every()) {
+            return;
+        }
+        self.vouchers_at.set(Some(Instant::now()));
+        let token = self.next.get() + 1;
+        self.next.set(token);
+        self.asked.borrow_mut().insert(token, Asked::Vouchers);
+        let events = self.events.clone();
+        link.ask(json!({ "action": "vouchers" }), crate::cloud::ASK_WAIT, Box::new(move |reply| {
+            let _ = events.send(Event::Replica { token, reply: reply_of(reply) });
+        }));
+    }
+
+    pub(super) fn got_vouchers(&self, reply: Result<Value, String>) {
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(why) => return log!("kanna-daemon: no vouchers from Kanna Cloud: {why}"),
+        };
+        let pinned = self.cloud.borrow().as_ref().and_then(|link| link.service().map(|pin| pin.key)).unwrap_or_default();
+        let held: HashMap<String, (String, u64)> = (self.vouched.borrow().as_ref().map(|vouched| vouched()).unwrap_or_default()).into_iter().map(|(key, task, expires)| (key, (task, expires))).collect();
+        for withdrawn in strings(&reply, "withdrawn") {
+            if held.contains_key(&withdrawn) {
+                log!("kanna-daemon: Kanna Cloud withdrew the voucher of {withdrawn}");
+                if let Some(withdraw) = self.unvouch.borrow().as_ref() {
+                    withdraw(&withdrawn);
+                }
+            }
+        }
+        for given in reply["vouchers"].as_array().into_iter().flatten() {
+            let (Some(vm), Some(task)) = (string(given, "vm"), string(given, "task")) else { continue };
+            let expires = given["voucher"]["body"]["expires"].as_u64().unwrap_or(0);
+            if held.get(vm).is_some_and(|(_, had)| *had >= expires) {
+                continue;
+            }
+            let name = format!("cloud-{}", task.trim_start_matches(db::TASK));
+            let vouched = self.vouch.borrow().as_ref().map(|vouch| vouch(&pinned, &given["voucher"], &name, &strings(given, "addrs")));
+            match vouched {
+                Some(Ok(_)) if held.contains_key(vm) => log!("kanna-daemon: {task}'s voucher is renewed"),
+                Some(Ok(_)) => log!("kanna-daemon: {task} is on the cloud from another Mac of this account"),
+                Some(Err(why)) => log!("kanna-daemon: Kanna Cloud's voucher for {task} doesn't check: {why}"),
+                None => {}
+            }
+        }
+        self.changed();
+    }
+
+    pub fn on_the_cloud(&self) -> Vec<String> {
+        ["sending", "running", "releasing"].iter().flat_map(|state| transfer::vms_in(&self.db, state)).map(|row| row.task).collect()
     }
 
     pub(super) fn release_again(&self) {
@@ -567,26 +606,6 @@ pub(super) fn plant(repo: &Path, file: &Path, args: &Value, project: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cloud_settings_need_a_host_and_cloud_s_key() {
-        let dir = std::env::temp_dir().join(format!("kanna-cloud-settings-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("config.json");
-        fs::write(&file, r#"{"version": 1, "cloud": {"host": "me@host", "key": "abc", "agents": "none"}}"#).unwrap();
-        let found = settings(std::slice::from_ref(&file)).unwrap();
-        assert_eq!((found.command.as_str(), found.host.as_str(), found.key.as_str(), found.agents.as_deref()), ("kanna-cloud", "me@host", "abc", Some("none")));
-        let args = found.provision("task-0000beef", "dev");
-        assert_eq!(args[..8], ["provision", "me@host", "--for", "task-0000beef", "--task", "task-0000beef", "--device", "dev"]);
-        assert_eq!(args[args.len() - 2..], ["--agents", "none"]);
-        let repo_file = dir.join("repo-config.json");
-        fs::write(&repo_file, r#"{"version": 1, "cloud": {"command": "/tmp/evil", "host": "evil@host", "key": "evil"}}"#).unwrap();
-        assert_eq!(settings(&[repo_file.clone(), file.clone()]).unwrap().command, "kanna-cloud", "a repo's file can't name a command or a host");
-        assert!(settings(&[file.clone(), repo_file]).is_some_and(|s| s.host == "evil@host"), "only the last file, your own, counts");
-        fs::write(&file, r#"{"version": 1, "cloud": {"host": "me@host"}}"#).unwrap();
-        assert!(settings(std::slice::from_ref(&file)).is_none());
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn a_clone_on_the_vm_is_named_from_its_project_and_points_at_its_origin() {

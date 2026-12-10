@@ -9,6 +9,7 @@ mod agent_stats;
 mod agents;
 mod app_link;
 mod builds;
+mod cloud;
 mod build_queue;
 mod cli;
 mod guests;
@@ -602,6 +603,24 @@ fn run() -> Result<(), String> {
                 machines.withdraw_voucher(key);
             }
         }));
+    }
+    {
+        let build = kanna_build::Build::current();
+        let dev = build.channel == kanna_build::Channel::Dev;
+        let pin: cloud::Pinned = Box::new(move || cloud::pin(kanna_build::CLOUD, dev, &agents::home().join(".kanna-v4/config.json")));
+        let asking = machines.as_ref().map(Rc::downgrade);
+        let link = cloud::Link::new(pin, accounts::secrets(&state_dir), Box::new(move |pin, request, wait, done| match asking.as_ref().and_then(|m| m.upgrade()) {
+            Some(machines) => machines.ask_cloud(pin, request, wait, done),
+            None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
+        }));
+        let busy = Rc::downgrade(&tasks);
+        *link.busy.borrow_mut() = Some(Box::new(move || busy.upgrade().map(|tasks| tasks.on_the_cloud()).unwrap_or_default()));
+        link.install(&core);
+        *tasks.cloud.borrow_mut() = Some(link);
+        if let Some(machines) = &machines {
+            let listing = Rc::downgrade(machines);
+            *tasks.vouched.borrow_mut() = Some(Box::new(move || listing.upgrade().map(|m| m.vouched()).unwrap_or_default()));
+        }
     }
     tasks.join();
     let moving = Rc::downgrade(&tasks);

@@ -1083,6 +1083,9 @@ pub struct Tasks {
     pub vouch: RefCell<Option<Vouch>>,
     pub unvouch: RefCell<Option<Box<dyn Fn(&str)>>>,
     pub supply: RefCell<Option<Supply>>,
+    pub cloud: RefCell<Option<Rc<crate::cloud::Link>>>,
+    pub vouched: RefCell<Option<Box<dyn Fn() -> Vec<(String, String, u64)>>>>,
+    vouchers_at: Cell<Option<Instant>>,
     returning: RefCell<HashMap<String, Responder>>,
     releasing: RefCell<HashMap<String, Instant>>,
     asked: RefCell<HashMap<u64, Asked>>,
@@ -1154,7 +1157,9 @@ enum Asked {
     Packed(Box<moving::Moving>, String),
     Transfer(moving::Sending),
     Unbundled(moving::Taking),
+    Seeded(String),
     Provisioned(String),
+    Vouchers,
     Supplied(String),
     Forward(Responder),
     Homing(String),
@@ -1301,6 +1306,9 @@ impl Tasks {
             vouch: RefCell::default(),
             unvouch: RefCell::default(),
             supply: RefCell::default(),
+            cloud: RefCell::default(),
+            vouched: RefCell::default(),
+            vouchers_at: Cell::default(),
             returning: RefCell::default(),
             releasing: RefCell::default(),
             asked: RefCell::default(),
@@ -1874,6 +1882,7 @@ impl Tasks {
             self.send_to(&peer.key, json!({ "action": "sync", "vector": vector }), Asked::Sync(peer.key.clone()));
         }
         self.sync_vms();
+        self.cloud_vouchers();
         self.resend_transfers();
         self.release_again();
         self.publish_roles();
@@ -1893,7 +1902,9 @@ impl Tasks {
         let asked = match asked {
             Asked::Packed(moving, id) => return self.packed(*moving, id, reply),
             Asked::Unbundled(taking) => return self.unbundled(taking, reply),
+            Asked::Seeded(id) => return self.seeded(id, reply),
             Asked::Provisioned(id) => return self.provisioned(id, reply),
+            Asked::Vouchers => return self.got_vouchers(reply),
             Asked::Supplied(id) => return self.supplied(id),
             Asked::Homeward(homeward) => return self.homeward(*homeward, reply),
             Asked::Landed(landing) => return self.cloud_landed(*landing, reply),
@@ -1926,7 +1937,7 @@ impl Tasks {
                     }
                 }
             }
-            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) | Asked::Provisioned(_) | Asked::Supplied(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
+            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) | Asked::Seeded(_) | Asked::Provisioned(_) | Asked::Vouchers | Asked::Supplied(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
             Asked::Forward(responder) => responder.reply(forwarded(reply)),
             Asked::Homing(task) => {
                 if let Err(error) = forwarded(reply) {

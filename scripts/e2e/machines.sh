@@ -15,6 +15,7 @@ cloud_task() {
   export KANNA_MACHINE_MDNS=0 KANNA_MACHINE_PORT=0
   export KANNA_CLOUD_RECORDS="$KANNA_STATE_DIR/kanna-cloud/vms"
   trap 'cloud_release; stop_instances; stop_agents; stop_jobs' EXIT
+  CLOUD_SERVE_PID=""
   cloud_task_run "$host" "$tarball"
 }
 
@@ -22,6 +23,7 @@ cloud_release() {
   local left; left="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(" ".join(v["instance"] for v in json.load(sys.stdin)["vms"]))')"
   for vm in $left; do "$rust_dir/kanna-cloud" release "$vm" --yes >/dev/null 2>&1 || echo "cloud_task: couldn't release $vm"; done
   [[ -f "$KANNA_STATE_DIR/kanna-cloud/relay.pid" ]] && kill "$(cat "$KANNA_STATE_DIR/kanna-cloud/relay.pid")" 2>/dev/null
+  [[ -n "${CLOUD_SERVE_PID:-}" ]] && kill "$CLOUD_SERVE_PID" 2>/dev/null
   return 0
 }
 
@@ -29,15 +31,16 @@ cloud_task_run() {
   local host="$1" tarball="$2"
   desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
   "$rust_dir/kanna-cloud" setup-host "$host" >>"$out/cloud-setup.log" 2>&1 </dev/null || { echo "cloud_task: setup-host failed"; return 1; }
-  local cloud="$KANNA_STATE_DIR/kanna-cloud/kanna-cloud"
-  mkdir -p "${cloud%/*}"
-  cat >"$cloud" <<PY
+  local here="$KANNA_STATE_DIR/kanna-cloud" backend="$KANNA_STATE_DIR/kanna-cloud/backend"
+  mkdir -p "$here"
+  cat >"$backend" <<PY
 #!/usr/bin/env python3
 import json, os, subprocess, sys
-real, tool, here = "$rust_dir/kanna-cloud", "$mock_agent", "${cloud%/*}"
-if sys.argv[1] != "provision":
-    os.execv(real, [real] + sys.argv[1:])
-made = subprocess.run([real] + sys.argv[1:] + ["--tool", tool], stdout=subprocess.PIPE, text=True)
+real, tool, here, host, tarball = "$rust_dir/kanna-cloud", "$mock_agent", "$here", "$host", "$tarball"
+if sys.argv[1] == "release":
+    sys.exit(subprocess.run([real, "release", sys.argv[2], "--yes", "--json"], stdout=sys.stderr).returncode)
+task, devices = sys.argv[2], sys.argv[3]
+made = subprocess.run([real, "provision", host, "--for", task, "--task", task, "--device", devices, "--tarball", tarball, "--agents", "none", "--tool", tool, "--json"], stdout=subprocess.PIPE, text=True)
 if made.returncode:
     sys.exit(made.returncode)
 record = json.loads(made.stdout.strip().splitlines()[-1])
@@ -47,12 +50,17 @@ open(here + "/relay.pid", "w").write(str(relay.pid))
 record["addrs"] = ["127.0.0.1:" + relay.stdout.readline().strip()]
 print(json.dumps(record))
 PY
-  chmod +x "$cloud"
-  python3 - "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$cloud" "$host" "$("$rust_dir/kanna-cloud" key)" "$tarball" <<'PY' || return 1
+  printf '#!/bin/sh\ncat > "%s/mail.part" && mv "%s/mail.part" "%s/mail"\n' "$here" "$here" "$here" >"$here/mailer"
+  chmod +x "$backend" "$here/mailer"
+  printf '{"port": 0, "address": "127.0.0.1", "backend": "%s", "mail": "%s"}\n' "$backend" "$here/mailer" >"$here/serve.json"
+  "$rust_dir/kanna-cloud" serve --config "$here/serve.json" >"$here/pin" 2>>"$out/cloud-serve.log" </dev/null &
+  CLOUD_SERVE_PID=$!
+  check wait_for 10 eval 'grep -q @ "$here/pin"' || { echo "cloud_task: kanna-cloud serve didn't start"; tail -5 "$out/cloud-serve.log"; return 1; }
+  python3 - "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$(head -1 "$here/pin")" <<'PY' || return 1
 import json, sys
-path, command, host, key, tarball = sys.argv[1:]
+path, pin = sys.argv[1:]
 config = json.load(open(path))
-config["cloud"] = {"command": command, "host": host, "key": key, "tarball": tarball, "agents": "none"}
+config["cloud"] = {"service": pin}
 json.dump(config, open(path, "w"))
 PY
   start_daemon || return 1
@@ -64,10 +72,14 @@ PY
   git -C "$repo" add -A && git -C "$repo" commit -q -m first && git -C "$repo" remote add origin https://example.com/team/notes.git || return 1
   repo="$(cd "$repo" && pwd -P)"
   local opened; opened="$(cd / && kanna "$repo")" || { echo "cloud_task: no Desk: $opened"; return 1; }
+  (cd "$repo" && kanna task new "Too soon" --cloud 2>&1) | grep -q "kanna cloud join EMAIL" || { echo "cloud_task: --cloud worked before joining"; return 1; }
+  local joined; joined="$({ for _ in $(seq 100); do [[ -f "$here/mail" ]] && break; sleep 0.1; done; grep -oE '[0-9]{6}' "$here/mail" | head -1; } | kanna cloud join e2e@example.com)" || { echo "cloud_task: kanna cloud join: $joined"; tail -5 "$out/cloud-serve.log"; return 1; }
+  [[ "$joined" == *"joined Kanna Cloud as e2e@example.com"* ]] || { echo "cloud_task: joined says $joined"; return 1; }
+  check test "$(kanna cloud --json | field devices.0.me)" == True || { echo "cloud_task: the account doesn't list this Mac"; kanna cloud --json; return 1; }
   local task; task="$(cd "$repo" && kanna task new "Cloud work" "work 1" --cloud --json | field task.id)" || { echo "cloud_task line $LINENO"; return 1; }
   [[ "$task" == task-* ]] || { echo "cloud_task: no task: $task"; return 1; }
   local started=$SECONDS
-  check wait_for 420 eval 'kanna machine --json | field cloud.0.name | grep -q cloud-' || { echo "cloud_task: no VM was vouched for"; tail -20 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; kanna task list --json; return 1; }
+  check wait_for 420 eval 'kanna machine --json | field cloud.0.name | grep -q cloud-' || { echo "cloud_task: no VM was vouched for"; tail -20 "$out/cloud-serve.log"; kanna task list --json; return 1; }
   local machine; machine="$(kanna machine --json | field cloud.0.name)"
   echo "cloud_task: the VM was ready in $((SECONDS - started))s"
   check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
@@ -113,6 +125,7 @@ sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in
   ssh -o BatchMode=yes "$host" -- "sudo incus list -c n -f csv" </dev/null | grep -qx "$instance" && { echo "cloud_task: $instance is still on the host"; return 1; }
   ssh -o BatchMode=yes "$host" -- "sudo incus network forward show kcloud0 \$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')" </dev/null | grep -q "$instance" && { echo "cloud_task: a door to $instance is left"; return 1; }
   check wait_for 15 eval '[[ "$(kanna machine --json | field cloud)" == "[]" ]]' || { echo "cloud_task: the voucher wasn't withdrawn"; kanna machine --json; return 1; }
+  check test "$(kanna cloud --json | field tasks)" == "[]" || { echo "cloud_task: the service still lists the task"; kanna cloud --json; return 1; }
   check wait_for 15 eval '! raw "{\"id\":1,\"cmd\":\"debug.machines\"}" | grep -q "$machine"' || { echo "cloud_task: the app kept its link to a VM that's gone"; return 1; }
   stop_app
 }
