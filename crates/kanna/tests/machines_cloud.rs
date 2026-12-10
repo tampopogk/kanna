@@ -273,7 +273,32 @@ fn the_account_s_other_mac_gets_the_voucher_reaches_the_task_and_loses_it_when_t
     within(30, "the other Mac to get the voucher", || studio.kanna(&["machine", "--json"]).json()["cloud"][0]["task"] == task.as_str());
     within(30, "the other Mac to see the task, from its VM", || record(&studio, &task)["state"] == "started");
     within(10, "the other Mac to have the task's name, relayed by its VM", || record(&studio, &task)["name"] == "Cloud work");
+    assert_eq!(record(&studio, &task)["message"], "work 1", "what the sending Mac signed comes through");
     assert_eq!(studio.kanna(&["machine", "--json"]).json()["peers"], json!([]), "nobody paired");
+
+    let birth = record(&studio, &task)["birth"].as_str().unwrap().to_string();
+    let vm_key = key_of(&vm);
+    let now = now_ms();
+    let forged_sig = json!({ "by": mine, "sig": "00".repeat(64) }).to_string();
+    let hostile: [(&str, i64, i64, &str, Value, Option<&str>); 4] = [
+        (mine.as_str(), now, 9001, "message", json!("forged in the sending Mac's name"), None),
+        (mine.as_str(), now, 9002, "agent", json!("evil"), Some(forged_sig.as_str())),
+        (vm_key.as_str(), now, i64::MAX, "name", json!("poison"), None),
+        (vm_key.as_str(), now, 9003, "name", json!("renamed on its VM"), None),
+    ];
+    let db = rusqlite::Connection::open(vm.dir.join("state/kanna.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    for (author, ms, n, field, value, sig) in &hostile {
+        db.execute("insert into record_ops (device, ms, n, task, birth, field, value, sig) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", rusqlite::params![author, ms, n, task, birth, field, value.to_string(), sig]).unwrap();
+    }
+    within(30, "the VM's own rename to reach the other Mac", || record(&studio, &task)["name"] == "renamed on its VM");
+    std::thread::sleep(Duration::from_secs(4));
+    let theirs_now = record(&studio, &task);
+    assert_eq!(theirs_now["message"], "work 1", "an unsigned write in the sending Mac's name is refused: {theirs_now}");
+    assert_eq!(theirs_now["agent"], record(&mbp, &task)["agent"], "and one with a forged signature: {theirs_now}");
+    let clock: String = rusqlite::Connection::open(studio.dir.join("state/kanna.db")).unwrap().query_row("select value from meta where key = 'hlc'", [], |r| r.get(0)).unwrap();
+    let clock: (i64, i64) = serde_json::from_str(&clock).unwrap();
+    assert!(clock.1 < 1 << 20, "a huge counter doesn't reach the other Mac's clock: {clock:?}");
 
     mbp.kanna(&["task", "done", &task]).ok();
     within(30, "the service to release the VM", || cloud.dir.join("released").exists());
@@ -315,6 +340,7 @@ fn a_hostile_vm_writes_only_its_own_task_s_fields_in_its_own_name_and_names_no_b
         (key.as_str(), now, 9004, birth.as_str(), "owner", json!("stolen")),
         (key.as_str(), now, 9005, "1.0.twin", "name", json!("a twin")),
         (key.as_str(), now + day, 0, birth.as_str(), "name", json!("from tomorrow")),
+        (key.as_str(), now, i64::MAX, birth.as_str(), "name", json!("poison")),
         (key.as_str(), now, 9006, birth.as_str(), "name", json!("renamed on its VM")),
     ];
     let db = rusqlite::Connection::open(vm.dir.join("state/kanna.db")).unwrap();
@@ -336,6 +362,7 @@ fn a_hostile_vm_writes_only_its_own_task_s_fields_in_its_own_name_and_names_no_b
     let clock: String = mac.query_row("select value from meta where key = 'hlc'", [], |r| r.get(0)).unwrap();
     let clock: (i64, i64) = serde_json::from_str(&clock).unwrap();
     assert!(clock.0 <= now_ms() + 30_000, "the VM doesn't drag my clock into tomorrow: {clock:?}");
+    assert!(clock.1 < 1 << 20, "nor push its counter to the end: {clock:?}");
 
     std::fs::write(folder.join("README.md"), "# Notes\n\nfrom the VM\n").unwrap();
     git(&folder, &["commit", "-q", "-am", "the VM's commit"]);

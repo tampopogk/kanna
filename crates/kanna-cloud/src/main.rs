@@ -309,7 +309,8 @@ fn provision(host: &str, args: &Args) -> Result<()> {
     let mut record = make_vm(host, args)?;
     if let Some(task) = args.options.get("--task") {
         let expires = unix_time() + VOUCHER_DAYS * 24 * 60 * 60;
-        record["voucher"] = kanna_net::voucher::issue(&cloud_key()?, record["key"].as_str().unwrap_or_default(), OPERATOR, task, expires);
+        let devices: Vec<String> = args.options.get("--device").into_iter().flat_map(|d| d.split(',')).map(String::from).collect();
+        record["voucher"] = kanna_net::voucher::issue(&cloud_key()?, record["key"].as_str().unwrap_or_default(), OPERATOR, task, &devices, expires);
         save(&record)?;
     }
     if args.json {

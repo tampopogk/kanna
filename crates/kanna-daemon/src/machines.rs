@@ -335,7 +335,7 @@ impl Machines {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|v| Vm { key: v["key"].as_str().unwrap_or_default().to_string(), task: v["task"].as_str().unwrap_or_default().to_string() })
+            .map(|v| Vm { key: v["key"].as_str().unwrap_or_default().to_string(), task: v["task"].as_str().unwrap_or_default().to_string(), devices: v["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect() })
             .collect();
         let devices: Vec<String> = status["tenant"]["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
         let tenant = status["tenant"]["task"].as_str().zip(devices.first()).map(|(task, home)| Tenancy { task: task.to_string(), home: home.clone(), devices: devices.clone() });
@@ -355,6 +355,10 @@ impl Machines {
 
     pub fn vouched(&self) -> Vec<(String, String, u64)> {
         self.node.as_ref().map(|node| node.vouched()).unwrap_or_default()
+    }
+
+    pub fn sign(&self, message: &[u8]) -> Option<String> {
+        self.node.as_ref().ok().map(|node| node.sign(message))
     }
 
     pub fn withdraw_voucher(&self, key: &str) {

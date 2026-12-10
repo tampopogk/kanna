@@ -233,7 +233,7 @@ impl Service {
         record["task"] = json!(task);
         record["devices"] = json!(devices);
         record["created"] = record.get("created").cloned().unwrap_or(json!(now));
-        record["voucher"] = kanna_net::voucher::issue(&self.secret, &vm, &id, task, now + VOUCHER_LIFETIME);
+        record["voucher"] = kanna_net::voucher::issue(&self.secret, &vm, &id, task, &devices, now + VOUCHER_LIFETIME);
         let _files = self.files.lock().unwrap_or_else(|p| p.into_inner());
         write_whole(&self.vms().join(format!("{}.json", text(&record, "instance"))), &record).map_err(|why| refused("failed", why))?;
         Ok(ok(Service::vouched(&record)))
@@ -245,8 +245,9 @@ impl Service {
         let mut vouchers = vec![];
         for mut record in self.records_of(account) {
             let expires = record["voucher"]["body"]["expires"].as_u64().unwrap_or(0);
-            if expires < now + RENEW_UNDER {
-                record["voucher"] = kanna_net::voucher::issue(&self.secret, text(&record, "key"), text(account, "id"), text(&record, "task"), now + VOUCHER_LIFETIME);
+            let devices: Vec<String> = record["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+            if expires < now + RENEW_UNDER || record["voucher"]["body"]["devices"].is_null() {
+                record["voucher"] = kanna_net::voucher::issue(&self.secret, text(&record, "key"), text(account, "id"), text(&record, "task"), &devices, now + VOUCHER_LIFETIME);
                 write_whole(&self.vms().join(format!("{}.json", text(&record, "instance"))), &record).map_err(|why| refused("failed", why))?;
             }
             vouchers.push(Service::vouched(&record));
@@ -449,6 +450,7 @@ mod tests {
         let checked = kanna_net::voucher::check(&made["voucher"], &rig.service.key(), 0).unwrap();
         let account = rig.ask(&mbp, json!({ "action": "account", "key": key }));
         assert_eq!((checked.vm.as_str(), checked.task.as_str(), checked.account.as_str()), (made["vm"].as_str().unwrap(), "task-0000beef", account["account"].as_str().unwrap()));
+        assert_eq!(checked.devices, vec![studio.clone(), mbp.clone()], "the voucher names the devices the VM serves, so one Mac can check what another signed");
         assert_eq!(rig.ask(&studio, json!({ "action": "task", "key": other, "task": "task-0000beef" }))["vm"], made["vm"], "asking again makes no second VM");
         assert_eq!(rig.fake.made.lock().unwrap().len(), 1);
         let seen = rig.ask(&mbp, json!({ "action": "vouchers", "key": key }));

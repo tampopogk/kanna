@@ -1,6 +1,6 @@
 # Machines: Tasks Across Machines
 
-**Status:** §1–3 built (slice 10; takeover after 2 minutes away added with the user, 2026-11-02; transfer in slice 11), §4 planned · **Tested:** `cargo test -p kanna --test machines_shelf` (two and three daemons), `-p kanna-daemon replica` · **Part of:** [your machines](machines.md) · **Builds on:** [Shelf runners](shelf-runners.md), [tasks](tasks.md), [each app's Desks](app-desk.md)
+**Status:** §1–3 built (slice 10; takeover after 2 minutes away added with the user, 2026-11-02; transfer in slice 11), §4 planned · **Tested:** `cargo test -p kanna --test machines_shelf` (two and three daemons), `-p kanna-daemon replica`, `-p kanna --test machines_cloud` · **Part of:** [your machines](machines.md) · **Builds on:** [Shelf runners](shelf-runners.md), [tasks](tasks.md), [each app's Desks](app-desk.md)
 
 Where a task runs when you have several machines: one Shelf replicated to all of them, exactly one machine allowed to start each task while its machines can reach each other, and tasks moving between any two daemons at a boundary. All of it works on your own machines with no account; [Kanna Cloud](kanna-cloud.md#7-directory-and-relays) adds an always-on copy.
 
@@ -22,7 +22,8 @@ Every one of your daemons holds every task's record, synced peer to peer over ir
 | Who may start or grant it: the **authority** | one machine; changes by a grant from the machine that holds it, or by a takeover when that machine has been away 2 minutes (§2) |
 
 - **The record is a log of field writes** in `kanna.db`: `record_ops (device, ms, n, task, birth, field, value)`, one row per write, never changed. A field's value is its write with the largest `(ms, n, device)`, so every daemon that has the same rows shows the same record, whatever order they came in. `device` is the daemon's endpoint key.
-- **The clock** is a hybrid logical clock kept in `meta` (`hlc`): wall-clock milliseconds, a counter for writes in the same millisecond, raised past every write it reads and never back across a restart.
+- **The clock** is a hybrid logical clock kept in `meta` (`hlc`): wall-clock milliseconds, a counter for writes in the same millisecond, raised past every write it reads and never back across a restart. The counter stops at 2^20: the write after that takes the next millisecond. A write from any machine with a counter outside 0 to 2^20, or a time outside 0 to 2^47 ms, is refused and moves no clock.
+- **A write may carry a signature** (`sig`: `{by, sig}`), the sending device's over the write: a Mac signs what it sends a Cloud task's VM, so the account's other Macs can take it from there ([Cloud §10](kanna-cloud.md#10-threat-model)).
 - **A task's birth** is the clock reading when it was made (`ms.n.device`); runners take tasks oldest birth first. Tasks made before slice 10 get a birth from when they were made.
 - **State** is `waiting` (on the Shelf, never started), `started` or `done`. `project` is the repo's identity (its origin URL, else its first commit, [machines-app §1](machines-app.md)), so the same project matches across clones at different paths.
 - **Sync:** every 3 s, and at once after a change, each daemon opens a `sync` stream to each trusted machine and sends its **version vector** (the latest `(ms, n)` it has from each device). The other replies with every write after it, up to 2000, and its own vector; the first sends back what the other lacks. A device's writes always arrive as an unbroken run in clock order, so the vector says exactly what's missing.

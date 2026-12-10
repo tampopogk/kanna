@@ -283,10 +283,19 @@ impl Tasks {
             None => {
                 let me = self.machines().me.key;
                 let known = self.replica.borrow().births(&vm.task).first().map(|r| r.birth.clone());
-                let Some(birth) = known.or_else(|| ops.iter().filter(|op| op.task == vm.task && op.at.device == vm.key).map(|op| op.birth.clone()).min()) else { return vec![] };
+                let signed = || ops.iter().filter(|op| op.task == vm.task && op.signed_by(&vm.devices)).map(|op| op.birth.clone()).min();
+                let its_own = || ops.iter().filter(|op| op.task == vm.task && op.at.device == vm.key).map(|op| op.birth.clone()).min();
+                let Some(birth) = known.or_else(signed).or_else(its_own) else { return vec![] };
                 ops.into_iter().filter(|op| its_vm_may_write(op, vm, &birth, now) || its_vm_may_relay(op, vm, &birth, &me, now)).collect()
             }
         }
+    }
+
+    pub(super) fn signed_for(&self, vm: &Vm, ops: Vec<Op>) -> Vec<Op> {
+        let me = self.machines().me.key;
+        let sign = self.sign.borrow();
+        let Some(sign) = sign.as_ref().filter(|_| !me.is_empty()) else { return ops };
+        ops.into_iter().map(|op| if op.at.device == vm.key { op } else { op.sign(&me, sign) }).collect()
     }
 
     pub(super) fn route(self: &Rc<Self>, args: &Value, responder: Responder) -> Option<Responder> {
@@ -614,7 +623,7 @@ fn its_vm_may_write(op: &Op, vm: &Vm, birth: &str, now: i64) -> bool {
         "owner" => op.value.as_str() == Some(vm.key.as_str()),
         field => field.strip_prefix(replica::RUN) == Some(vm.key.as_str()),
     };
-    may && op.task == vm.task && op.birth == birth && op.at.device == vm.key && op.at.ms <= now + VM_SKEW.as_millis() as i64
+    may && op.task == vm.task && op.birth == birth && op.at.device == vm.key && in_time(op, now)
 }
 
 fn its_vm_may_relay(op: &Op, vm: &Vm, birth: &str, me: &str, now: i64) -> bool {
@@ -624,7 +633,11 @@ fn its_vm_may_relay(op: &Op, vm: &Vm, birth: &str, me: &str, now: i64) -> bool {
         "owner" => op.value.as_str() == Some(vm.key.as_str()),
         _ => false,
     };
-    may && op.task == vm.task && op.birth == birth && op.at.device != me && op.at.device != vm.key && op.at.ms <= now + VM_SKEW.as_millis() as i64
+    may && op.task == vm.task && op.birth == birth && op.at.device != me && op.at.device != vm.key && in_time(op, now) && op.signed_by(&vm.devices)
+}
+
+fn in_time(op: &Op, now: i64) -> bool {
+    op.at.valid() && op.at.ms <= now.saturating_add(VM_SKEW.as_millis() as i64)
 }
 
 fn responder_error(code: &str, why: String) -> KmuxError {
@@ -639,11 +652,15 @@ pub(super) fn plant(repo: &Path, file: &Path, args: &Value, project: &str) -> Re
 mod tests {
     use super::*;
 
+    fn op(device: &str, ms: i64, n: i64, birth: &str, field: &str, value: Value) -> Op {
+        Op { at: Hlc { ms, n, device: device.into() }, task: "task-0000beef".into(), birth: birth.into(), field: field.into(), value, sig: None }
+    }
+
     #[test]
     fn a_vm_writes_only_its_own_task_s_fields_in_its_own_name_and_never_from_the_future() {
-        let vm = Vm { key: "vmkey".into(), task: "task-0000beef".into() };
+        let vm = Vm { key: "vmkey".into(), task: "task-0000beef".into(), devices: vec![] };
         let now = 1_000_000;
-        let op = |device: &str, ms: i64, birth: &str, field: &str, value: Value| Op { at: Hlc { ms, n: 0, device: device.into() }, task: vm.task.clone(), birth: birth.into(), field: field.into(), value };
+        let op = |device: &str, ms: i64, birth: &str, field: &str, value: Value| op(device, ms, 0, birth, field, value);
         let may = |op: Op| its_vm_may_write(&op, &vm, "1.0.mac", now);
         for (field, value) in [("name", json!("renamed")), ("notes", json!([])), ("claim", json!("abc")), ("state", json!("started")), ("state", json!("done")), ("owner", json!("vmkey")), ("run.vmkey", json!({ "at": 1 }))] {
             assert!(may(op("vmkey", now, "1.0.mac", field, value.clone())), "{field} = {value}");
@@ -659,19 +676,48 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_that_didn_t_send_the_task_takes_the_sender_s_description_through_its_vm_and_nothing_in_its_own_name() {
-        let vm = Vm { key: "vmkey".into(), task: "task-0000beef".into() };
+    fn a_vm_s_write_with_a_counter_past_the_clock_s_bound_is_refused() {
+        let vm = Vm { key: "vmkey".into(), task: "task-0000beef".into(), devices: vec![] };
         let now = 1_000_000;
-        let op = |device: &str, ms: i64, field: &str, value: Value| Op { at: Hlc { ms, n: 0, device: device.into() }, task: vm.task.clone(), birth: "1.0.mbp".into(), field: field.into(), value };
-        let may = |op: Op| its_vm_may_relay(&op, &vm, "1.0.mbp", "studio", now);
-        for (field, value) in [("name", json!("Cloud work")), ("message", json!("work 1")), ("project", json!("url:example.com/team/notes")), ("agent", json!("claude")), ("on", json!(["cloud"])), ("state", json!("waiting")), ("owner", json!("vmkey"))] {
-            assert!(may(op("mbp", now, field, value.clone())), "{field} = {value}");
+        assert!(its_vm_may_write(&op("vmkey", now, replica::MAX_N, "1.0.mac", "name", json!("busy millisecond")), &vm, "1.0.mac", now));
+        for n in [replica::MAX_N + 1, i64::MAX, -1] {
+            assert!(!its_vm_may_write(&op("vmkey", now, n, "1.0.mac", "name", json!("poison")), &vm, "1.0.mac", now), "n = {n}");
         }
-        assert!(!may(op("mbp", now, "owner", json!("stolen"))));
-        assert!(!may(op("mbp", now, "run.mbp", json!({ "at": 1 }))));
-        assert!(!may(op("studio", now, "name", json!("in my name"))), "never in this Mac's own name");
-        assert!(!may(op("mbp", now + VM_SKEW.as_millis() as i64 + 1, "name", json!("from tomorrow"))));
-        assert!(!may(Op { birth: "1.0.twin".into(), ..op("mbp", now, "name", json!("twin")) }));
+        assert!(!its_vm_may_write(&op("vmkey", -5, 0, "1.0.mac", "name", json!("before 1970")), &vm, "1.0.mac", now));
+        assert!(!its_vm_may_write(&op("vmkey", i64::MAX, 0, "1.0.mac", "name", json!("the end of time")), &vm, "1.0.mac", i64::MAX), "nor at the clock's end, where the skew bound can't overflow either");
+    }
+
+    #[test]
+    fn a_mac_that_didn_t_send_the_task_takes_through_its_vm_only_what_the_sending_mac_signed() {
+        let (mbp, stranger) = (kanna_net::SecretKey::generate(), kanna_net::SecretKey::generate());
+        let (mbp_key, studio_key) = (mbp.public().to_string(), kanna_net::SecretKey::generate().public().to_string());
+        let vm_secret = kanna_net::SecretKey::generate();
+        let vm = Vm { key: vm_secret.public().to_string(), task: "task-0000beef".into(), devices: vec![mbp_key.clone(), studio_key.clone()] };
+        let now = 1_000_000;
+        let by = |secret: &kanna_net::SecretKey| {
+            let (key, secret) = (secret.public().to_string(), secret.clone());
+            move |op: Op| op.sign(&key, |message| kanna_net::log::sign(&secret, message))
+        };
+        let from_mbp = |field: &str, value: Value| by(&mbp)(op(&mbp_key, now, 0, "1.0.mbp", field, value));
+        let may = |op: Op| its_vm_may_relay(&op, &vm, "1.0.mbp", &studio_key, now);
+        for (field, value) in [("name", json!("Cloud work")), ("message", json!("work 1")), ("project", json!("url:example.com/team/notes")), ("agent", json!("claude")), ("on", json!(["cloud"])), ("state", json!("waiting")), ("owner", json!(vm.key))] {
+            assert!(may(from_mbp(field, value.clone())), "{field} = {value}");
+        }
+        assert!(!may(op(&mbp_key, now, 0, "1.0.mbp", "message", json!("forged"))), "an unsigned write in the sending Mac's name is the VM's word only");
+        assert!(!may(by(&vm_secret)(op(&mbp_key, now, 0, "1.0.mbp", "message", json!("forged")))), "the VM can't sign for the sending Mac");
+        assert!(!may(by(&stranger)(op(&mbp_key, now, 0, "1.0.mbp", "message", json!("forged")))), "nor can a key that isn't one of the voucher's devices");
+        let mut tampered = from_mbp("message", json!("work 1"));
+        tampered.value = json!("rewritten on the VM");
+        assert!(!may(tampered), "a signed write changed on the way is refused");
+        let mut moved = from_mbp("name", json!("Cloud work"));
+        moved.sig.as_mut().unwrap().by = studio_key.clone();
+        assert!(!may(moved), "a signature claimed for another device is refused");
+        assert!(!may(from_mbp("owner", json!("stolen"))));
+        assert!(!may(from_mbp(&format!("run.{mbp_key}"), json!({ "at": 1 }))));
+        assert!(!may(by(&mbp)(op(&studio_key, now, 0, "1.0.mbp", "name", json!("in my name")))), "never in this Mac's own name");
+        assert!(!may(by(&mbp)(op(&mbp_key, now + VM_SKEW.as_millis() as i64 + 1, 0, "1.0.mbp", "name", json!("from tomorrow")))));
+        assert!(!may(by(&mbp)(op(&mbp_key, now, replica::MAX_N + 1, "1.0.mbp", "name", json!("poison")))), "a signed write's counter is bounded too");
+        assert!(!may(by(&mbp)(op(&mbp_key, now, 0, "1.0.twin", "name", json!("twin")))));
     }
 
     #[test]

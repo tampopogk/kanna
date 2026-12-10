@@ -129,6 +129,7 @@ struct Vouched {
     voucher: Value,
     pinned: String,
     task: String,
+    devices: Vec<String>,
     name: String,
     expires: u64,
 }
@@ -195,8 +196,8 @@ impl Node {
         }
         let vouched = saved["vouched"].as_object().map(|m| m.iter().filter_map(|(key, v)| {
             let pinned = v["pinned"].as_str()?.to_string();
-            let Voucher { task, expires, .. } = voucher::check(&v["voucher"], &pinned, 0).ok()?;
-            Some((key.clone(), Vouched { voucher: v["voucher"].clone(), pinned, task, name: v["name"].as_str()?.to_string(), expires }))
+            let Voucher { task, devices, expires, .. } = voucher::check(&v["voucher"], &pinned, 0).ok()?;
+            Some((key.clone(), Vouched { voucher: v["voucher"].clone(), pinned, task, devices, name: v["name"].as_str()?.to_string(), expires }))
         }).collect()).unwrap_or_default();
         let tenant = saved["tenant"]["task"].as_str().map(|task| Tenant { task: task.to_string(), devices: strings(&saved["tenant"]["devices"]) });
         let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), releases: HashMap::new(), vouched, tenant };
@@ -214,6 +215,10 @@ impl Node {
 
     pub fn key(&self) -> String {
         self.0.endpoint.id().to_string()
+    }
+
+    pub fn sign(&self, message: &[u8]) -> String {
+        crate::log::sign(&self.0.secret, message)
     }
 
     pub fn broken(&self) -> Option<String> {
@@ -344,7 +349,7 @@ impl Node {
         let cloud: Vec<Value> = state.vouched.iter().map(|(key, v)| {
             let conn = state.conns.get(key).filter(|c| c.close_reason().is_none());
             let path = conn.and_then(|c| c.paths().iter().find(|p| p.is_selected()).map(|p| if p.is_ip() { "direct" } else { "relay" }));
-            json!({ "name": v.name, "key": key, "task": v.task, "addrs": state.addrs.get(key).cloned().unwrap_or_default(), "path": path, "expires": v.expires })
+            json!({ "name": v.name, "key": key, "task": v.task, "devices": v.devices, "addrs": state.addrs.get(key).cloned().unwrap_or_default(), "path": path, "expires": v.expires })
         }).collect();
         json!({
             "name": state.name,
@@ -387,7 +392,7 @@ impl Node {
         let checked = voucher::check(voucher, pinned, unix_now())?;
         let mut state = self.state();
         state.addrs.insert(checked.vm.clone(), addrs.to_vec());
-        state.vouched.insert(checked.vm.clone(), Vouched { voucher: voucher.clone(), pinned: pinned.to_string(), task: checked.task.clone(), name: name.to_string(), expires: checked.expires });
+        state.vouched.insert(checked.vm.clone(), Vouched { voucher: voucher.clone(), pinned: pinned.to_string(), task: checked.task.clone(), devices: checked.devices.clone(), name: name.to_string(), expires: checked.expires });
         drop(state);
         self.save();
         Ok(json!({ "key": checked.vm, "task": checked.task, "name": name }))

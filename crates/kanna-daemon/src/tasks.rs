@@ -1082,6 +1082,7 @@ pub struct Tasks {
     pub payload: RefCell<Option<Box<dyn Fn(String, String, Value, PathBuf, u64)>>>,
     pub vouch: RefCell<Option<Vouch>>,
     pub unvouch: RefCell<Option<Box<dyn Fn(&str)>>>,
+    pub sign: RefCell<Option<Box<dyn Fn(&[u8]) -> String>>>,
     pub supply: RefCell<Option<Supply>>,
     pub cloud: RefCell<Option<Rc<crate::cloud::Link>>>,
     pub vouched: RefCell<Option<Box<dyn Fn() -> Vec<(String, String, u64)>>>>,
@@ -1305,6 +1306,7 @@ impl Tasks {
             payload: RefCell::default(),
             vouch: RefCell::default(),
             unvouch: RefCell::default(),
+            sign: RefCell::default(),
             supply: RefCell::default(),
             cloud: RefCell::default(),
             vouched: RefCell::default(),
@@ -1928,7 +1930,7 @@ impl Tasks {
                             None => ops,
                         });
                         let ops = match &vm {
-                            Some(vm) => self.replica.borrow().task_ops_after(&self.db, &vm.task, &reply["vector"]).unwrap_or_default(),
+                            Some(vm) => self.signed_for(vm, self.replica.borrow().task_ops_after(&self.db, &vm.task, &reply["vector"]).unwrap_or_default()),
                             None => self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default(),
                         };
                         if !ops.is_empty() {

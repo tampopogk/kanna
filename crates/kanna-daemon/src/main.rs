@@ -597,6 +597,8 @@ fn run() -> Result<(), String> {
         }));
         let supplying = accounts.clone();
         *tasks.supply.borrow_mut() = Some(Arc::new(move |key| supplying.supply_now(key)));
+        let signing = Rc::downgrade(machines);
+        *tasks.sign.borrow_mut() = Some(Box::new(move |message| signing.upgrade().and_then(|machines| machines.sign(message)).unwrap_or_default()));
         let withdrawing = Rc::downgrade(machines);
         *tasks.unvouch.borrow_mut() = Some(Box::new(move |key| {
             if let Some(machines) = withdrawing.upgrade() {
