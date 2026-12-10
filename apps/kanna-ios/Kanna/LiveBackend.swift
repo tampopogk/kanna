@@ -183,7 +183,7 @@ final class LiveBackend: Backend {
                     group.cancelAll()
                     return stream
                 case .failure(let error):
-                    if let error = error as? Refused, error.code == "revoked" { refused = error }
+                    if let error = error as? Refused, Refused.final.contains(error.code) { refused = error }
                 }
             }
             return nil

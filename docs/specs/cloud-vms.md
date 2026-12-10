@@ -22,7 +22,7 @@ kanna-cloud release kc-3f9a1c2e
 
 ## 1. The host
 
-`kanna-cloud setup-host HOST` runs [`scripts/cloud/host-setup.sh`](../../scripts/cloud/host-setup.sh) on HOST as root (HOST is an ssh destination whose user has passwordless sudo, as the [host install](cloud-provisioning.md) leaves it). It is safe to run again: each object is made only when missing, and nothing else on the host is touched, other VMs, bridges and pools included.
+`kanna-cloud setup-host HOST` runs [`scripts/cloud/host-setup.sh`](../../scripts/cloud/host-setup.sh) on HOST as root (HOST is an ssh destination whose user has passwordless sudo, as the [host install](cloud-provisioning.md) leaves it, or `local`: the steps then run with `bash` on this machine, as [the service](cloud-service.md#6-reaching-the-hosts) on r720-1 does). It is safe to run again: each object is made only when missing, and nothing else on the host is touched, other VMs, bridges and pools included.
 
 | Object | Is |
 |---|---|
@@ -60,7 +60,7 @@ sequenceDiagram
 4. **The VM:** Ubuntu 26.04's stock cloud image, made with `--no-profiles --profile kcloud-tenant` and its config on stdin (limits, the root disk's size, the cloud-init user data). Every `incus` call has stdin from `/dev/null` or the config, since the client otherwise waits on it.
 5. **cloud-init** makes the user `kanna` (passwordless sudo, no password), the folder `/var/lib/kanna-cloud` (kanna's, `0700`), and enables linger. It holds no secret; the user data is unset once it has run.
 6. **Server setup:** `server-setup.sh` and [`vm-setup.sh`](../../scripts/cloud/vm-setup.sh) are copied in from this build, with the tarball (`--tarball`, or the latest release's, fetched in the VM) and, with `--relay`, the relay's token (`--relay-token-file`). `vm-setup.sh` runs server setup as `kanna`, names the machine after the instance, sets its relay and waits until the daemon reaches it, then deletes the token file. Setup's output goes to stderr, so `--json` prints only the record.
-7. **Ready:** the VM's daemon answers with its key, which goes in the record. With `--task` and `--device`, the VM takes that task from that device alone, its door opens, and the record gets a voucher ([the Prototype](cloud-prototype.md)). A VM gets no git credential and no agent account from `kanna-cloud`.
+7. **Ready:** the VM's daemon answers with its key, which goes in the record. With `--task` and `--device` (one key, or several with commas, the first being the VM's home), the VM takes that task from those devices alone and its door opens. Run by hand, the record gets a voucher for the account `operator`; [the service](cloud-service.md#5-vouchers) signs its own, for the real account. A VM gets no git credential and no agent account from `kanna-cloud`.
 
 A failure leaves the VM as it got, with its record, and says `kanna-cloud release kc-…` removes it.
 
@@ -91,6 +91,7 @@ A failure leaves the VM as it got, with its record, and says `kanna-cloud releas
 | `kanna-cloud key` | Cloud's public key |
 | `kanna-cloud provision HOST [--for LABEL] [--tarball FILE] [--relay URL [--relay-token-file FILE]] [--agents LIST] [--cpus N] [--memory SIZE] [--disk SIZE] [--task TASK --device KEY] [--tool FILE] [--json]` | §2; prints the instance and its key |
 | `kanna-cloud release kc-… [--yes] [--json]` | §3 |
+| `kanna-cloud serve [--config FILE]` | [the service](cloud-service.md#7-running-the-service) |
 
 `KANNA_CLOUD_RECORDS` puts the records elsewhere (tests). The scripts are compiled into the binary, so it runs from anywhere.
 

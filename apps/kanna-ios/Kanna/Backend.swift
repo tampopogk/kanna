@@ -226,6 +226,7 @@ struct Link {
 }
 
 struct Refused: Error, LocalizedError {
+    static let final: Set<String> = ["revoked", "other_phone_version"]
     var code: String
     var message: String
     var errorDescription: String? { message }

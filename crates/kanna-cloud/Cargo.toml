@@ -1,6 +1,5 @@
 [package]
 name = "kanna-cloud"
-version.workspace = true
 edition.workspace = true
 license = "MIT"
 description = "Kanna Cloud's internal operator tool: hosts, task VMs, releases. Never shipped to customers."
@@ -12,3 +11,5 @@ path = "src/main.rs"
 [dependencies]
 kanna-net = { path = "../kanna-net" }
 serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread"] }

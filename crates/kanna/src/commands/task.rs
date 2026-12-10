@@ -13,7 +13,7 @@ pub const COMMAND: Command = Command {
         ("--agent CMD", "new: the agent to start (default: claude)."),
         ("--after TASK,...|none", "new, edit: the tasks it waits for; it can't start until each is done or ready. edit: replaces the list, and none clears it."),
         ("--on MACHINE,...", "new: the machines it may run on (see `kanna machine`); without it, any of your machines with a clone of the repo and a free runner."),
-        ("--cloud", "new: run it on a VM of its own on Kanna Cloud (docs/specs/cloud-prototype.md); its branch comes home when it's done."),
+        ("--cloud", "new: run it on a VM of its own on Kanna Cloud, once this Mac has joined it (kanna cloud join EMAIL; docs/specs/cloud-service.md); its branch comes home when it's done."),
         ("--include-done", "list: also the done tasks, newest first: with QUERY, every one that matches; without, the 5 done last."),
         ("--keep", "done: end it without the repo's tasks.teardown, keeping its worktree and branch."),
         ("-m, --message MESSAGE", "merge: the merge commit's message (default: Merge branch 'BRANCH': NAME)."),
@@ -671,6 +671,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
         Some("send") => {
             let to = reply["to"]["id"].as_str().or(reply["to"].as_str()).unwrap_or("?");
             let warning = reply["warning"].as_str().map_or(String::new(), |why| format!("\nwarning: it waits: {why}"));
+            let warning = warning + &reply["held"].as_str().map_or(String::new(), |why| format!("\nwarning: {why}"));
             let said: String = match (to, reply["state"].as_str().unwrap_or("")) {
                 (to, _) if reply["soon"] == json!(true) => format!("queued for {to}: it reads it at the next step of its turn"),
                 ("planner", "no-planner") => "queued for this repo's planner: none is open, so it gets it when one is".into(),
@@ -727,7 +728,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 .map(|m| {
                     let text: String = m["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
                     let text = if text.chars().count() > 60 { format!("{}…", text.chars().take(59).collect::<String>()) } else { text };
-                    let state = match (m["delivered"].is_null(), m["warning"].is_string()) {
+                    let state = match (m["delivered"].is_null(), m["held"].is_string() || m["warning"].is_string()) {
                         (false, _) => "delivered",
                         (true, true) => "held",
                         (true, false) => "waiting",

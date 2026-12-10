@@ -228,6 +228,9 @@ triple=caller key=caller stamp=caller
 kanna_cargo_seed "$caller" "" 15.0 2>/dev/null
 kanna_cargo_stamp "$caller" 15.0 2>/dev/null
 [[ "$triple $key $stamp" == "caller caller caller" ]] || fail "seed: changed the build scripts' variables: $triple $key $stamp"
+fresh="$(worktree task-fresh)" && rm -rf "$fresh/target"
+(set -e; kanna_cargo_seed "$fresh" "" 15.0; echo done >"$dir/fresh-seeded") 2>/dev/null
+[[ -f "$dir/fresh-seeded" && -f "$fresh/target/debug/deps/libdep_x.rlib" && ! -e "$fresh/target/debug.seeding" ]] || fail "seed: under set -e, a worktree with no target/ stopped or got nothing: $(ls -R "$fresh/target" 2>&1)"
 
 packages="$main/target/kanna-build"
 mkdir -p "$packages/repositories/r" "$packages/checkouts/c"

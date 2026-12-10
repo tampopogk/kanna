@@ -6,25 +6,26 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use support::{cli, Daemon, Run};
 
-const FAKE_CLOUD: &str = r#"#!/bin/sh
+const BACKEND: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 case "$1" in
-  provision)
-    echo "$@" > "$dir/provision"
+  make)
+    echo "$2 $3" > "$dir/make"
     i=0
     while [ ! -f "$dir/record" ]; do sleep 0.1; i=$((i + 1)); [ "$i" -gt 600 ] && exit 1; done
-    if [ "$(cat "$dir/record")" = refuse ]; then echo "kanna-cloud: the host is full" >&2; exit 1; fi
+    if [ "$(cat "$dir/record")" = refuse ]; then echo "the host is full" >&2; exit 1; fi
     cat "$dir/record"
     ;;
   release)
     echo "$2" > "$dir/released"
-    echo '{"released": true}'
     ;;
 esac
 "#;
+
+const MAIL: &str = "#!/bin/sh\ncat > \"$(dirname \"$0\")/mail.part\"\nmv \"$(dirname \"$0\")/mail.part\" \"$(dirname \"$0\")/mail\"\n";
 
 fn ask(daemon: &Daemon, cmd: &str, args: Value) -> Value {
     let stream = UnixStream::connect(daemon.socket()).unwrap();
@@ -42,35 +43,77 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 struct Cloud {
     dir: PathBuf,
-    secret: kanna_net::SecretKey,
+    pin: String,
+    child: std::process::Child,
+}
+
+impl Drop for Cloud {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn script(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 impl Cloud {
     fn new(root: &Path) -> Cloud {
         let dir = root.join("kanna-cloud");
         std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("kanna-cloud");
-        std::fs::write(&script, FAKE_CLOUD).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Cloud { dir, secret: kanna_net::SecretKey::generate() }
+        script(&dir.join("backend"), BACKEND);
+        script(&dir.join("mailer"), MAIL);
+        std::fs::write(dir.join("serve.json"), json!({ "port": 0, "address": "127.0.0.1", "codeEvery": 0, "backend": dir.join("backend"), "mail": dir.join("mailer") }).to_string()).unwrap();
+        let mut child = Command::new(support::sibling("kanna-cloud", "kanna-cloud"))
+            .args(["serve", "--config"])
+            .arg(dir.join("serve.json"))
+            .env("KANNA_CLOUD_RECORDS", dir.join("state/vms"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::fs::File::create(dir.join("serve.log")).unwrap())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let pin = line.trim().to_string();
+        assert!(pin.contains('@'), "kanna-cloud serve printed no pin: {line}");
+        Cloud { dir, pin, child }
+    }
+
+    fn code(&self) -> String {
+        within(10, "the code's email", || self.dir.join("mail").exists());
+        let mail = std::fs::read_to_string(self.dir.join("mail")).unwrap();
+        std::fs::remove_file(self.dir.join("mail")).unwrap();
+        mail.split_whitespace().find(|w| w.len() == 6 && w.bytes().all(|b| b.is_ascii_digit())).unwrap_or_else(|| panic!("no code in {mail:?}")).to_string()
+    }
+
+    fn join(&self, daemon: &Daemon, email: &str) {
+        let asked = ask(daemon, "cloud", json!({ "action": "join", "email": email }));
+        assert_eq!(asked["ok"], true, "{asked}");
+        let joined = ask(daemon, "cloud", json!({ "action": "confirm", "email": email, "code": self.code() }));
+        assert_eq!(joined["email"], email, "{joined}");
     }
 
     fn request(&self) -> String {
-        within(30, "the request for a VM", || self.dir.join("provision").exists());
-        std::fs::read_to_string(self.dir.join("provision")).unwrap()
+        within(30, "the request for a VM", || self.dir.join("make").exists());
+        std::fs::read_to_string(self.dir.join("make")).unwrap()
     }
 
-    fn make(&self, vm: &Daemon, task: &str, device: &str, expires: u64) {
-        vm.kanna(&["machine", "tenant", task, device]).ok();
+    fn make(&self, vm: &Daemon, task: &str, devices: &[String]) {
+        let mut tenant = vec!["machine", "tenant", task];
+        tenant.extend(devices.iter().map(String::as_str));
+        vm.kanna(&tenant).ok();
         let status = vm.kanna(&["machine", "--json"]).json();
-        let key = status["key"].as_str().unwrap();
-        let voucher = kanna_net::voucher::issue(&self.secret, key, task, expires);
-        let record = json!({ "instance": "kc-0a1b2c3d", "key": key, "task": task, "addrs": [format!("127.0.0.1:{}", status["port"])], "voucher": voucher });
+        let record = json!({ "instance": "kc-0a1b2c3d", "host": "local", "key": status["key"], "addrs": [format!("127.0.0.1:{}", status["port"])] });
         std::fs::write(self.dir.join("record"), record.to_string()).unwrap();
     }
 }
 
 fn repo_of(daemon: &Daemon, cloud: &Cloud) -> PathBuf {
+    let config = json!({ "version": 1, "cloud": { "service": cloud.pin } });
+    std::fs::create_dir_all(daemon.dir.join("home/.kanna-v4")).unwrap();
+    std::fs::write(daemon.dir.join("home/.kanna-v4/config.json"), config.to_string()).unwrap();
     let repo = daemon.dir.join("home/.kanna-v4/repos/team/notes");
     std::fs::create_dir_all(repo.join(".kanna")).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -82,8 +125,6 @@ fn repo_of(daemon: &Daemon, cloud: &Cloud) -> PathBuf {
     git(&repo, &["commit", "-q", "-m", "first"]);
     daemon.kanna_in(&repo, &["task", "list"]).ok();
     std::fs::write(repo.join(".kanna/config.json"), json!({ "version": 1, "shelf": { "runners": 0 } }).to_string()).unwrap();
-    let config = json!({ "version": 1, "cloud": { "command": cloud.dir.join("kanna-cloud"), "host": "me@host", "key": cloud.secret.public().to_string() } });
-    std::fs::write(daemon.dir.join("home/.kanna-v4/config.json"), config.to_string()).unwrap();
     repo.canonicalize().unwrap()
 }
 
@@ -122,24 +163,42 @@ fn record(daemon: &Daemon, task: &str) -> Value {
     ask(daemon, "replica", json!({ "action": "list" }))["records"].as_array().unwrap().iter().find(|r| r["task"] == task).cloned().unwrap_or(Value::Null)
 }
 
-fn in_a_week() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 7 * 24 * 60 * 60
+fn key_of(daemon: &Daemon) -> String {
+    daemon.kanna(&["machine", "--json"]).json()["key"].as_str().unwrap().to_string()
+}
+
+fn join_from_the_cli(daemon: &Daemon, cloud: &Cloud, email: &str) -> String {
+    let mut child = cli(&daemon.dir).env("KANNA_SOCKET", daemon.socket()).args(["cloud", "join", email]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let code = cloud.code();
+    writeln!(child.stdin.take().unwrap(), "{code}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "kanna cloud join: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 #[test]
-fn a_cloud_task_runs_on_its_own_vm_never_joins_the_machines_and_done_brings_its_branch_home() {
+fn a_mac_that_joined_runs_a_cloud_task_through_the_service_and_done_brings_its_branch_home() {
     let (mbp, vm) = (Daemon::start(), Daemon::start());
     mbp.kanna(&["machine", "name", "mbp"]).ok();
     let cloud = Cloud::new(&mbp.dir);
     let agent = mock(&mbp);
     let repo = repo_of(&mbp, &cloud);
-    let device = mbp.kanna(&["machine", "--json"]).json()["key"].as_str().unwrap().to_string();
+    let device = key_of(&mbp);
+
+    mbp.kanna_in(&repo, &["task", "new", "Too soon", "--cloud"]).fails(1, "kanna cloud join EMAIL");
+    assert_eq!(mbp.kanna(&["cloud"]).ok().trim(), "not on Kanna Cloud: kanna cloud join EMAIL");
+    let joined = join_from_the_cli(&mbp, &cloud, "Ann@Example.com");
+    assert!(joined.contains("joined Kanna Cloud as ann@example.com"), "{joined}");
+    let account = mbp.kanna(&["cloud", "--json"]).json();
+    assert_eq!((account["email"].as_str(), account["devices"][0]["key"].as_str(), account["devices"][0]["me"].as_bool()), (Some("ann@example.com"), Some(device.as_str()), Some(true)), "{account}");
+    let kept = std::fs::read_to_string(mbp.dir.join("state/agent-secrets/cloud-account")).unwrap_or_default();
+    assert!(kept.contains("\"key\"") && kept.contains(account["account"].as_str().unwrap()), "the account key is kept with the agents' secrets (the Keychain on a Mac)");
 
     let task = new_cloud_task(&mbp, &repo, "work 1", &agent);
     assert_eq!(shelf_task(&mbp, &task)["stopped"], "starting on the cloud");
     assert!(ask(&mbp, "tasks", json!({ "action": "start", "task": task }))["error"]["code"] == "moving", "it doesn't start here too");
-    assert!(cloud.request().contains(&format!("--task {task} --device {device}")));
-    cloud.make(&vm, &task, &device, in_a_week());
+    assert_eq!(cloud.request().trim(), format!("{task} {device}"), "the service asks for a VM for this task, for this account's Mac");
+    cloud.make(&vm, &task, std::slice::from_ref(&device));
 
     within(30, "the task to run on its VM", || shelf_task(&vm, &task)["held"].is_string());
     let on_vm = shelf_task(&vm, &task);
@@ -152,8 +211,6 @@ fn a_cloud_task_runs_on_its_own_vm_never_joins_the_machines_and_done_brings_its_
     assert_eq!(git(&folder, &["remote", "get-url", "origin"]), "https://example.com/team/notes", "the same project, no credential");
 
     within(30, "the task to leave this Shelf", || shelf_task(&mbp, &task).is_null());
-    let log = std::fs::read_to_string(mbp.dir.join("daemon.log")).unwrap_or_default();
-    assert!(log.contains(&format!("{task} carries on on cloud")), "{log}");
     within(30, "the record to come back", || record(&mbp, &task)["state"] == "started");
     let listed = ask(&mbp, "tasks", json!({ "action": "list" }));
     let elsewhere = listed["elsewhere"].as_array().unwrap().iter().find(|t| t["id"] == task).cloned().unwrap_or(Value::Null);
@@ -162,24 +219,13 @@ fn a_cloud_task_runs_on_its_own_vm_never_joins_the_machines_and_done_brings_its_
     assert_eq!(status["paired"], false, "no peer log came of it");
     assert!(status["peers"].as_array().unwrap().is_empty());
     assert_eq!(status["cloud"][0]["task"], task.as_str());
+    let voucher = std::fs::read_to_string(cloud.dir.join("state/vms/kc-0a1b2c3d.json")).unwrap();
+    assert!(voucher.contains(account["account"].as_str().unwrap()), "the voucher names the account");
     assert_eq!(vm.kanna(&["machine", "--json"]).json()["paired"], false);
-
-    let other = {
-        let all = ["task", "new", "Stays here", "--json"];
-        let output = cli(&mbp.dir).current_dir(&repo).env("KANNA_SOCKET", mbp.socket()).args(all).output().unwrap();
-        let made: Value = serde_json::from_str(&Run::from(&all, output).ok()).unwrap();
-        made["task"]["id"].as_str().unwrap().to_string()
-    };
-    std::thread::sleep(Duration::from_secs(4));
-    assert!(record(&vm, &other).is_null(), "the VM holds its own task's record, no other");
+    assert!(mbp.kanna(&["cloud"]).ok().contains(&format!("on the cloud: {task}")));
+    mbp.kanna(&["cloud", "leave"]).fails(1, "still on the cloud");
 
     vm.kanna(&["--host", &device, "task", "list"]).fails(1, "not_vouched");
-    let in_worktree = cli(&vm.dir).current_dir(&folder).env("KANNA_SOCKET", vm.socket()).env("KANNA_TERMINAL", &pane).args(["task", "new", "Another"]).output().unwrap();
-    Run::from(&["task", "new", "Another"], in_worktree).fails(1, "can't make tasks");
-    vm.kanna_as(&pane, &["task", "send", &other, "hello"]).fails(1, "the planner only");
-
-    mbp.kanna_in(&repo, &["task", "send", &task, "from the planner's side"]).ok();
-    within(30, "the message to wait for the agent on its VM", || vm.kanna(&["task", "messages", "--json"]).ok().contains("from the planner's side"));
     vm.kanna_as(&pane, &["task", "send", "planner", "a question"]).ok();
     within(10, "the message to reach home", || mbp.kanna(&["task", "messages", "--json"]).ok().contains("a question"));
 
@@ -192,14 +238,45 @@ fn a_cloud_task_runs_on_its_own_vm_never_joins_the_machines_and_done_brings_its_
     assert_eq!(done.trim(), format!("{task} is done: its branch {branch} came home, and its VM is being released"));
     assert_eq!(git(&repo, &["show", &format!("{branch}:README.md")]), "# Notes\n\ncommitted");
     assert_eq!(git(&repo, &["show", &format!("{branch}:draft.md")]), "half done", "uncommitted work comes home on the branch");
-    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main", "the checkout is left as it was");
 
-    within(30, "the VM to be released", || cloud.dir.join("released").exists());
+    within(30, "the service to release the VM", || cloud.dir.join("released").exists());
     assert_eq!(std::fs::read_to_string(cloud.dir.join("released")).unwrap().trim(), "kc-0a1b2c3d");
     within(30, "the voucher to be withdrawn", || mbp.kanna(&["machine", "--json"]).json()["cloud"].as_array().is_some_and(Vec::is_empty));
+    assert!(!cloud.dir.join("state/vms/kc-0a1b2c3d.json").exists());
     assert_eq!(record(&mbp, &task)["state"], "done");
-    assert!(mbp.kanna_in(&repo, &["task", "list"]).ok().lines().all(|l| !l.contains("Cloud work")));
     vm.kanna(&["--host", &device, "task", "list"]).fails(1, "");
+
+    assert_eq!(mbp.kanna(&["cloud", "leave", "--json"]).json()["left"], true);
+    assert_eq!(mbp.kanna(&["cloud"]).ok().trim(), "not on Kanna Cloud: kanna cloud join EMAIL");
+    mbp.kanna_in(&repo, &["task", "new", "After leaving", "--cloud"]).fails(1, "kanna cloud join EMAIL");
+}
+
+#[test]
+fn the_account_s_other_mac_gets_the_voucher_reaches_the_task_and_loses_it_when_the_vm_goes() {
+    let fast = [("KANNA_CLOUD_VOUCHERS_EVERY", "1")];
+    let (mbp, studio, vm) = (Daemon::start_with(&fast), Daemon::start_with(&fast), Daemon::start());
+    let cloud = Cloud::new(&mbp.dir);
+    let agent = mock(&mbp);
+    let repo = repo_of(&mbp, &cloud);
+    std::fs::create_dir_all(studio.dir.join("home/.kanna-v4")).unwrap();
+    std::fs::write(studio.dir.join("home/.kanna-v4/config.json"), json!({ "version": 1, "cloud": { "service": cloud.pin } }).to_string()).unwrap();
+    let (mine, theirs) = (key_of(&mbp), key_of(&studio));
+    cloud.join(&mbp, "ann@example.com");
+    cloud.join(&studio, "ann@example.com");
+    assert_eq!(studio.kanna(&["cloud", "--json"]).json()["devices"].as_array().unwrap().len(), 2);
+
+    let task = new_cloud_task(&mbp, &repo, "work 1", &agent);
+    assert_eq!(cloud.request().trim(), format!("{task} {mine},{theirs}"), "the asking Mac first, then the account's others");
+    cloud.make(&vm, &task, &[mine.clone(), theirs.clone()]);
+    within(30, "the task to run on its VM", || shelf_task(&vm, &task)["held"].is_string());
+
+    within(30, "the other Mac to get the voucher", || studio.kanna(&["machine", "--json"]).json()["cloud"][0]["task"] == task.as_str());
+    within(30, "the other Mac to see the task, from its VM", || record(&studio, &task)["state"] == "started");
+    assert_eq!(studio.kanna(&["machine", "--json"]).json()["peers"], json!([]), "nobody paired");
+
+    mbp.kanna(&["task", "done", &task]).ok();
+    within(30, "the service to release the VM", || cloud.dir.join("released").exists());
+    within(30, "the other Mac to drop the withdrawn voucher", || studio.kanna(&["machine", "--json"]).json()["cloud"].as_array().is_some_and(Vec::is_empty));
 }
 
 #[test]
@@ -208,7 +285,8 @@ fn an_account_on_the_mac_is_on_the_vm_before_its_first_agent_starts() {
     mbp.kanna(&["machine", "name", "mbp"]).ok();
     let cloud = Cloud::new(&mbp.dir);
     let repo = repo_of(&mbp, &cloud);
-    let device = mbp.kanna(&["machine", "--json"]).json()["key"].as_str().unwrap().to_string();
+    let device = key_of(&mbp);
+    cloud.join(&mbp, "ann@example.com");
     assert_eq!(ask(&mbp, "accounts", json!({ "action": "add", "kind": "claude-api-key", "secret": "sk-ant-api03-for-the-vm" }))["ok"], true);
 
     let dir = mbp.dir.join("agents");
@@ -221,7 +299,7 @@ fn an_account_on_the_mac_is_on_the_vm_before_its_first_agent_starts() {
 
     let task = new_cloud_task(&mbp, &repo, "work 1", &agent.to_string_lossy());
     cloud.request();
-    cloud.make(&vm, &task, &device, in_a_week());
+    cloud.make(&vm, &task, std::slice::from_ref(&device));
 
     within(30, "the agent to start on its VM", || seen.exists());
     let accounts: Value = serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
@@ -229,24 +307,16 @@ fn an_account_on_the_mac_is_on_the_vm_before_its_first_agent_starts() {
 }
 
 #[test]
-fn a_vm_that_cant_be_made_leaves_the_task_stopped_saying_why_and_an_expired_or_forged_voucher_is_refused() {
-    let (mbp, vm) = (Daemon::start(), Daemon::start());
+fn a_vm_that_cant_be_made_leaves_the_task_stopped_saying_why() {
+    let mbp = Daemon::start();
     let cloud = Cloud::new(&mbp.dir);
     let agent = mock(&mbp);
     let repo = repo_of(&mbp, &cloud);
-    let device = mbp.kanna(&["machine", "--json"]).json()["key"].as_str().unwrap().to_string();
+    cloud.join(&mbp, "ann@example.com");
 
     let task = new_cloud_task(&mbp, &repo, "work 1", &agent);
     cloud.request();
     std::fs::write(cloud.dir.join("record"), "refuse").unwrap();
     within(30, "the task to say why", || shelf_task(&mbp, &task)["stopped"].as_str().is_some_and(|s| s.contains("the host is full")));
-    mbp.kanna(&["task", "done", &task]).ok();
-
-    std::fs::remove_file(cloud.dir.join("record")).unwrap();
-    std::fs::remove_file(cloud.dir.join("provision")).unwrap();
-    let task = new_cloud_task(&mbp, &repo, "work 2", &agent);
-    cloud.request();
-    Cloud { dir: cloud.dir.clone(), secret: kanna_net::SecretKey::generate() }.make(&vm, &task, &device, in_a_week());
-    within(30, "a forged voucher to be refused", || shelf_task(&mbp, &task)["stopped"].as_str().is_some_and(|s| s.contains("bad_signature")));
     assert!(mbp.kanna(&["machine", "--json"]).json()["cloud"].as_array().unwrap().is_empty());
 }

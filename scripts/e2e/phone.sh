@@ -246,6 +246,41 @@ phone_relay() {
   ! grep -q s3cret-phone "$KANNA_STATE_DIR/offer" || { echo "phone_relay: the token is in the QR"; return 1; }
 }
 
+scenario phone_link M4
+phone_link() {
+  phone_rig claude || { echo "phone_link line $LINENO"; return 1; }
+  local out="$KANNA_STATE_DIR/watch"
+  states() { python3 -c 'import json, sys
+print(" ".join(json.loads(l)["state"] for l in open(sys.argv[1]) if l.strip()))' "$1"; }
+  last() { tail -1 "$1" | field "$2"; }
+  phone watch 3 >"$out.up" || { echo "phone_link line $LINENO"; return 1; }
+  check test "$(states "$out.up")" == "connecting connected" || { echo "phone_link: a live daemon read as: $(cat "$out.up")"; return 1; }
+  local seen; seen="$(cat "$phone_dir/seen")"
+  check test -n "$seen" || { echo "phone_link: no last seen kept"; return 1; }
+  kill -STOP "$daemon_pid"
+  phone watch 15 >"$out.slow" &
+  local watcher=$!
+  sleep 4
+  kill -CONT "$daemon_pid"
+  wait "$watcher" || { echo "phone_link line $LINENO"; return 1; }
+  check test "$(states "$out.slow")" == "connecting connected" || { echo "phone_link: a daemon slow to answer read as: $(cat "$out.slow")"; return 1; }
+  check test "$(head -1 "$out.slow" | field seen)" == "$seen" || { echo "phone_link: connecting forgot when it was last seen: $(head -1 "$out.slow")"; return 1; }
+  check test "$(last "$out.slow" t)" -ge 3500 || { echo "phone_link: answered while the daemon was stopped: $(cat "$out.slow")"; return 1; }
+  seen="$(cat "$phone_dir/seen")"
+  local keeper; keeper="$(cat "$KANNA_STATE_DIR/keeper.pid")"
+  [[ "$keeper" =~ ^[0-9]+$ ]] && [[ "$(ps -o command= -p "$keeper")" == *"$KANNA_STATE_DIR"* ]] || { echo "phone_link: $keeper isn't this run's keeper"; return 1; }
+  stop_daemon
+  kill "$keeper"
+  check wait_for 5 eval '! kill -0 $keeper' || { echo "phone_link: this run's keeper didn't stop"; return 1; }
+  phone watch 30 >"$out.gone" || { echo "phone_link line $LINENO"; return 1; }
+  check test "$(states "$out.gone")" == "connecting offline" || { echo "phone_link: a daemon that's gone read as: $(cat "$out.gone")"; return 1; }
+  check test "$(last "$out.gone" seen)" == "$seen" || { echo "phone_link: offline doesn't say when it was last seen: $(cat "$out.gone")"; return 1; }
+  local after; after="$(python3 -c 'import json, sys
+a, b = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+print(b["since"] - a["since"])' "$out.gone")"
+  check test "$after" -ge 1000 -a "$after" -le 20000 || { echo "phone_link: offline came $after ms after connecting: $(cat "$out.gone")"; return 1; }
+}
+
 scenario phone_chat_codex M4
 phone_chat_codex() {
   phone_chat_with codex

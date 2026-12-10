@@ -9,6 +9,7 @@ mod agent_stats;
 mod agents;
 mod app_link;
 mod builds;
+mod cloud;
 mod build_queue;
 mod cli;
 mod guests;
@@ -17,6 +18,7 @@ mod instance_move;
 mod ios_apps;
 mod tasks;
 mod db;
+mod exits;
 mod desk_news;
 mod host;
 mod keeper;
@@ -155,6 +157,7 @@ pub enum Event {
     KeeperHeard,
     KeeperLost(String),
     SessionLeft(i32),
+    Exited(Vec<i32>),
     AppHello { conn: u64, hello: Value, out: Outbox, stream: UnixStream, remote: Option<String> },
     AppCaughtUp { conn: u64 },
     AppDrained { conn: u64 },
@@ -184,7 +187,7 @@ impl Event {
             Event::Status { .. } => "loop.status",
             Event::TooOld { .. } | Event::Moved { .. } => "loop.status",
             Event::Reported { .. } | Event::Unreported { .. } => "loop.reported",
-            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } => "loop.tasks",
+            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } | Event::Exited(_) => "loop.tasks",
             Event::Diff { .. } | Event::DiffUpdating { .. } => "loop.diff",
             Event::Log { .. } => "loop.log",
             Event::File { .. } => "loop.file",
@@ -446,6 +449,10 @@ fn run() -> Result<(), String> {
         let stop: tasks::StopJob = Box::new(move || messages::stop_job(&command, &env, &job));
         Some((id, stop))
     }));
+    match exits::watch(events.clone()) {
+        Ok(exits) => *tasks.exits.borrow_mut() = Some(Box::new(exits)),
+        Err(error) => log!("kanna-daemon: can't watch processes exit, so a turn doesn't wait for its agent's background work: {error}"),
+    }
     let argvs = Rc::downgrade(&detector);
     *tasks.permissions.borrow_mut() = Some(Box::new(move |pane| messages::permissions(&argvs.upgrade()?.argv(&run_of(pane)?))));
     let projects = Rc::new(projects::Projects::new(db.clone(), std::env::var_os("HOME").map(std::path::PathBuf::from), Some(projects::repos())));
@@ -596,6 +603,24 @@ fn run() -> Result<(), String> {
                 machines.withdraw_voucher(key);
             }
         }));
+    }
+    {
+        let build = kanna_build::Build::current();
+        let dev = build.channel == kanna_build::Channel::Dev;
+        let pin: cloud::Pinned = Box::new(move || cloud::pin(kanna_build::CLOUD, dev, &agents::home().join(".kanna-v4/config.json")));
+        let asking = machines.as_ref().map(Rc::downgrade);
+        let link = cloud::Link::new(pin, accounts::secrets(&state_dir), Box::new(move |pin, request, wait, done| match asking.as_ref().and_then(|m| m.upgrade()) {
+            Some(machines) => machines.ask_cloud(pin, request, wait, done),
+            None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
+        }));
+        let busy = Rc::downgrade(&tasks);
+        *link.busy.borrow_mut() = Some(Box::new(move || busy.upgrade().map(|tasks| tasks.on_the_cloud()).unwrap_or_default()));
+        link.install(&core);
+        *tasks.cloud.borrow_mut() = Some(link);
+        if let Some(machines) = &machines {
+            let listing = Rc::downgrade(machines);
+            *tasks.vouched.borrow_mut() = Some(Box::new(move || listing.upgrade().map(|m| m.vouched()).unwrap_or_default()));
+        }
     }
     tasks.join();
     let moving = Rc::downgrade(&tasks);
@@ -1107,6 +1132,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::SessionLeft(session) => terminals.session_left(session),
+            Event::Exited(pids) => tasks.background_exited(&pids),
             Event::KeeperLost(_) if matches!(shutdown, Some(Shutdown::Keeper(_))) => {
                 log!("kanna-daemon: the keeper stopped");
                 break;

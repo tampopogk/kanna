@@ -337,13 +337,24 @@ impl Machines {
             .flatten()
             .map(|v| Vm { key: v["key"].as_str().unwrap_or_default().to_string(), task: v["task"].as_str().unwrap_or_default().to_string() })
             .collect();
-        let tenant = status["tenant"]["task"].as_str().zip(status["tenant"]["devices"][0].as_str()).map(|(task, home)| Tenancy { task: task.to_string(), home: home.to_string() });
+        let devices: Vec<String> = status["tenant"]["devices"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        let tenant = status["tenant"]["task"].as_str().zip(devices.first()).map(|(task, home)| Tenancy { task: task.to_string(), home: home.clone(), devices: devices.clone() });
         Roster { me, peers, vms, tenant }
     }
 
     pub fn vouch(&self, pinned: &str, voucher: &Value, name: &str, addrs: &[String]) -> Result<Value, String> {
         let Ok(node) = &self.node else { return Err("this daemon has no endpoint".into()) };
         node.vouch(pinned, voucher, name, addrs).map_err(|failure| format!("{} [{}]", failure.message, failure.code))
+    }
+
+    pub fn ask_cloud(&self, pin: kanna_net::cloud::Pin, request: Value, wait: std::time::Duration, done: crate::cloud::Done) {
+        let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
+        let node = node.clone();
+        self.runtime.spawn(async move { done(node.ask_cloud(&pin, &request, wait).await) });
+    }
+
+    pub fn vouched(&self) -> Vec<(String, String, u64)> {
+        self.node.as_ref().map(|node| node.vouched()).unwrap_or_default()
     }
 
     pub fn withdraw_voucher(&self, key: &str) {
