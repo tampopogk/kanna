@@ -17,7 +17,7 @@ flowchart LR
 
 ## Adding a scenario
 
-Put a function `NAME()` in the area's file, with `scenario NAME MILESTONE` on the line above it, as [the plan](../plans/mux-build.md) says. That is the whole change. A new area is a new `scripts/e2e/AREA.sh`: the runner sources every `*.sh` there.
+Put a function `NAME()` in the area's file, with `scenario NAME MILESTONE` on the line above it, as [the plan](../plans/mux-build.md) says. A scenario that needs longer than `$KANNA_E2E_TIMEOUT` (600 s), such as `cloud_task` waiting on a real VM, adds its own limit in seconds: `scenario NAME MILESTONE SECONDS`. That is the whole change. A new area is a new `scripts/e2e/AREA.sh`: the runner sources every `*.sh` there.
 
 | File | Scenarios |
 |---|---|
