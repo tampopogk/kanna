@@ -393,6 +393,14 @@ impl Node {
         Ok(json!({ "key": checked.vm, "task": checked.task, "name": name }))
     }
 
+    pub async fn ask_cloud(&self, pin: &crate::cloud::Pin, request: &Value, wait: Duration) -> Result<Value, Failure> {
+        crate::cloud::ask(&self.0.endpoint, pin, request, wait).await
+    }
+
+    pub fn vouched(&self) -> Vec<(String, String, u64)> {
+        self.state().vouched.iter().map(|(key, v)| (key.clone(), v.task.clone(), v.expires)).collect()
+    }
+
     pub fn withdraw(&self, key: &str) -> bool {
         let mut state = self.state();
         let found = state.vouched.remove(key).is_some();

@@ -1,10 +1,11 @@
+use kanna_net::link_state::{Event, LinkState, Path as LinkPath};
 use kanna_net::{hex, read_key, unhex, Client, LineRecv, LineSend, Relay, SecretKey};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: phone-client DIR pair OFFER-JSON\n       phone-client DIR hello\n       phone-client DIR path\n       phone-client DIR read REPO [AFTER]\n       phone-client DIR send REPO ID TEXT\n       phone-client DIR choose REPO ID SEQ CHOICE\n       phone-client DIR wait REPO KIND SECONDS [AFTER]\n       phone-client DIR status REPO STATUS SECONDS\n       phone-client DIR listen SECONDS\n       phone-client DIR tasks REPO\n       phone-client DIR task TASK\n       phone-client DIR tell TASK ID TEXT\n       phone-client DIR choosetask TASK ID SEQ CHOICE\n       phone-client DIR pick TASK DESK [ROOM]\n       phone-client DIR machines REPO\n       phone-client DIR stats REPO\n       phone-client DIR move REPO MACHINE\n       phone-client DIR quiz-map REPO\n       phone-client DIR quiz-rounds REPO\n       phone-client DIR quiz-answer ROUND N PICK\n       phone-client DIR quiz-ahead REPO [ABOUT]\n       phone-client DIR quiz-again REPO\n\nPHONE_MACHINE=NAME opens the link to that machine of the last hello's, not the paired one. PHONE_RELAY_ONLY=1 reaches it only through the relay; PHONE_RELAY_TOKEN gives another token.");
+    eprintln!("usage: phone-client DIR pair OFFER-JSON\n       phone-client DIR hello\n       phone-client DIR path\n       phone-client DIR read REPO [AFTER]\n       phone-client DIR send REPO ID TEXT\n       phone-client DIR choose REPO ID SEQ CHOICE\n       phone-client DIR wait REPO KIND SECONDS [AFTER]\n       phone-client DIR status REPO STATUS SECONDS\n       phone-client DIR listen SECONDS\n       phone-client DIR watch SECONDS\n       phone-client DIR tasks REPO\n       phone-client DIR task TASK\n       phone-client DIR tell TASK ID TEXT\n       phone-client DIR choosetask TASK ID SEQ CHOICE\n       phone-client DIR pick TASK DESK [ROOM]\n       phone-client DIR machines REPO\n       phone-client DIR stats REPO\n       phone-client DIR move REPO MACHINE\n       phone-client DIR quiz-map REPO\n       phone-client DIR quiz-rounds REPO\n       phone-client DIR quiz-answer ROUND N PICK\n       phone-client DIR quiz-ahead REPO [ABOUT]\n       phone-client DIR quiz-again REPO\n\nPHONE_MACHINE=NAME opens the link to that machine of the last hello's, not the paired one. PHONE_RELAY_ONLY=1 reaches it only through the relay; PHONE_RELAY_TOKEN gives another token.");
     std::process::exit(2)
 }
 
@@ -80,6 +81,87 @@ fn own_key(dir: &Path) -> SecretKey {
     read_key(&dir.join("device.key")).unwrap_or_else(|e| fail(e))
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn read_seen(dir: &Path) -> Option<u64> {
+    std::fs::read_to_string(dir.join("seen")).ok()?.trim().parse().ok()
+}
+
+type Held = (LineSend, LineRecv, String);
+
+async fn reach(client: Client, dir: PathBuf) -> Result<Held, String> {
+    let machine = machine(&dir);
+    let relay = relay_of(&dir);
+    let addrs: Vec<String> = machine["addrs"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    let key = machine["key"].as_str().unwrap_or_default().to_string();
+    let (mut send, mut recv, _) = client.lines(&key, &addrs, relay.as_ref(), json!({ "kind": "phone", "phone": kanna_net::phone::VERSION })).await.map_err(|f| f.code)?;
+    send.write(&json!({ "id": 1, "cmd": "hello", "args": {} })).await.map_err(|f| f.code)?;
+    while recv.read().await.map_err(|f| f.code)?["id"] != 1 {}
+    Ok((send, recv, key))
+}
+
+async fn watch(client: &Client, dir: &Path, seconds: u64) {
+    let began = Instant::now();
+    let end = began + Duration::from_secs(seconds);
+    let dial = || tokio::spawn(reach(client.clone(), dir.to_path_buf()));
+    let mut link = LinkState::start(now_ms(), read_seen(dir));
+    let mut dialing = Some(dial());
+    let mut held: Option<Held> = None;
+    let mut retry_at: Option<Instant> = None;
+    let mut shown = link.to_json();
+    let mut first = shown.clone();
+    first["t"] = json!(0);
+    println!("{first}");
+    while Instant::now() < end {
+        let event = tokio::select! {
+            done = async { dialing.as_mut().expect("dialing").await }, if dialing.is_some() => {
+                dialing = None;
+                match done {
+                    Ok(Ok(reached)) => {
+                        let path = LinkPath::of(&client.path(&reached.2)).unwrap_or(LinkPath::Net);
+                        held = Some(reached);
+                        Event::Answered { at: now_ms(), path }
+                    }
+                    _ => {
+                        retry_at = Some(Instant::now() + Duration::from_secs(3));
+                        Event::Failed { at: now_ms() }
+                    }
+                }
+            }
+            line = async { held.as_mut().expect("held").1.read().await }, if held.is_some() => {
+                if line.is_ok() {
+                    continue;
+                }
+                held = None;
+                dialing = Some(dial());
+                Event::Dial { at: now_ms() }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                match retry_at {
+                    Some(at) if Instant::now() >= at && dialing.is_none() && held.is_none() => {
+                        retry_at = None;
+                        dialing = Some(dial());
+                        Event::Retry { at: now_ms() }
+                    }
+                    _ => Event::Tick { at: now_ms() },
+                }
+            }
+        };
+        link = link.step(event);
+        if let Some(seen) = link.seen.filter(|_| link.connected()) {
+            std::fs::write(dir.join("seen"), seen.to_string()).unwrap_or_else(|e| fail(e));
+        }
+        let mut now = link.to_json();
+        if now != shown {
+            shown = now.clone();
+            now["t"] = json!(began.elapsed().as_millis() as u64);
+            println!("{now}");
+        }
+    }
+}
+
 fn repo_of(hello: &Value, wanted: &str) -> String {
     let projects = hello["projects"].as_array().cloned().unwrap_or_default();
     projects.iter().find(|p| p["repo"] == wanted || p["name"] == wanted).and_then(|p| p["repo"].as_str().map(String::from)).unwrap_or_else(|| fail(format!("no project {wanted} in {hello}")))
@@ -106,6 +188,10 @@ async fn main() {
         let joined = kanna_net::phone::join(&client, &secret, &offer).await.unwrap_or_else(|f| fail(format!("{} [{}]", f.message, f.code)));
         std::fs::write(dir.join("machine.json"), joined.to_string()).unwrap_or_else(|e| fail(e));
         println!("{joined}");
+        return;
+    }
+    if action == "watch" {
+        watch(&client, &dir, rest.first().and_then(|s| s.parse().ok()).unwrap_or(10)).await;
         return;
     }
     let mut link = Link::open(&client, &dir).await;

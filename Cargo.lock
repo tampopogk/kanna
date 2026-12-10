@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "kanna"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-build",
  "kanna-calltree",
@@ -1987,7 +1987,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-build"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-calltree"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "pulldown-cmark",
  "serde_json",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-client"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -2011,15 +2011,17 @@ dependencies = [
 
 [[package]]
 name = "kanna-cloud"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-net",
  "serde_json",
+ "sha2 0.10.9",
+ "tokio",
 ]
 
 [[package]]
 name = "kanna-crash"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-build",
  "libc",
@@ -2029,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-daemon"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "core-foundation-sys",
@@ -2060,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-detect"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "libc",
  "regex",
@@ -2070,14 +2072,14 @@ dependencies = [
 
 [[package]]
 name = "kanna-diff"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "kanna-ffi"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-calltree",
  "kanna-crash",
@@ -2091,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-guest"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
@@ -2103,7 +2105,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-ios-ffi"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-merman",
  "kanna-net",
@@ -2114,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-keeper"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "kanna-build",
@@ -2125,14 +2127,14 @@ dependencies = [
 
 [[package]]
 name = "kanna-layout"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-mux",
 ]
 
 [[package]]
 name = "kanna-log"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-diff",
  "serde_json",
@@ -2140,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-merman"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "merman",
  "pulldown-cmark",
@@ -2149,7 +2151,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-mux"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-threads",
  "libc",
@@ -2160,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-net"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "data-encoding",
@@ -2181,11 +2183,11 @@ dependencies = [
 
 [[package]]
 name = "kanna-pipe"
-version = "0.1.0"
+version = "0.0.0"
 
 [[package]]
 name = "kanna-quality"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "tree-sitter",
  "tree-sitter-python",
@@ -2195,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-syntax"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "cc",
  "tree-sitter",
@@ -2220,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-threads"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-calltree",
  "libc",
@@ -2229,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "kanna-vt"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "cc",
 ]
@@ -3339,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "phone-client"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "kanna-net",
  "serde_json",

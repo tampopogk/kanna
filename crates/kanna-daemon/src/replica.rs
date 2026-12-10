@@ -171,6 +171,7 @@ pub struct Vm {
 pub struct Tenancy {
     pub task: String,
     pub home: String,
+    pub devices: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -183,7 +184,7 @@ pub struct Roster {
 
 impl Roster {
     pub fn name_of(&self, key: &str) -> String {
-        if self.vms.iter().any(|vm| vm.key == key) || self.tenant.as_ref().is_some_and(|t| t.home == key) {
+        if self.vms.iter().any(|vm| vm.key == key) || self.tenant.as_ref().is_some_and(|t| t.devices.iter().any(|d| d == key)) {
             return "cloud".to_string();
         }
         std::iter::once(&self.me).chain(&self.peers).find(|p| p.key == key).map_or_else(|| key.chars().take(10).collect(), |p| p.name.clone())

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const KANNA: &str = env!("CARGO_BIN_EXE_kanna");
 
-fn sibling(name: &str, package: &str) -> PathBuf {
+pub fn sibling(name: &str, package: &str) -> PathBuf {
     let binary = Path::new(KANNA).with_file_name(name);
     if !binary.exists() {
         let profile = match binary.parent().and_then(Path::file_name).and_then(|d| d.to_str()) {

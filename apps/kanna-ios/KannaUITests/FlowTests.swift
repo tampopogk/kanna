@@ -304,12 +304,96 @@ final class FlowTests: XCTestCase {
         see("Direct · internet", 12)
     }
 
+    private func neverOffline() {
+        XCTAssertFalse(app.staticTexts["Offline"].exists, "said Offline while connecting")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Can't reach")).firstMatch.exists, "said it can't reach it while connecting")
+    }
+
+    private func talkThenDrop() {
+        see("Planner · idle", 10)
+        say("Did the e2e pass?")
+        see("Schedule history page is out of date", 10)
+        app.staticTexts["Did the e2e pass?"].tap()
+        app.buttons["chip"].tap()
+        app.buttons["fixture-link"].tap()
+    }
+
+    func testAMachineSlowToAnswerSaysConnectingNotOffline() {
+        chip("lan", more: ["-slowAnswer", "YES"])
+        tabBar("Machines")
+        see("Have kanna")
+        tabBar("Chat")
+        talkThenDrop()
+        see("Offline", 10)
+        app.buttons["chip"].tap()
+        app.buttons["fixture-link"].tap()
+        app.buttons["chip"].tap()
+        see("Connecting…", 5)
+        neverOffline()
+        see("Connecting to studio", 5)
+        see("Schedule history page is out of date")
+        neverOffline()
+        say("Typed while connecting")
+        see("Sends once connected", 3)
+        app.staticTexts["Did the e2e pass?"].tap()
+        shot("connecting")
+        app.buttons["chip"].tap()
+        see("Reaching it again")
+        shot("connecting-pop")
+        app.buttons["chip"].tap()
+        tabBar("Machines")
+        if !app.staticTexts["Have kanna"].waitForExistence(timeout: 2) { tabBar("Machines") }
+        see("Have kanna", 3)
+        see("Connecting to studio")
+        shot("connecting-machines")
+        tabBar("Chat")
+        see("Direct · LAN", 20)
+        neverOffline()
+        XCTAssertTrue(app.staticTexts["Sends once connected"].waitForNonExistence(timeout: 5))
+    }
+
+    func testAMachineThatIsGoneSaysOfflineOnceTheDialFails() {
+        chip("lan", more: ["-slowDial", "YES"])
+        talkThenDrop()
+        see("Connecting…", 3)
+        neverOffline()
+        see("Offline", 10)
+        see("Can't reach studio")
+        see("Planner · last seen")
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "never")).firstMatch.exists, "offline doesn't say when it was last seen")
+        see("Schedule history page is out of date")
+        shot("gone")
+    }
+
     func testTheChipTellsNoNetworkFromAMachineAsleep() {
         chip("lan", more: ["-noNetwork", "YES"])
         see("Offline")
         app.buttons["chip"].tap()
         see("This phone has no network")
         shot("no-network")
+    }
+
+    func testTheDemoRunsOnSampleDataAndEnds() {
+        app.launch()
+        tap("Try the demo")
+        shot("after-demo-tap")
+        see("Demo")
+        tabBar("Shelf")
+        see("Demo")
+        app.buttons["chip"].tap()
+        see("no machine is connected")
+        shot("demo")
+        app.buttons["end-demo"].tap()
+        see("Pair with one of your machines")
+    }
+
+    func testAPhoneTooOldForItsMacSaysToUpdate() {
+        chip("lan", more: ["-outdated", "YES"])
+        see("Kanna versions don't match")
+        see("update this phone's app")
+        app.buttons["chip"].tap()
+        see("speaks phone stream 3")
+        shot("outdated")
     }
 
     func testADayOldMessageAsksBeforeItGoes() {

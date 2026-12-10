@@ -699,7 +699,9 @@ print(next((i["shortcut"] for i in items if i["menu"] == "Task" and i["item"] ==
   check test "$(search selection)" == "$(tid 2)" || { desk search; return 1; }
   raw '{"id":1,"cmd":"debug.app","args":{"appearance":"light"}}' >/dev/null; sleep 0.3; snap d1 desk_keys-light >/dev/null
   raw '{"id":1,"cmd":"debug.app","args":{"appearance":"dark"}}' >/dev/null; sleep 0.3; snap d1 desk_keys-dark >/dev/null
-  key cmd+shift+delete
+  real_key cmd+shift+forward-delete
+  check test "$(desk running)" == 3 || { echo "desk_keys: ⇧⌘⌦ moved a task to the Shelf"; return 1; }
+  real_key cmd+shift+delete
   check wait_for 10 eval '[[ "$(desk running)" == 2 && "$(desk shelf)" == *"$(tid 2)"* ]]' || { echo "desk_keys: ⇧⌘⌫ didn't move Bravo to the Shelf"; desk note; return 1; }
   check wait_for 5 eval '[[ "$(search selection)" == "$(tid 2)" && "$(hint selected go)" == "↩ Move to Desk" ]]' || { echo "desk_keys: the selection didn't follow Bravo to the Shelf"; desk search; return 1; }
 

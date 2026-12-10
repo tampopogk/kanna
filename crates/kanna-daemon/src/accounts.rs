@@ -714,9 +714,9 @@ fn peers(status: &Value) -> Peers {
             found.trusted.insert(key.to_string());
         }
     }
-    if let Some(home) = status["tenant"]["devices"][0].as_str() {
-        found.names.insert(home.to_string(), "owner".to_string());
-        found.trusted.insert(home.to_string());
+    for device in status["tenant"]["devices"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        found.names.insert(device.to_string(), "owner".to_string());
+        found.trusted.insert(device.to_string());
     }
     found
 }
