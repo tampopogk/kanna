@@ -79,6 +79,33 @@ class Agent:
         os.write(self.fd, b"\r")
 
 
+def measure(pid, root):
+    rows = [line.split(None, 4) for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,time=,command="], capture_output=True, text=True).stdout.splitlines()]
+    procs = {int(r[0]): (int(r[1]), int(r[2]), r[3], r[4] if len(r) > 4 else "") for r in rows if len(r) >= 4}
+    tree, grew = {pid}, True
+    while grew:
+        grew = False
+        for p, (parent, *_rest) in procs.items():
+            if parent in tree and p not in tree:
+                tree.add(p)
+                grew = True
+    outside = {p for p, (_, _, _, command) in procs.items() if str(root) in command and p not in tree}
+    for name, group in (("its tree", tree), ("started outside it", outside)):
+        rss = sum(procs[p][1] for p in group if p in procs)
+        print(f"  {name}: {len(group)} processes, {rss / 1024:.0f} MB resident")
+        for p in sorted(group):
+            if p in procs:
+                print(f"    {p} {procs[p][1] / 1024:6.0f} MB  cpu {procs[p][2]}  {procs[p][3][:90]}")
+    time.sleep(30)
+    after = {int(r[0]): r[3] for r in (line.split(None, 4) for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,time=,command="], capture_output=True, text=True).stdout.splitlines()) if len(r) >= 4}
+    print("  cpu time after 30s more at the dialog:", ", ".join(f"{p} {after.get(p)}" for p in sorted(tree | outside) if p in after))
+    for p in outside:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
 def main():
     p = argparse.ArgumentParser(description="What an agent does with a dialog open: its report, a key, a hang-up, and its resume")
     p.add_argument("--agent", choices=["claude", "codex"], default="claude")
@@ -88,6 +115,7 @@ def main():
     p.add_argument("--settings", default="{}", help="claude settings.json keys, as JSON")
     p.add_argument("--note", help="resume with this as the first message")
     p.add_argument("--first", action="store_true", help="only the first turn: does it ask?")
+    p.add_argument("--measure", action="store_true", help="at the dialog, the memory and CPU of the agent's process tree, and of what it started outside it")
     p.add_argument("--out", default=str(Path(tempfile.gettempdir()) / "agent-dialogs"), help="outside any repo, so claude asks nothing about its CLAUDE.md")
     a = p.parse_args()
     root = Path(a.out).resolve() / f"{a.agent}-{a.turn.lower()}-{a.how.replace(' ', '-')}"
@@ -107,6 +135,10 @@ def main():
         first.pump(2)
         first.type(f"{a.turn} please")
         first.pump(10)
+        if a.measure:
+            measure(first.pid, root)
+            os.killpg(os.getpgid(first.pid), signal.SIGHUP)
+            return
         if a.first:
             print(f"  asked: {first.asked > 0}")
             return
@@ -141,6 +173,13 @@ def main():
         print(f"  its model got: {results[-1] if results else None!r}")
     finally:
         server.kill()
+        for line in subprocess.run(["ps", "-A", "-o", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if str(root) in command:
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
 if __name__ == "__main__":
