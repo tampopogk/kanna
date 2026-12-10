@@ -120,6 +120,9 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
     let Some(reference) = request[field].as_str().map(String::from).filter(|r| task_like(r)) else { return Ok(None) };
     let found = locate(mux, &reference)?;
     let Some(there) = elsewhere(&found)? else { return Ok(None) };
+    if action == "send" {
+        return Ok(Some(there));
+    }
     let id = found["task"]["id"].as_str().unwrap_or(&reference).to_string();
     let by = request.as_object_mut().and_then(|r| r.remove("by"));
     if matches!(action.as_str(), "activate" | "park") {
@@ -132,25 +135,12 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
         }
         return Ok(None);
     }
-    if action == "send" {
-        if let Ok(me) = mux.call("tasks", json!({ "action": "sender", "by": by })) {
-            if me["from"] != "user" {
-                request["sender"] = me["from"].clone();
-                if me["repo"].is_string() {
-                    request["repo"] = me["repo"].clone();
-                }
-                if me["mode"].is_string() {
-                    request["mode"] = me["mode"].clone();
-                }
-            }
-        }
-    }
     if action == "pick" {
         if let Some(me) = found["me"].as_str() {
             request["desk"] = json!(me);
         }
     }
-    request[field] = json!(id);
+    request["task"] = json!(id);
     mux.host = Some(there.host.clone());
     Ok(Some(there))
 }

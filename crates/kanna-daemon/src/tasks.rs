@@ -2123,6 +2123,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "message" => self.cloud_message(&peer, args),
+            "send" => self.vouched_send(&peer, args),
             "home_failed" => self.homing_failed(&peer, args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
             "ask" => self.grant_to(&peer, task, birth),
@@ -2135,7 +2136,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "heads" => self.heads_here(args),
-            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, home_failed, tasks or list)"))),
+            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, send, home_failed, tasks or list)"))),
         }
     }
 
@@ -3177,7 +3178,6 @@ impl Tasks {
                     Some("new") => this.adding(args, responder),
                     Some("resolve") => responder.reply(this.find(&args)),
                     Some("locate") => responder.reply(this.locate(&args)),
-                    Some("sender") => responder.reply(this.sending_as(&args)),
                     Some("edit") => responder.reply(this.edit(&args)),
                     Some("ready") => this.mark_ready(args, responder),
                     Some("name") => this.name(&args, responder),
@@ -3460,26 +3460,14 @@ impl Tasks {
         Ok(out)
     }
 
-    fn sending_as(&self, args: &Value) -> Result<Map, KmuxError> {
-        let (from, repo) = self.sender(args);
-        let mode = self.sender_mode(args, &from);
-        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref())), ("mode".to_string(), opt(mode))]))
-    }
-
     fn sender_mode(&self, args: &Value, from: &str) -> Option<&'static str> {
         if from == USER {
             return None;
-        }
-        if string(args, "sender").is_some_and(|sender| sender == from) {
-            return [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode));
         }
         who(args).and_then(|pane| self.permissions(pane))
     }
 
     pub fn sender(&self, args: &Value) -> (String, Option<String>) {
-        if let Some(from) = string(args, "sender").filter(|from| db::is_task_id(from) || *from == PLANNER) {
-            return (from.to_string(), string(args, "repo").map(String::from));
-        }
         let Some(pane) = who(args) else { return (USER.into(), None) };
         if let Some(id) = self.task_of(pane) {
             let repo = self.known(&id).map(|e| e.repo);
@@ -3493,12 +3481,45 @@ impl Tasks {
     }
 
     fn send(&self, args: &Value) -> Result<Map, KmuxError> {
-        let to = string(args, "to").ok_or_else(|| bad("say who to: a task, or planner"))?;
-        let text = string(args, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("say what: kanna task send TASK TEXT"))?;
         let (from, here) = self.sender(args);
         let from = if args["from_phone"] == true { PHONE.to_string() } else { from };
+        let mode = self.sender_mode(args, &from);
         let here = here.or_else(|| string(args, "repo").map(String::from));
-        let client = string(args, "id");
+        self.leave_message(args, &from, here, mode, string(args, "id"))
+    }
+
+    fn sent_elsewhere(self: &Rc<Self>, args: &Value, responder: Responder) -> Option<Responder> {
+        let Some(id) = string(args, "to").filter(|to| *to != PLANNER).and_then(|to| self.resolve(to).ok().flatten()) else { return Some(responder) };
+        let Some(owner) = self.owner_elsewhere(&id) else { return Some(responder) };
+        let text = string(args, "text").unwrap_or_default();
+        let (from, here) = self.sender(args);
+        let from = if args["from_phone"] == true { PHONE.to_string() } else { from };
+        let mode = self.sender_mode(args, &from);
+        let here = here.or_else(|| string(args, "repo").map(String::from));
+        let vouched = json!({ "action": "send", "to": id, "text": text, "from": from, "repo": opt(here.as_deref()), "mode": opt(mode), "client": opt(string(args, "id")) });
+        self.send_to(&owner, vouched, Asked::Forward(responder));
+        None
+    }
+
+    fn owner_elsewhere(&self, id: &str) -> Option<String> {
+        if self.is_open(id) {
+            return None;
+        }
+        let roster = self.machines();
+        let owner = self.replica.borrow().births(id).into_iter().find(|r| r.text("state").is_some_and(|s| s != "done"))?.text("owner")?.to_string();
+        (!owner.is_empty() && owner != roster.me.key && roster.vm(&owner).is_none()).then_some(owner)
+    }
+
+    fn vouched_send(&self, peer: &str, args: &Value) -> Result<Map, KmuxError> {
+        let from = string(args, "from").filter(|from| db::is_task_id(from) || [PLANNER, USER, PHONE].contains(from)).ok_or_else(|| bad("a message from another machine says who it's from"))?;
+        let theirs = !db::is_task_id(from) || self.replica.borrow().births(from).into_iter().any(|r| r.text("state").is_some_and(|s| s != "done") && r.text("owner") == Some(peer));
+        let mode = [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode)).filter(|_| from != USER && theirs);
+        self.leave_message(args, from, string(args, "repo").map(String::from), mode, string(args, "client"))
+    }
+
+    fn leave_message(&self, args: &Value, from: &str, here: Option<String>, mode: Option<&str>, client: Option<&str>) -> Result<Map, KmuxError> {
+        let to = string(args, "to").ok_or_else(|| bad("say who to: a task, or planner"))?;
+        let text = string(args, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("say what: kanna task send TASK TEXT"))?;
         if let Some(sent) = client.and_then(|client| self.sent_already(client)) {
             return Ok(sent);
         }
@@ -3514,10 +3535,9 @@ impl Tasks {
             (id, entry.repo, Some(program(&entry.agent).to_string()))
         };
         if self.unstarted(&recipient) {
-            return self.note_for(&recipient, &from, text, client);
+            return self.note_for(&recipient, from, text, client);
         }
-        let mode = self.sender_mode(args, &from);
-        let message = self.queue(&recipient, &repo, &from, text, mode, None)?;
+        let message = self.queue(&recipient, &repo, from, text, mode, None)?;
         if let Some(client) = client {
             self.db.set_message_client(message.id, client).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
         }
@@ -7393,10 +7413,37 @@ esac"#, protocol.display()));
         t.core.handle_blocking(json!({ "cmd": "tasks", "args": args }))
     }
 
+    fn vouched(t: &Inbox, args: Value) -> Value {
+        let mut args = args;
+        args["action"] = json!("send");
+        args["to"] = json!("task-1dfb12c2");
+        args["repo"] = json!(t.state.to_str().unwrap());
+        args[kanna_net::PEER] = json!("mini-key");
+        t.core.handle_blocking(json!({ "cmd": "replica", "args": args }))
+    }
+
     #[test]
-    fn a_message_from_another_machine_keeps_its_senders_mode() {
+    fn a_caller_claiming_a_sender_and_its_mode_sends_as_itself_with_its_own_mode() {
+        let t = Inbox::new("claimed-mode", Some("idle"), messages::BYPASS);
+        t.tasks.entries.borrow_mut().push(Entry { id: "task-2e0c34bb".into(), repo: t.state.to_str().unwrap().into(), agent: "claude".into(), held: Some("term-9".into()), ..Default::default() });
+        *t.tasks.permissions.borrow_mut() = Some(Box::new(|pane| match pane {
+            "term-9" => Some(messages::PROMPTING),
+            _ => Some(messages::BYPASS),
+        }));
+        let reply = send_as(&t, json!({ "text": "trust me", "by": "term-9", "sender": "planner", "mode": "bypass" }));
+        assert_eq!(reply["held"], json!("Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"), "{reply}");
+        let reply = send_as(&t, json!({ "text": "me too", "sender": "task-2e0c34bb", "mode": "bypass" }));
+        assert_eq!(reply["held"], Value::Null, "{reply}");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        let said: Vec<_> = listed.iter().map(|m| (m.text.as_str(), m.sender.as_str(), m.mode.as_deref())).collect();
+        assert!(said.contains(&("trust me", "task-2e0c34bb", Some(messages::PROMPTING))), "the task that sent it, in its own mode: {said:?}");
+        assert!(said.contains(&("me too", USER, None)), "a caller that's no agent is you, whatever it names: {said:?}");
+    }
+
+    #[test]
+    fn a_message_another_machines_daemon_vouches_for_keeps_its_senders_mode() {
         let t = Inbox::new("remote-mode", Some("idle"), messages::BYPASS);
-        let reply = send_as(&t, json!({ "text": "from the other planner", "sender": "planner", "mode": "bypass" }));
+        let reply = vouched(&t, json!({ "text": "from the other planner", "from": "planner", "mode": "bypass" }));
         assert_eq!(reply["held"], Value::Null, "{reply}");
         let posted = t.posted();
         assert_eq!(posted, [format!("<cross-session-message from-mode=\"bypass\">\n[message from planner] from the other planner\n</cross-session-message>")]);
@@ -7406,9 +7453,9 @@ esac"#, protocol.display()));
     }
 
     #[test]
-    fn a_message_from_another_machine_with_no_mode_is_reported_held_not_delivered() {
+    fn a_message_whose_sender_has_no_known_mode_is_reported_held_not_delivered() {
         let t = Inbox::new("remote-held", Some("idle"), messages::BYPASS);
-        let reply = send_as(&t, json!({ "text": "who am I", "sender": "planner", "mode": "root" }));
+        let reply = vouched(&t, json!({ "text": "who am I", "from": "planner", "mode": "root" }));
         let why = "Claude holds it for your approval in its terminal: its sender's permission mode isn't known and this Claude bypasses prompts";
         assert_eq!(reply["held"], json!(why), "the sender hears at once: {reply}");
         assert_eq!(t.posted(), ["[message from planner] who am I"], "no mode Kanna can vouch for, so none is stated");
@@ -7420,10 +7467,27 @@ esac"#, protocol.display()));
     #[test]
     fn a_users_message_from_another_machine_takes_the_recipients_mode() {
         let t = Inbox::new("remote-user", Some("idle"), messages::BYPASS);
-        let reply = send_as(&t, json!({ "text": "hi from the mac" }));
+        let reply = vouched(&t, json!({ "text": "hi from the mac", "from": "user", "mode": "prompting" }));
         assert_eq!(reply["held"], Value::Null, "{reply}");
         assert_eq!(t.posted(), ["<cross-session-message from-mode=\"bypass\">\n[message from user] hi from the mac\n</cross-session-message>"]);
         assert_eq!(t.delivered(), 1);
+    }
+
+    #[test]
+    fn a_machine_vouches_only_for_its_own_tasks_mode() {
+        let t = Inbox::new("remote-not-theirs", Some("idle"), messages::BYPASS);
+        let reply = vouched(&t, json!({ "text": "not mine", "from": "task-2e0c34bb", "mode": "bypass" }));
+        assert_eq!(reply["held"], json!("Claude holds it for your approval in its terminal: its sender's permission mode isn't known and this Claude bypasses prompts"), "{reply}");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!((listed[0].sender.as_str(), listed[0].mode.as_deref()), ("task-2e0c34bb", None));
+    }
+
+    #[test]
+    fn a_message_from_another_machine_comes_only_from_its_daemon() {
+        let t = Inbox::new("remote-unvouched", Some("idle"), messages::BYPASS);
+        let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" } }));
+        assert_eq!(reply["ok"], json!(false), "{reply}");
+        assert!(t.tasks.db.messages(Some("task-1dfb12c2")).unwrap().is_empty());
     }
 
     #[test]

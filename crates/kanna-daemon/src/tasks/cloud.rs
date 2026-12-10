@@ -315,7 +315,7 @@ impl Tasks {
                 self.send_to(&vm.key, json!({ "action": "message", "task": id, "from": from, "text": text }), Asked::Forward(responder));
                 return None;
             }
-            return Some(responder);
+            return self.sent_elsewhere(args, responder);
         }
         let Some(vm) = string(args, "task").and_then(|task| machines.vm_of(task)) else { return Some(responder) };
         if action == "done" {
