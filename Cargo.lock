@@ -1980,6 +1980,7 @@ dependencies = [
  "libc",
  "qrcode",
  "regex",
+ "rusqlite",
  "serde_json",
  "tokio",
 ]

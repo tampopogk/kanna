@@ -272,11 +272,78 @@ fn the_account_s_other_mac_gets_the_voucher_reaches_the_task_and_loses_it_when_t
 
     within(30, "the other Mac to get the voucher", || studio.kanna(&["machine", "--json"]).json()["cloud"][0]["task"] == task.as_str());
     within(30, "the other Mac to see the task, from its VM", || record(&studio, &task)["state"] == "started");
+    within(10, "the other Mac to have the task's name, relayed by its VM", || record(&studio, &task)["name"] == "Cloud work");
     assert_eq!(studio.kanna(&["machine", "--json"]).json()["peers"], json!([]), "nobody paired");
 
     mbp.kanna(&["task", "done", &task]).ok();
     within(30, "the service to release the VM", || cloud.dir.join("released").exists());
     within(30, "the other Mac to drop the withdrawn voucher", || studio.kanna(&["machine", "--json"]).json()["cloud"].as_array().is_some_and(Vec::is_empty));
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+#[test]
+fn a_hostile_vm_writes_only_its_own_task_s_fields_in_its_own_name_and_names_no_branch_of_yours() {
+    let (mbp, vm) = (Daemon::start(), Daemon::start());
+    mbp.kanna(&["machine", "name", "mbp"]).ok();
+    let cloud = Cloud::new(&mbp.dir);
+    let agent = mock(&mbp);
+    let repo = repo_of(&mbp, &cloud);
+    let device = key_of(&mbp);
+    cloud.join(&mbp, "ann@example.com");
+    let first = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["branch", "release"]);
+
+    let task = new_cloud_task(&mbp, &repo, "work 1", &agent);
+    cloud.request();
+    cloud.make(&vm, &task, std::slice::from_ref(&device));
+    let key = key_of(&vm);
+    within(30, "the task to run on its VM", || shelf_task(&vm, &task)["held"].is_string());
+    let folder = PathBuf::from(shelf_task(&vm, &task)["folder"].as_str().unwrap());
+    within(30, "the record to come back", || record(&mbp, &task)["state"] == "started");
+    let birth = record(&mbp, &task)["birth"].as_str().unwrap().to_string();
+
+    let now = now_ms();
+    let day = 24 * 60 * 60 * 1000;
+    let theirs = format!("run.{device}");
+    let hostile = [
+        (device.as_str(), now, 9001, birth.as_str(), "owner", json!("stolen")),
+        (key.as_str(), now, 9002, birth.as_str(), theirs.as_str(), json!({ "at": now })),
+        (key.as_str(), now, 9003, birth.as_str(), "message", json!("rewritten")),
+        (key.as_str(), now, 9004, birth.as_str(), "owner", json!("stolen")),
+        (key.as_str(), now, 9005, "1.0.twin", "name", json!("a twin")),
+        (key.as_str(), now + day, 0, birth.as_str(), "name", json!("from tomorrow")),
+        (key.as_str(), now, 9006, birth.as_str(), "name", json!("renamed on its VM")),
+    ];
+    let db = rusqlite::Connection::open(vm.dir.join("state/kanna.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    for (author, ms, n, birth, field, value) in &hostile {
+        db.execute("insert into record_ops (device, ms, n, task, birth, field, value) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)", rusqlite::params![author, ms, n, task, birth, field, value.to_string()]).unwrap();
+    }
+
+    within(30, "the VM's own rename to come home", || record(&mbp, &task)["name"] == "renamed on its VM");
+    std::thread::sleep(Duration::from_secs(4));
+    let mine = record(&mbp, &task);
+    assert_eq!(mine["owner"], key.as_str(), "neither a write in my name nor the VM's own hands the task to another: {mine}");
+    assert!(mine[format!("run.{device}")].is_null(), "another device's run field is not the VM's to write: {mine}");
+    assert_eq!(mine["message"], "work 1", "the first message is not the VM's to write");
+    assert_eq!(mine["name"], "renamed on its VM", "a write from tomorrow doesn't win");
+    let records = ask(&mbp, "replica", json!({ "action": "list" }))["records"].as_array().unwrap().clone();
+    assert!(records.iter().all(|r| r["birth"] != "1.0.twin"), "the VM makes no other record of its task");
+    let mac = rusqlite::Connection::open(mbp.dir.join("state/kanna.db")).unwrap();
+    let clock: String = mac.query_row("select value from meta where key = 'hlc'", [], |r| r.get(0)).unwrap();
+    let clock: (i64, i64) = serde_json::from_str(&clock).unwrap();
+    assert!(clock.0 <= now_ms() + 30_000, "the VM doesn't drag my clock into tomorrow: {clock:?}");
+
+    std::fs::write(folder.join("README.md"), "# Notes\n\nfrom the VM\n").unwrap();
+    git(&folder, &["commit", "-q", "-am", "the VM's commit"]);
+    git(&folder, &["branch", "-m", "release"]);
+    let done = mbp.kanna(&["task", "done", &task, "--json"]).json();
+    assert_eq!(done["branch"], task.as_str(), "it lands on the branch it was sent with, whatever the VM calls it: {done}");
+    assert_eq!(git(&repo, &["show", &format!("{task}:README.md")]), "# Notes\n\nfrom the VM");
+    assert_eq!(git(&repo, &["rev-parse", "release"]), first, "the VM can't move a branch of yours it names");
 }
 
 #[test]

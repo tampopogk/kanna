@@ -13,6 +13,8 @@ const SUPPLY_PAUSE: Duration = Duration::from_secs(2);
 
 const RELEASE_AGAIN: Duration = Duration::from_secs(30);
 
+pub(super) const VM_SKEW: Duration = Duration::from_secs(30);
+
 const VOUCHERS_EVERY: Duration = Duration::from_secs(60);
 
 fn vouchers_every() -> Duration {
@@ -184,7 +186,7 @@ impl Tasks {
             task: task.clone(),
             vm: key.clone(),
             state: "sending".into(),
-            doc: json!({ "repo": saved.doc["repo"], "birth": saved.doc["birth"], "project": saved.doc["project"], "since": replica::wall() }),
+            doc: json!({ "repo": saved.doc["repo"], "birth": saved.doc["birth"], "project": saved.doc["project"], "branch": task, "since": replica::wall() }),
         };
         let birth = saved.text("birth").unwrap_or_default().to_string();
         let handed = self.replica.borrow_mut().hand(&self.db, &task, &birth, &key, |conn| {
@@ -270,10 +272,20 @@ impl Tasks {
         }
     }
 
-    pub(super) fn only_its_task(ops: Vec<Op>, vm: Option<&Vm>) -> Vec<Op> {
-        match vm {
-            Some(vm) => ops.into_iter().filter(|op| op.task == vm.task).collect(),
-            None => ops,
+    pub(super) fn what_its_vm_may_write(&self, ops: Vec<Op>, vm: &Vm) -> Vec<Op> {
+        let now = replica::wall();
+        match transfer::vm_of(&self.db, &vm.task) {
+            Some(row) if ["sending", "running"].contains(&row.state.as_str()) => {
+                let birth = string(&row.doc, "birth").unwrap_or_default();
+                ops.into_iter().filter(|op| its_vm_may_write(op, vm, birth, now)).collect()
+            }
+            Some(_) => vec![],
+            None => {
+                let me = self.machines().me.key;
+                let known = self.replica.borrow().births(&vm.task).first().map(|r| r.birth.clone());
+                let Some(birth) = known.or_else(|| ops.iter().filter(|op| op.task == vm.task && op.at.device == vm.key).map(|op| op.birth.clone()).min()) else { return vec![] };
+                ops.into_iter().filter(|op| its_vm_may_write(op, vm, &birth, now) || its_vm_may_relay(op, vm, &birth, &me, now)).collect()
+            }
         }
     }
 
@@ -442,13 +454,13 @@ impl Tasks {
             return responder.reply(Ok(Map::from_iter([("branch".to_string(), json!(row.text("branch")))])));
         }
         let repo = string(&row.doc, "repo").unwrap_or_default().to_string();
-        let (Some(branch), Some(packed)) = (string(args, "branch").filter(|b| valid_branch(Path::new(&repo), b)).map(String::from), Saved { doc: args.clone(), ..Default::default() }.packed()) else {
-            return responder.reply(Err(refuse("bad_request", "going home needs a valid branch and its commits".to_string())));
-        };
-        if ![&packed.pre, &packed.wip].iter().all(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return responder.reply(Err(refuse("bad_request", "going home needs its commits' IDs".to_string())));
-        }
         let task = vm.task.clone();
+        let branch = string(&row.doc, "branch").filter(|b| valid_branch(Path::new(&repo), b)).map_or_else(|| format!("cloud/{task}"), String::from);
+        let sha = |key: &str| string(args, key).filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).map(String::from);
+        let (Some(pre), Some(wip)) = (sha("pre"), sha("wip")) else {
+            return responder.reply(Err(refuse("bad_request", "going home needs its commits' IDs".to_string())));
+        };
+        let packed = transfer::Packed { branch: branch.clone(), pre, wip };
         let token = self.next.get() + 1;
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Landed(Box::new(Landing { task: task.clone(), responder })));
@@ -595,6 +607,26 @@ impl Tasks {
     }
 }
 
+fn its_vm_may_write(op: &Op, vm: &Vm, birth: &str, now: i64) -> bool {
+    let may = match op.field.as_str() {
+        "name" | "notes" | "claim" => true,
+        "state" => matches!(op.value.as_str(), Some("waiting" | "started" | "done")),
+        "owner" => op.value.as_str() == Some(vm.key.as_str()),
+        field => field.strip_prefix(replica::RUN) == Some(vm.key.as_str()),
+    };
+    may && op.task == vm.task && op.birth == birth && op.at.device == vm.key && op.at.ms <= now + VM_SKEW.as_millis() as i64
+}
+
+fn its_vm_may_relay(op: &Op, vm: &Vm, birth: &str, me: &str, now: i64) -> bool {
+    let may = match op.field.as_str() {
+        "project" | "name" | "message" | "agent" | "after" | "on" | "notes" | "claim" => true,
+        "state" => matches!(op.value.as_str(), Some("waiting" | "started" | "done")),
+        "owner" => op.value.as_str() == Some(vm.key.as_str()),
+        _ => false,
+    };
+    may && op.task == vm.task && op.birth == birth && op.at.device != me && op.at.device != vm.key && op.at.ms <= now + VM_SKEW.as_millis() as i64
+}
+
 fn responder_error(code: &str, why: String) -> KmuxError {
     KmuxError::new(code, why)
 }
@@ -606,6 +638,41 @@ pub(super) fn plant(repo: &Path, file: &Path, args: &Value, project: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vm_writes_only_its_own_task_s_fields_in_its_own_name_and_never_from_the_future() {
+        let vm = Vm { key: "vmkey".into(), task: "task-0000beef".into() };
+        let now = 1_000_000;
+        let op = |device: &str, ms: i64, birth: &str, field: &str, value: Value| Op { at: Hlc { ms, n: 0, device: device.into() }, task: vm.task.clone(), birth: birth.into(), field: field.into(), value };
+        let may = |op: Op| its_vm_may_write(&op, &vm, "1.0.mac", now);
+        for (field, value) in [("name", json!("renamed")), ("notes", json!([])), ("claim", json!("abc")), ("state", json!("started")), ("state", json!("done")), ("owner", json!("vmkey")), ("run.vmkey", json!({ "at": 1 }))] {
+            assert!(may(op("vmkey", now, "1.0.mac", field, value.clone())), "{field} = {value}");
+        }
+        for (field, value) in [("owner", json!("mac")), ("run.mac", json!({ "at": 1 })), ("state", json!("anything")), ("message", json!("rewritten")), ("project", json!("url:evil")), ("on", json!([])), ("after", json!(["task-1"])), ("agent", json!("x"))] {
+            assert!(!may(op("vmkey", now, "1.0.mac", field, value.clone())), "{field} = {value}");
+        }
+        assert!(!may(op("mac", now, "1.0.mac", "name", json!("in my name"))), "only the VM's own key");
+        assert!(!may(op("vmkey", now, "1.0.twin", "name", json!("twin"))), "only its task's record");
+        assert!(!may(Op { task: "task-0000cafe".into(), ..op("vmkey", now, "1.0.mac", "name", json!("other")) }), "only its task");
+        assert!(may(op("vmkey", now + VM_SKEW.as_millis() as i64, "1.0.mac", "name", json!("a little ahead"))));
+        assert!(!may(op("vmkey", now + VM_SKEW.as_millis() as i64 + 1, "1.0.mac", "name", json!("too far ahead"))));
+    }
+
+    #[test]
+    fn a_mac_that_didn_t_send_the_task_takes_the_sender_s_description_through_its_vm_and_nothing_in_its_own_name() {
+        let vm = Vm { key: "vmkey".into(), task: "task-0000beef".into() };
+        let now = 1_000_000;
+        let op = |device: &str, ms: i64, field: &str, value: Value| Op { at: Hlc { ms, n: 0, device: device.into() }, task: vm.task.clone(), birth: "1.0.mbp".into(), field: field.into(), value };
+        let may = |op: Op| its_vm_may_relay(&op, &vm, "1.0.mbp", "studio", now);
+        for (field, value) in [("name", json!("Cloud work")), ("message", json!("work 1")), ("project", json!("url:example.com/team/notes")), ("agent", json!("claude")), ("on", json!(["cloud"])), ("state", json!("waiting")), ("owner", json!("vmkey"))] {
+            assert!(may(op("mbp", now, field, value.clone())), "{field} = {value}");
+        }
+        assert!(!may(op("mbp", now, "owner", json!("stolen"))));
+        assert!(!may(op("mbp", now, "run.mbp", json!({ "at": 1 }))));
+        assert!(!may(op("studio", now, "name", json!("in my name"))), "never in this Mac's own name");
+        assert!(!may(op("mbp", now + VM_SKEW.as_millis() as i64 + 1, "name", json!("from tomorrow"))));
+        assert!(!may(Op { birth: "1.0.twin".into(), ..op("mbp", now, "name", json!("twin")) }));
+    }
 
     #[test]
     fn a_clone_on_the_vm_is_named_from_its_project_and_points_at_its_origin() {

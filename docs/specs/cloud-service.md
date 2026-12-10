@@ -68,7 +68,7 @@ sequenceDiagram
 A voucher is the Prototype's, `{domain, vm, account, task, expires}` signed by Cloud's key, now naming the real account.
 
 - **Issued** for each Cloud task, for 7 days. The VM takes streams from every device the account had when it was made, the asking Mac first: that's where its branch goes home.
-- **The account's other devices:** every signed-in daemon asks for the account's `vouchers` each minute. A Mac that lacks one adds it and reaches the VM like the Mac that asked: the task's record comes from the VM, and its commands go there.
+- **The account's other devices:** every signed-in daemon asks for the account's `vouchers` each minute. A Mac that lacks one adds it and reaches the VM like the Mac that asked: the task's record comes from the VM, within what a task's VM may write ([Cloud §10](kanna-cloud.md#10-threat-model)), and its commands go there.
 - **Renewed:** a voucher with under 3 days left is signed again for 7 more when asked for; the daemons swap it in.
 - **Withdrawn:** once a release has destroyed the VM, the service drops its voucher and answers it as `withdrawn`; each daemon drops it and closes any link to that key.
 
