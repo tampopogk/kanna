@@ -245,13 +245,27 @@ fn load(instance: &str) -> Result<Value> {
     serde_json::from_str(&text).map_err(|e| failed(format!("{} isn't a record: {e}", path.display())))
 }
 
+fn packages() -> Vec<&'static str> {
+    let list = SERVER_SETUP.lines().find_map(|line| line.trim().strip_prefix("wanted=(")).and_then(|rest| rest.strip_suffix(')')).unwrap_or_default();
+    list.split_whitespace().collect()
+}
+
+fn base_image() -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in [IMAGE, HOST_SETUP].into_iter().chain(packages()).collect::<Vec<_>>().join("\n").bytes() {
+        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("kcloud-base-{:012x}", hash >> 16)
+}
+
 fn setup_host(host: &str) -> Result<()> {
-    step(&format!("Setting up {host} for Kanna Cloud: Incus, the tenant bridge, its ACL and profile, the pool"));
-    ssh_shown(host, &script(""), None, Some(HOST_SETUP.as_bytes()))
+    step(&format!("Setting up {host} for Kanna Cloud: Incus, the tenant bridge, its ACL and profile, the pool, the base image"));
+    let args = std::iter::once(base_image()).chain(std::iter::once(IMAGE.to_string())).chain(packages().into_iter().map(String::from)).map(|a| quote(&a)).collect::<Vec<_>>().join(" ");
+    ssh_shown(host, &script(&args), None, Some(HOST_SETUP.as_bytes()))
 }
 
 fn host_ready(host: &str) -> Result<()> {
-    let ready = ssh(host, "sudo incus profile show kcloud-tenant >/dev/null 2>&1 && sudo incus network show kcloud0 >/dev/null 2>&1 && echo ready", None)?;
+    let ready = ssh(host, &format!("sudo incus profile show kcloud-tenant >/dev/null 2>&1 && sudo incus network show kcloud0 >/dev/null 2>&1 && sudo incus image info {} >/dev/null 2>&1 && echo ready", base_image()), None)?;
     if ready.trim() != "ready" {
         return Err(failed(format!("{host} isn't set up for Kanna Cloud yet: kanna-cloud setup-host {host}")));
     }
@@ -259,7 +273,7 @@ fn host_ready(host: &str) -> Result<()> {
 }
 
 fn user_data(instance: &str) -> String {
-    format!("#cloud-config\nhostname: {instance}\nusers:\n  - name: kanna\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\nruncmd:\n  - [install, -d, -o, kanna, -g, kanna, -m, '0700', {VM_DIR}]\n  - [loginctl, enable-linger, kanna]\n")
+    format!("#cloud-config\nhostname: {instance}\nusers:\n  - name: kanna\n    uid: 1000\n    shell: /bin/bash\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    lock_passwd: true\nruncmd:\n  - [install, -d, -o, kanna, -g, kanna, -m, '0700', {VM_DIR}]\n  - [loginctl, enable-linger, kanna]\n")
 }
 
 fn instance_config(instance: &str, label: &str, cpus: &str, memory: &str, disk: &str) -> String {
@@ -323,8 +337,9 @@ fn make_vm(host: &str, args: &Args) -> Result<Value> {
     let (cpus, memory, disk) = (option("--cpus").unwrap_or("4"), option("--memory").unwrap_or("8GiB"), option("--disk").unwrap_or("40GiB"));
     let mut record = json!({ "instance": instance, "host": host, "for": label, "created": unix_time() });
     save(&record)?;
-    step(&format!("Making {instance} on {host}: {IMAGE}, {cpus} CPUs, {memory}, {disk}"));
-    let made = ssh(host, &format!("sudo incus init {IMAGE} {instance} --vm --no-profiles --profile kcloud-tenant && sudo incus start {instance}"), Some(instance_config(&instance, label, cpus, memory, disk).as_bytes()));
+    let base = base_image();
+    step(&format!("Making {instance} on {host}: {base} ({IMAGE} with its packages), {cpus} CPUs, {memory}, {disk}"));
+    let made = ssh(host, &format!("sudo incus init {base} {instance} --vm --no-profiles --profile kcloud-tenant && sudo incus start {instance}"), Some(instance_config(&instance, label, cpus, memory, disk).as_bytes()));
     let result = made.and_then(|_| set_up(host, &instance, args, relay_token.as_deref()));
     let opened = result.and_then(|key| {
         let task = option("--task");
@@ -595,9 +610,18 @@ mod tests {
     #[test]
     fn a_vm_gets_no_secret_in_its_cloud_init() {
         let config = instance_config("kc-0a1b2c3d", "acme 'quoted'", "4", "8GiB", "40GiB");
-        assert!(config.contains("  limits.cpu: \"4\"\n") && config.contains("size: 40GiB") && config.contains("hostname: kc-0a1b2c3d"));
+        assert!(config.contains("  limits.cpu: \"4\"\n") && config.contains("size: 40GiB") && config.contains("hostname: kc-0a1b2c3d") && config.contains("uid: 1000"));
         assert!(config.contains("user.kanna-cloud.for: \"acme 'quoted'\""));
         assert!(!config.contains("token"));
+    }
+
+    #[test]
+    fn the_base_image_is_named_for_the_packages_server_setup_wants() {
+        let wanted = packages();
+        assert!(wanted.contains(&"git") && wanted.contains(&"nodejs") && wanted.contains(&"build-essential"), "{wanted:?}");
+        let base = base_image();
+        assert!(base.starts_with("kcloud-base-") && base.len() == "kcloud-base-".len() + 12 && base[12..].bytes().all(|b| b.is_ascii_hexdigit()), "{base}");
+        assert_eq!(base, base_image());
     }
 
     #[test]

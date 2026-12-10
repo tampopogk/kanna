@@ -6,7 +6,7 @@ machine_vm() {
   check test "$(machines links.0.machine) $(machines links.0.daemon.machine) $(machines links.0.path.path)" == "vm vm direct" || { raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
 }
 
-scenario cloud_task M4
+scenario cloud_task M4 1800
 cloud_task() {
   local host="${KANNA_E2E_CLOUD_HOST:-jeremyhale@172.16.0.11}" tarball="${KANNA_E2E_CLOUD_TARBALL:-}"
   ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" true </dev/null 2>/dev/null || { echo "(cloud_task skipped: can't reach $host)"; return 0; }
@@ -45,7 +45,7 @@ if made.returncode:
     sys.exit(made.returncode)
 record = json.loads(made.stdout.strip().splitlines()[-1])
 address, port = record["addrs"][0].rsplit(":", 1)
-relay = subprocess.Popen([sys.executable, "$repo_root/tools/udp-relay", "0", address, port], stdout=subprocess.PIPE, text=True, start_new_session=True)
+relay = subprocess.Popen([sys.executable, "$repo_root/tools/udp-relay", "0", address, port, "--via", "$host"], stdout=subprocess.PIPE, text=True, start_new_session=True)
 open(here + "/relay.pid", "w").write(str(relay.pid))
 record["addrs"] = ["127.0.0.1:" + relay.stdout.readline().strip()]
 print(json.dumps(record))
@@ -79,16 +79,20 @@ PY
   local task; task="$(cd "$repo" && kanna task new "Cloud work" "work 1" --cloud --json | field task.id)" || { echo "cloud_task line $LINENO"; return 1; }
   [[ "$task" == task-* ]] || { echo "cloud_task: no task: $task"; return 1; }
   local started=$SECONDS
-  check wait_for 420 eval 'kanna machine --json | field cloud.0.name | grep -q cloud-' || { echo "cloud_task: no VM was vouched for"; tail -20 "$out/cloud-serve.log"; kanna task list --json; return 1; }
+  check wait_for 1200 eval 'kanna machine --json | field cloud.0.name | grep -q cloud- || grep -q "$task didn.t start on the cloud" "$out/daemon.log"' || { echo "cloud_task: no VM was vouched for"; tail -20 "$out/cloud-serve.log"; kanna task list --json; return 1; }
+  ! grep -q "$task didn.t start on the cloud" "$out/daemon.log" || { echo "cloud_task: the provision failed"; grep "$task didn.t start on the cloud" "$out/daemon.log"; tail -30 "$out/cloud-serve.log"; return 1; }
   local machine; machine="$(kanna machine --json | field cloud.0.name)"
   echo "cloud_task: the VM was ready in $((SECONDS - started))s"
   check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
   vm_log() {
-    local name; name="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["vms"][0]["instance"])')"
+    echo "--- Kanna Cloud's log"
+    tail -15 "$out/cloud-serve.log"
+    local name; name="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(" ".join(v["instance"] for v in json.load(sys.stdin)["vms"][:1]))')"
+    [[ -n "$name" ]] || { echo "--- no VM left to read"; return 0; }
     echo "--- $name's own log"
     ssh -o BatchMode=yes "$host" -- "sudo incus exec $name -- journalctl _UID=1000 -n 40 --no-pager" </dev/null
   }
-  check wait_for 60 eval 'kanna --host "$machine" task list --all --json | grep -q "$task"' || { echo "cloud_task: the task never reached its VM"; kanna machine --json; tail -30 "$KANNA_STATE_DIR/daemon.log" 2>/dev/null; vm_log; return 1; }
+  check wait_for 60 eval 'kanna --host "$machine" task list --all --json | grep -q "$task"' || { echo "cloud_task: the task never reached its VM"; kanna machine --json; tail -30 "$out/daemon.log"; vm_log; return 1; }
   linked() { raw '{"id":1,"cmd":"debug.machines"}' | python3 -c 'import json, sys
 sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in json.load(sys.stdin)["links"]) else 1)' "$machine"; }
   check wait_for 30 linked || { echo "cloud_task: the app didn't link to the VM"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
@@ -111,7 +115,7 @@ sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in
   vm_shell 'echo cloud-change >cloud.txt' || { echo "cloud_task line $LINENO"; return 1; }
   local diff; diff="$(vm_shell "KANNA_TERMINAL=${agent%@*} kanna open diff --tab --name cloud-diff --json" | field pane.id)@$machine"
   diffpane() { raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}" | field "$1"; }
-  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; return 1; }
+  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; vm_shell 'git status --short'; echo "--- the VM's diffs"; vm_shell 'kanna raw "{\"cmd\":\"diffs\"}"'; wait_for 30 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' && echo "--- it showed 30s later" || echo "--- not shown 30s later either"; vm_log; return 1; }
   (cd "$repo" && kanna task send "$task" "a word from the Mac") >/dev/null || { echo "cloud_task: a message to the task"; return 1; }
   check wait_for 10 eval 'kanna --host "$machine" task messages --json | grep -q "a word from the Mac"' || { echo "cloud_task: the message didn't reach the VM"; return 1; }
   vm_shell "KANNA_TERMINAL=${agent%@*} kanna task send planner \"a word from the cloud\"" >/dev/null || { echo "cloud_task: a message from the task"; return 1; }

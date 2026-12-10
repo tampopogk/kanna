@@ -16,7 +16,8 @@ usage: scripts/e2e-kanna.sh [--through M0|M1|M2|M3|M4] [NAME …]
                later ones are listed as not due
   NAME…        only these scenarios (e.g. cli_terminal desk_zoom)
 
-A scenario that runs longer than $KANNA_E2E_TIMEOUT seconds (600) fails.
+A scenario that runs longer than $KANNA_E2E_TIMEOUT seconds (600), or the
+SECONDS its `scenario NAME MILESTONE SECONDS` line gives, fails.
 Waits, speed bounds and that limit stretch by $KANNA_E2E_SLOW (load per core,
 1 to 6). The run wakes the display and keeps it on: with it asleep, windows
 don't draw and clicks, scrolls and web panes go wrong. A locked screen is fine.
@@ -51,11 +52,15 @@ mkdir -p "$out"
 slowness() { python3 -c 'import math, os; print(max(1, min(6, math.ceil(os.getloadavg()[0] / os.cpu_count()))))'; }
 stretch="${KANNA_E2E_SLOW:-$(slowness)}"
 scenarios=()
-scenario() { scenarios+=("$1:$2"); }
+scenario() { scenarios+=("$1:$2:${3:-}"); }
 due() {
-  local s
-  for s in "${scenarios[@]}"; do [[ "${s%%:*}" == "$1" ]] && { echo "${s#*:}"; return 0; }; done
+  local s rest
+  for s in "${scenarios[@]}"; do [[ "${s%%:*}" == "$1" ]] && { rest="${s#*:}"; echo "${rest%%:*}"; return 0; }; done
   return 1
+}
+limit_of() {
+  local s
+  for s in "${scenarios[@]}"; do [[ "${s%%:*}" == "$1" ]] && { echo "${s##*:}"; return 0; }; done
 }
 
 through=M4 only=()
@@ -509,11 +514,12 @@ for s in "${run[@]}"; do
   stretch="${KANNA_E2E_SLOW:-$(slowness)}"
   caffeinate -u -t 5 &
   run_scenario "$s" >"$out/$s.log" 2>&1 &
-  scenario_pid=$! ends=$((SECONDS + limit * stretch))
+  own="$(limit_of "$s")"
+  scenario_pid=$! ends=$((SECONDS + ${own:-$limit} * stretch))
   echo "$scenario_pid" >"$KANNA_STATE_DIR/e2e-scenario.pid"
   while kill -0 "$scenario_pid" 2>/dev/null && [[ $SECONDS -lt $ends ]]; do sleep 0.2; done
   if kill -0 "$scenario_pid" 2>/dev/null; then
-    echo "$s didn't finish in $((limit * stretch))s (KANNA_E2E_TIMEOUT)" >>"$out/$s.log"; result=1
+    echo "$s didn't finish in $((${own:-$limit} * stretch))s (KANNA_E2E_TIMEOUT, or its own limit)" >>"$out/$s.log"; result=1
   else
     wait "$scenario_pid"; result=$?; scenario_pid=""
   fi
