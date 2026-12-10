@@ -127,6 +127,8 @@ The tag and the release are both on **tampopogk/kanna**, which origin must point
 
 `--staging` builds the staging channel (Kanna Staging, [build channels](build-channels.md)) and publishes a GitHub **pre-release** `vX.Y.Z-staging.N`: `X.Y.Z` is the version as above, and `N` is one past the highest `vX.Y.Z-staging.*` tag. The DMGs are `Kanna-Staging-X.Y.Z-staging.N-arm64.dmg` and `…-x86_64.dmg`. Each one is a candidate for production `X.Y.Z` ([release candidates](release-candidates.md)).
 
+The iPhone app is released from the same tags by its own command: [iPhone release](ios-release.md).
+
 ## Glossary
 
 - **Notarization:** Apple scans a signed build and issues a ticket; Gatekeeper opens notarized apps without a warning.

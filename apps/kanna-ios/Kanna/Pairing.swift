@@ -32,6 +32,7 @@ struct PairingFlow: View {
 
 struct PairStart: View {
     @Environment(Store.self) private var store
+    @Environment(\.demo) private var demo
 
     var body: some View {
         VStack(spacing: 10) {
@@ -47,7 +48,10 @@ struct PairStart: View {
             Spacer()
             PrimaryButton(title: "Scan the code", primary: true) { store.beginScan() }
                 .accessibilityIdentifier("scan")
-                .padding(.bottom, 12)
+            Button("Try the demo") { demo(true) }
+                .font(.system(size: 15))
+                .padding(.vertical, 12)
+                .accessibilityIdentifier("demo")
         }
         .padding(.horizontal, 30)
         .onAppear { store.askLocalNetwork() }
