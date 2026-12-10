@@ -1,6 +1,6 @@
 # Kanna Cloud: The Service
 
-**Status:** built (Cloud V1), tested on one Mac; e2e `cloud_task` not yet run on r720-1, and not deployed · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Tested:** `cargo test -p kanna-cloud`, `-p kanna --test machines_cloud`, `-p kanna-net cloud` · **Replaces:** the stand-ins of [the Prototype §4](cloud-prototype.md#4-what-stands-in-for-what) that name V1
+**Status:** built (Cloud V1), tested on one Mac; deployed on r720-1 on 2026-12-10 and pinned for staging; e2e `cloud_task` not yet run on r720-1 · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Tested:** `cargo test -p kanna-cloud`, `-p kanna --test machines_cloud`, `-p kanna-net cloud` · **Replaces:** the stand-ins of [the Prototype §4](cloud-prototype.md#4-what-stands-in-for-what) that name V1
 
 V1 puts Kanna Cloud behind a service. A customer joins with `kanna cloud join EMAIL` and a code sent to that address; from then on `kanna task new … --cloud` asks the service, which makes the VM, vouches for it to every Mac on the account, renews the voucher while the task runs, and withdraws it when the VM is gone. Their Mac needs no `kanna-cloud`, no `cloud.host` and no `cloud.key`.
 
