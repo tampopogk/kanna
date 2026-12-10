@@ -79,12 +79,20 @@ struct ShelfTask: Equatable {
     var holding: String? = nil
 
     static func holding(_ entry: JSON, running: Bool, status: String?) -> String? {
-        guard running else { return entry["stopped"]?.string == "yielded" ? "yielded its runner" : nil }
+        guard running else { return entry["stopped"]?.string == "yielded" ? "yielded its runner" : asked(entry) }
+        if status == "needs-you" { return asked(entry) }
         guard status == "idle" else { return nil }
         if let reason = entry["holding"]?["for"]?.string { return "idle, waiting for " + reason }
         guard case .array(let on)? = entry["holding"]?["on"] else { return nil }
         let names = on.compactMap(\.string)
         return names.isEmpty ? nil : "idle, waiting on " + names.joined(separator: ", ")
+    }
+
+    static func asked(_ entry: JSON) -> String? {
+        guard let kind = entry["asked"]?["kind"]?.string else { return nil }
+        let first = entry["asked"]?["what"]?.string?.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        guard let first else { return "asked for " + kind }
+        return "asked: " + (first.count > 80 ? String(first.prefix(79)) + "…" : first)
     }
 
     static func stack(_ entry: JSON) -> String? {

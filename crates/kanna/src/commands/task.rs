@@ -322,6 +322,16 @@ fn span(seconds: u64) -> String {
     }
 }
 
+fn asked_line(t: &Value) -> Option<String> {
+    let asked = t["asked"].as_object()?;
+    let line = match asked.get("what").and_then(Value::as_str).and_then(|w| w.lines().map(str::trim).find(|l| !l.is_empty())) {
+        Some(first) if first.chars().count() > 80 => format!("{}…", first.chars().take(79).collect::<String>()),
+        Some(first) => first.to_string(),
+        None => format!("asked for {}", asked.get("kind").and_then(Value::as_str).unwrap_or("permission")),
+    };
+    Some(line)
+}
+
 fn holding(t: &Value) -> Option<String> {
     if t["running"] == false {
         return (t["stopped"] == "yielded").then(|| "yielded its runner".to_string());
@@ -530,13 +540,17 @@ pub fn show(request: &Value, reply: &Value) -> String {
             let state = |t: &Value| match (t["running"].as_bool(), t["status"].as_str()) {
                 _ if script(t).is_some() => script(t).unwrap_or_default(),
                 (Some(false) | None, _) if t["mergeFailed"].is_object() => "merge-failed".to_string(),
-                (_, Some("needs-you")) => "needs you".to_string(),
+                (_, Some("needs-you")) => match asked_line(t) {
+                    Some(asked) => format!("needs you: {asked}"),
+                    None => "needs you".to_string(),
+                },
                 (Some(true) | None, Some("working")) => "working".to_string(),
                 _ if t["merged"] == true => "merged".to_string(),
                 _ if t["merge"] == "stale" => "stale".to_string(),
                 _ if t["merge"] == "conflicts" => "conflicts".to_string(),
                 _ if t["merge"] == "ready" => "ready".to_string(),
                 _ if t["replied"] == true => "replied".to_string(),
+                (Some(false), _) if t["asked"].is_object() => format!("needs you: {}", asked_line(t).unwrap_or_default()),
                 (Some(false), _) if !ids(&t["waits"]).is_empty() || t["conflict"].is_string() => "blocked".to_string(),
                 (Some(false), _) => "stopped".to_string(),
                 (_, Some(status)) if status != "exited" => status.to_string(),
@@ -679,6 +693,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 (to, "idle") => format!("queued for {to}: it's at its prompt, so it gets it in a few seconds"),
                 (to, "needs-you") => format!("queued for {to}: it's asking you something, so it gets it once that's answered and its turn is over"),
                 (to, "stopped") => format!("queued for {to}: it's stopped; on the Shelf it runs for it, on the Desk it gets it when it's started"),
+                (to, "stopped-asking") => format!("queued for {to}: Kanna stopped it while it asked you something, so it gets it once you've started it"),
                 (to, "waiting") => format!("left for {to}: it hasn't started, so it goes with its first message"),
                 (to, _) => format!("queued for {to}: it gets it at its prompt"),
             };
@@ -698,6 +713,14 @@ pub fn show(request: &Value, reply: &Value) -> String {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let sent = reply["sent"].as_array().cloned().unwrap_or_default();
             let mut lines = vec![format!("hears: {}", names(&reply["hears"]))];
+            if let Some(asking) = asked_line(&json!({ "asked": reply["asking"] })) {
+                lines.push(format!("asking: {asking} (Kanna stopped it there without answering; it asks again when you start it)"));
+            }
+            for asked in reply["asked"].as_array().into_iter().flatten() {
+                let what = asked["asked"].as_str().map_or_else(|| format!("asked for {}", asked["kind"].as_str().unwrap_or("permission")), |w| w.split_whitespace().collect::<Vec<_>>().join(" "));
+                let verb = if asked["what"] == "told" { "asked again" } else { "asked" };
+                lines.push(format!("{} ago {verb}: {what}", ago(now - asked["at"].as_f64().unwrap_or(now))));
+            }
             let rows: Vec<[String; 4]> = sent
                 .iter()
                 .map(|s| {
@@ -814,6 +837,26 @@ mod blocked_tests {
         assert_eq!(own, "t12 is done when this turn ends: end your turn now, and its agent quits then", "nothing's freed until it's done");
         assert_eq!(show(&json!({ "action": "stop" }), &json!({ "task": "t12", "pane": "p40", "place": "desk", "after_turn": true })), "t12 stops when this turn ends: end your turn now, and its agent quits then");
         assert_eq!(show(&json!({ "action": "edit" }), &json!({ "task": { "id": "t14", "waits": [] } })), "t14 waits for nothing: it can start");
+    }
+
+    #[test]
+    fn a_task_kanna_stopped_while_it_asked_says_what_it_asked() {
+        let long = format!("approve Bash: {}", "x".repeat(100));
+        let shelf = json!([
+            { "id": "t1", "name": "Fonts", "repo": "/r", "running": false, "stopped": "needs-you", "asked": { "kind": "permission", "what": "approve Bash: cd sub && rm -f x/*\nsecond line" } },
+            { "id": "t2", "name": "Codex", "repo": "/r", "running": false, "stopped": "needs-you", "asked": { "kind": "permission", "what": null } },
+            { "id": "t3", "name": "Long", "repo": "/r", "running": false, "asked": { "kind": "permission", "what": long } },
+            { "id": "t4", "name": "Opencode", "repo": "/r", "running": true, "status": "needs-you", "asked": { "kind": "question", "what": "answer: Which font?" } }
+        ]);
+        let text = show(&json!({ "action": "list", "repo": "/r" }), &json!({ "tasks": [], "shelf": shelf }));
+        assert!(text.contains("t1  Fonts     needs you: approve Bash: cd sub && rm -f x/*\n"), "{text}");
+        assert!(text.contains("t2  Codex     needs you: asked for permission\n"), "{text}");
+        assert!(text.contains(&format!("t3  Long      needs you: approve Bash: {}…\n", "x".repeat(65))), "{text}");
+        assert!(text.ends_with("t4  Opencode  needs you: answer: Which font?"), "{text}");
+        let events = show(&json!({ "action": "hearing" }), &json!({ "task": "t1", "hears": ["main-conflicts"], "sent": [], "asking": { "kind": "permission", "what": "approve Bash: rm -f x/*" }, "asked": [{ "at": 0.0, "what": "asked", "kind": "permission", "asked": "approve Bash: rm -f x/*" }] }));
+        assert!(events.contains("\nasking: approve Bash: rm -f x/* (Kanna stopped it there without answering; it asks again when you start it)\n"), "{events}");
+        assert!(events.contains(" ago asked: approve Bash: rm -f x/*"), "{events}");
+        assert_eq!(show(&json!({ "action": "send" }), &json!({ "to": { "id": "t1" }, "state": "stopped-asking" })), "queued for t1: Kanna stopped it while it asked you something, so it gets it once you've started it");
     }
 
     #[test]
