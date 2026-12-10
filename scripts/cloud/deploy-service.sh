@@ -12,7 +12,8 @@ DEST makes the kanna-cloud user and /var/lib/kanna-cloud, installs the binary, t
 the tarball, writes /etc/kanna-cloud/serve.json the first time, installs and (re)starts the
 kanna-cloud unit, and prints the KEY@ADDRESS:PORT to pin in crates/kanna-build/cloud.json.
 ADDR is the address Macs reach the service at (default: DEST's host). Mail needs a Resend API
-key in /etc/kanna-cloud/resend-key on DEST, which this never writes. --dry-run prints every
+key in /etc/kanna-cloud/resend-key on DEST: this never writes it, only makes it root:kanna-cloud,
+0640. --dry-run prints every
 command, local and remote, and changes nothing.
 USAGE
   exit 2
@@ -68,7 +69,12 @@ JSON
   chmod 0640 /etc/kanna-cloud/serve.json
   chgrp kanna-cloud /etc/kanna-cloud/serve.json
 fi
-[[ -f /etc/kanna-cloud/resend-key ]] || echo "deploy-service: no /etc/kanna-cloud/resend-key yet: codes can't be emailed until it's there (root:kanna-cloud, 0640)" >&2
+if [[ -f /etc/kanna-cloud/resend-key ]]; then
+  chown root:kanna-cloud /etc/kanna-cloud/resend-key
+  chmod 0640 /etc/kanna-cloud/resend-key
+else
+  echo "deploy-service: no /etc/kanna-cloud/resend-key yet: codes can't be emailed until it's there" >&2
+fi
 cat > /etc/systemd/system/kanna-cloud.service <<'UNIT'
 [Unit]
 Description=Kanna Cloud's service
