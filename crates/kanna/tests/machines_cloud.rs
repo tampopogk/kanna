@@ -234,8 +234,8 @@ fn a_mac_that_joined_runs_a_cloud_task_through_the_service_and_done_brings_its_b
     std::fs::write(folder.join("draft.md"), "half done\n").unwrap();
     let branch = git(&folder, &["symbolic-ref", "--short", "HEAD"]);
 
-    let done = mbp.kanna(&["task", "done", &task, "--json"]).json();
-    assert_eq!(done["branch"], branch.as_str(), "{done}");
+    let done = mbp.kanna(&["task", "done", &task]).ok();
+    assert_eq!(done.trim(), format!("{task} is done: its branch {branch} came home, and its VM is being released"));
     assert_eq!(git(&repo, &["show", &format!("{branch}:README.md")]), "# Notes\n\ncommitted");
     assert_eq!(git(&repo, &["show", &format!("{branch}:draft.md")]), "half done", "uncommitted work comes home on the branch");
 

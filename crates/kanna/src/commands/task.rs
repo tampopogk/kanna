@@ -658,6 +658,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
         ),
         Some("done") if reply["after_turn"] == Value::Bool(true) => format!("{} is done when this turn ends: end your turn now, and its agent quits then", reply["task"].as_str().unwrap_or("?")),
         Some("done") if reply["teardown"] == Value::Bool(true) => format!("{}'s teardown runs in {}: it's done when that succeeds, and kanna task list says if it fails", reply["task"].as_str().unwrap_or("?"), reply["pane"].as_str().unwrap_or("?")),
+        Some("done") if reply["branch"].is_string() => format!("{} is done: its branch {} came home, and its VM is being released", reply["task"].as_str().or(reply["task"]["id"].as_str()).unwrap_or("?"), reply["branch"].as_str().unwrap_or("?")),
         Some("done") if reply.get("closed").is_none() => format!("took {} off the Shelf{}", reply["task"]["id"].as_str().unwrap_or("?"), freed_lines(reply)),
         Some("desk") => format!("{} {} on {}", if reply["new"] == Value::Bool(false) { "brought forward" } else { "opened" }, reply["desk"].as_str().unwrap_or("the Desk"), tilde(reply["project"].as_str().unwrap_or("?"))),
         Some("shelve") => format!(
