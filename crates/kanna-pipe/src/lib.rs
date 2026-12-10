@@ -1,11 +1,13 @@
 mod check;
+mod graph;
 mod parse;
 mod revise;
 mod walk;
 
 pub use check::Context;
+pub use graph::{layout, who, Edge, Graph, Node, Route};
 pub use parse::parse;
-pub use revise::{edited, emitted, Revision};
+pub use revise::{diff, edited, emitted, Change, Refused, Revision};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,6 +15,7 @@ use std::time::Duration;
 
 pub const DONE: &str = "done";
 pub const AGENTS: &[&str] = &["claude", "codex", "opencode", "agy"];
+pub const REPO_AGENT: &str = "agent";
 pub const ASSUMED_PARTS: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +34,7 @@ pub struct Stage {
     pub kind: Kind,
     pub on: Option<String>,
     pub within: Option<Duration>,
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

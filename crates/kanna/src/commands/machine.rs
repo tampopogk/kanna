@@ -83,6 +83,14 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
         },
         Some("serve") => json!({ "action": "serve", "stop": args.flag("--stop") }),
         Some("name") => json!({ "action": "name", "name": args.positional().ok_or_else(|| usage("machine", "machine name needs a NAME"))? }),
+        Some("tenant") => {
+            let task = args.positional().ok_or_else(|| usage("machine", "machine tenant needs a TASK and the account's device keys"))?;
+            let mut devices = vec![];
+            while let Some(device) = args.positional() {
+                devices.push(device);
+            }
+            json!({ "action": "tenant", "task": task, "devices": devices })
+        }
         Some(what @ ("ping" | "revoke" | "sync")) => json!({ "action": what, "host": machine(what, args)? }),
         Some("addr") => {
             let host = machine("addr", args)?;

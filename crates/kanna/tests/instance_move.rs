@@ -264,7 +264,8 @@ fn a_receiver_started_after_the_old_kanna_retired_still_takes_its_keeper_and_end
     let to_arg = to.to_str().unwrap();
 
     std::fs::create_dir_all(to.join("keeper.sock").join("in-the-way")).unwrap();
-    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(to.join("instance.json")).unwrap()).unwrap();
+    let written = std::fs::read_to_string(to.join("instance.json")).unwrap();
+    let mut record: Value = serde_json::from_str(&written).unwrap();
     record["app"] = Value::Null;
     record["bundle"] = json!("dev.kanna.test-receiver");
     std::fs::write(to.join("instance.json"), record.to_string()).unwrap();
@@ -282,6 +283,7 @@ fn a_receiver_started_after_the_old_kanna_retired_still_takes_its_keeper_and_end
     assert_eq!(std::fs::read_to_string(bin.join("opened.args")).unwrap().trim(), "-b dev.kanna.test-receiver");
     let opened = std::fs::read_to_string(bin.join("opened.env")).unwrap();
     assert!(!opened.lines().any(|l| l.starts_with("KANNA_")), "the receiving app runs on its own folder:\n{opened}");
+    std::fs::write(to.join("instance.json"), &written).unwrap();
 
     old.launch();
     assert!(!old.exited().success(), "the old Kanna retires, but doesn't start while its keeper holds the moved terminals");

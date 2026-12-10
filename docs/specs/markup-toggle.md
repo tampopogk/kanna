@@ -27,6 +27,12 @@ Two ways to turn comments on in a doc that's already open, instead of opening it
 - **The agent** is named by what it is: the task's name for a task's agent, *Planner* for a planner, else the pane's name or ID.
 - **Turning comments off** is the **Pane ▸ Comments** item (or `kanna markup PANE --off`): the agent and Threads go, Comments comes back, and the threads stay in their file for next time.
 - **Pane ▸ Comments** does what the button does: on, it routes as the button does ([§2](#2-where-comments-go)); off, as above. Its check mark says whether comments are on.
+- **Panes that take no comments refuse them.** A terminal, a diff, a code pane, a markdown pane showing a past version (`--diff A..B`), and a web pane on anything but a local page: Pane ▸ Comments is greyed out there, and the daemon refuses `kanna markup PANE` (and `open … markup`) with why, so every client gets the same answer and the CLI exits 1:
+
+```
+$ kanna markup page-50
+kanna: page-50 shows http://127.0.0.1:52688/quiz-lessons.html, and only a local page (an .html file) takes comments; open the file with kanna markup FILE.html [wrong_type]
+```
 
 ## 2. Where comments go
 
@@ -90,4 +96,5 @@ sequenceDiagram
 ## 5. Checks
 
 - **e2e `markup_reuse`:** a terminal opens a doc (`kanna open md`), scrolls it, opens another tab, then runs `kanna markup FILE`: the reply names the same pane, comments are on there, it's focused and its tab shown, it was read once, at the same scroll, and no pane was added. With two panes on the file, the more recently focused one is used; a pane in another task's workspace on the same file is ignored; `--tab` opens a new one. Same for a page.
-- **e2e `markup_button`:** pressing Comments (through the app's debug press, as other buttons are) in a task's doc pane turns comments on with the task's agent; in the Desk view, with the planner; in a free window, `no_agent` makes the app show the menu, and picking an agent turns comments on with it. Threads hides and shows the list and marks; Pane ▸ Comments turns them off and the threads stay in the file.
+- **e2e `markup_button`:** pressing Comments (through the app's debug press, as other buttons are) in a task's doc pane turns comments on with the task's agent; in the Desk view, with the planner; in a free window, `no_agent` makes the app show the menu, and picking an agent turns comments on with it. Threads hides and shows the list and marks; Pane ▸ Comments turns them off and the threads stay in the file. A web pane on an http URL has no Comments, Pane ▸ Comments does nothing there, and `kanna markup` on it fails with the reason.
+- **`cli.rs` `every_command_works_through_the_daemon_and_the_app`:** `kanna markup` on an http web pane and on a terminal fails with the reason, as does `open` of an http page with `markup`; `--off` still works.

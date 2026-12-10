@@ -139,6 +139,9 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
                 if me["repo"].is_string() {
                     request["repo"] = me["repo"].clone();
                 }
+                if me["mode"].is_string() {
+                    request["mode"] = me["mode"].clone();
+                }
             }
         }
     }

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 pub const STATE_VERSION: u64 = 1;
 pub const CAN_RESUME: &str = "kanna-keeper: can resume state";
 
+pub const OF: &str = "kanna-keeper: of";
+
 const HELD: [libc::c_int; 3] = [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT];
 
 pub struct State {
@@ -261,6 +263,7 @@ pub fn check() -> i32 {
     match result {
         Ok(_) => {
             println!("{CAN_RESUME} {STATE_VERSION}");
+            println!("{OF} {}", kanna_build::Build::current().bundle_id());
             0
         }
         Err(e) => {
@@ -270,7 +273,7 @@ pub fn check() -> i32 {
     }
 }
 
-pub fn probe(binary: &Path, state: &mut File, timeout: Duration) -> Result<(), String> {
+pub fn probe(binary: &Path, state: &mut File, timeout: Duration) -> Result<Option<String>, String> {
     state.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let stdin = state.try_clone().map_err(|e| e.to_string())?;
     let mut child = Command::new(binary)
@@ -303,7 +306,7 @@ pub fn probe(binary: &Path, state: &mut File, timeout: Duration) -> Result<(), S
     state.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let expected = format!("{CAN_RESUME} {STATE_VERSION}");
     if status.success() && out.lines().next() == Some(expected.as_str()) {
-        return Ok(());
+        return Ok(out.lines().find_map(|line| line.strip_prefix(OF)).map(|bundle| bundle.trim().to_string()));
     }
     let said = err.lines().chain(out.lines()).find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
     Err(format!("{} can't take over this keeper ({status}){}", binary.display(), if said.is_empty() { String::new() } else { format!(": {said}") }))

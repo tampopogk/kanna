@@ -80,3 +80,71 @@ fn ignored_paths_are_the_ones_git_ignores() {
     let folder = repo("ignored");
     assert_eq!(ignored(&args(&["target/out", "a.txt", "b.txt"]), &folder), HashSet::from(["target/out".to_string()]));
 }
+
+fn store(name: &str, files: usize) -> String {
+    let folder = repo(name);
+    let run = |args: &[&str]| {
+        let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+        all.extend(args);
+        git(&all, &folder, None).unwrap();
+    };
+    fs::create_dir_all(format!("{folder}/.pnpm-store/v3")).unwrap();
+    for i in 0..files {
+        fs::write(format!("{folder}/.pnpm-store/v3/f{i}.js"), format!("module.exports = {i};\n")).unwrap();
+    }
+    run(&["add", "."]);
+    run(&["commit", "-qm", "store"]);
+    folder
+}
+
+#[test]
+fn a_diff_past_its_files_bound_is_a_list_naming_the_folder_that_holds_it() {
+    let folder = store("bound-files", kanna_diff::MAX_FILES + 5);
+    let diff = load(&folder, &args(&["--merge-base", "main"]), &HashSet::new());
+    let bound = diff.bound.clone().expect("bounded");
+    assert_eq!(bound.files, diff.files.len());
+    assert_eq!(bound.folder.as_ref().map(|f| f.0.as_str()), Some(".pnpm-store"));
+    assert!(bound.message().contains("showing the list; open a file to see its diff"), "{}", bound.message());
+    assert!(bound.message().contains("a build folder or package store"), "{}", bound.message());
+    assert!(diff.files.iter().all(|f| f.hunks.is_empty()));
+    let store = diff.files.iter().find(|f| f.path == ".pnpm-store/v3/f7.js").unwrap();
+    assert_eq!((store.fold.clone(), store.added, store.status), (Some(Fold::Listed), 1, Status::Added));
+    let lock = diff.files.iter().find(|f| f.path == "Cargo.lock").unwrap();
+    assert_eq!(lock.fold, Some(Fold::LockFile));
+    let shown = load(&folder, &args(&["--merge-base", "main"]), &HashSet::from([".pnpm-store/v3/f7.js".to_string(), "b.txt".to_string()]));
+    let file = |path: &str| shown.files.iter().find(|f| f.path == path).unwrap().clone();
+    assert_eq!((file(".pnpm-store/v3/f7.js").fold, file(".pnpm-store/v3/f7.js").hunks[0].lines[0].text.clone()), (None, "module.exports = 7;".to_string()));
+    assert_eq!((file("b.txt").fold, file("b.txt").hunks.len()), (None, 1));
+    assert_eq!(file("a.txt").fold, Some(Fold::Listed));
+}
+
+#[test]
+fn a_file_past_its_bytes_bound_shows_its_size_and_never_its_lines() {
+    let folder = repo("bound-size");
+    let line = "x".repeat(1023) + "\n";
+    fs::write(format!("{folder}/big.min.js"), line.repeat(1100)).unwrap();
+    fs::write(format!("{folder}/a.txt"), "one\n2\nthree\nfour\nfive\n").unwrap();
+    let show = HashSet::from(["big.min.js".to_string()]);
+    let diff = load(&folder, &args(&["--merge-base", "main"]), &show);
+    assert!(diff.bound.is_none());
+    let big = diff.files.iter().find(|f| f.path == "big.min.js").unwrap();
+    assert_eq!((big.fold.clone(), big.size, big.hunks.len()), (Some(Fold::Size(1100 * 1024)), Some(1100 * 1024), 0));
+    assert_eq!(big.fold.as_ref().unwrap().message("big.min.js"), "1.1 MiB: too big to show.");
+    let a = diff.files.iter().find(|f| f.path == "a.txt").unwrap();
+    assert_eq!((a.fold.clone(), a.added), (None, 3));
+    assert!(!a.hunks.is_empty());
+}
+
+#[test]
+fn a_diff_past_its_bytes_bound_is_a_list() {
+    let folder = repo("bound-bytes");
+    let line = "y".repeat(511) + "\n";
+    for i in 0..10 {
+        fs::write(format!("{folder}/part{i}.txt"), line.repeat(1000)).unwrap();
+    }
+    let diff = load(&folder, &args(&["--merge-base", "main"]), &HashSet::new());
+    let bound = diff.bound.expect("bounded");
+    assert!(bound.why.contains("of changes"), "{}", bound.why);
+    assert!(bound.folder.is_none());
+    assert!(diff.files.iter().all(|f| f.hunks.is_empty()));
+}

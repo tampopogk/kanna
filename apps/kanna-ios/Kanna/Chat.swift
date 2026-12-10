@@ -15,7 +15,7 @@ struct ChatView: View {
                                 .id(item.id)
                                 .transition(.opacity.combined(with: .move(edge: .bottom)))
                         }
-                        if !store.offline { WorkingRow().id("working") }
+                        if store.live { WorkingRow().id("working") }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -96,7 +96,7 @@ struct ChatRow: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(store.offline)
+                    .disabled(!store.live)
                     if i < options.count - 1 { K.line.frame(height: 1) }
                 }
             }

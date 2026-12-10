@@ -72,7 +72,7 @@ flowchart LR
 ![Pairing and the connection chip](mobile-pair-connection.png)
 
 - **Stats** draws whatever `sections` and `tiles` the reply has. A chart kind it doesn't know shows the tile's number alone, because phones update later than daemons.
-- **The chip** at the top of every tab says how the phone reaches the planner machine: *Direct · LAN*, *Direct · internet*, *Relayed*, *Offline: machine asleep* or *Offline: no network*. The Mac hides this in a tooltip; a phone has no hover and changes networks all day.
+- **The chip** at the top of every tab says how the phone reaches the planner machine: *Direct · LAN*, *Direct · internet*, *Relayed*, *Connecting…* while a dial is under way, *Offline: machine asleep* or *Offline: no network* ([link §5](mobile-link.md#5-connected-connecting-offline)). The Mac hides this in a tooltip; a phone has no hover and changes networks all day.
 - **Light and dark** follow the system.
 
 ## 4. Decisions
@@ -87,7 +87,7 @@ D1 to D13 are the mockup's; the [prototype's README](../../references/prototypes
 | D4 | A pick to a closed Mac | Works. The claim was the daemon's already; what's missing is the limit across machines | [Shelf §2](mobile-shelf.md#2-pick) |
 | D5 | A task's last words | The daemon keeps them, read from the agent's session | [Shelf §3](mobile-shelf.md#3-last-words) |
 | D6 | Task actions | Pick, message and read. Pick shows only for Shelf tasks. A message to a task that hasn't started goes with its first message | [Shelf §1, §4](mobile-shelf.md#4-a-message-to-a-task-that-hasnt-started) |
-| D7 | Offline | Read what's cached, play rounds, queue messages for a day, then *A day old, not sent* with Discard and Keep waiting. Pick stays off | [link §5](mobile-link.md#5-offline) |
+| D7 | Offline | Read what's cached, play rounds, queue messages for a day, then *A day old, not sent* with Discard and Keep waiting. Pick stays off. While a dial is under way it says *Connecting*, not Offline | [link §5](mobile-link.md#5-connected-connecting-offline) |
 | D8 | Subsystems and mastery | A map in the quiz store; recency-weighted right answers, shrunk towards unknown | [quiz §3](mobile-quiz.md#3-subsystems-and-mastery) |
 | D9 | Code | Wrap by default, with a toggle on the full screen | [chat §2](mobile-chat.md#2-what-the-planner-sends) |
 | D10 | Streak or points | Neither: the map is the score | §7 |

@@ -263,7 +263,12 @@ pub fn load(path: &Path, kind: Kind, diff: Option<&str>) -> Read {
                 fields.insert("name".into(), json!(kanna_threads::relative(path)));
             }
             if let Some(diff) = diff {
-                compare(path, diff, &mut fields);
+                let size = fields.get("text").and_then(Value::as_str).map_or(0, str::len) as u64;
+                if size > kanna_diff::MAX_FILE_BYTES {
+                    fields.insert("diff_error".into(), json!(too_big(&path.file_name().unwrap_or_default().to_string_lossy(), size, None)));
+                } else {
+                    compare(path, diff, &mut fields);
+                }
             }
             Read::Shown(fields)
         }
@@ -296,6 +301,11 @@ pub fn merge_base(path: &Path, diff: &str) -> Option<String> {
     git(&folder, &["merge-base", diff, "HEAD"]).map(|c| c.trim().to_string())
 }
 
+fn too_big(name: &str, size: u64, rev: Option<&str>) -> String {
+    let at = rev.map(|r| format!(" in {r}")).unwrap_or_default();
+    format!("{name} is {}{at}: too big to compare, over {}", kanna_diff::patch::size(size), kanna_diff::patch::size(kanna_diff::MAX_FILE_BYTES))
+}
+
 fn compare(path: &Path, diff: &str, fields: &mut Map) {
     let (folder, name) = place_in_git(path);
     let error = |fields: &mut Map, message: String| {
@@ -305,10 +315,15 @@ fn compare(path: &Path, diff: &str, fields: &mut Map) {
         return error(fields, format!("{name} isn't in a git repo, so it has nothing to be compared with"));
     }
     let known = |r: &str| git(&folder, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_some();
+    let size = |r: &str| git(&folder, &["cat-file", "-s", &format!("{r}:./{name}")]).and_then(|s| s.trim().parse::<u64>().ok());
+    let big = |r: &str, shown: &str| size(r).filter(|s| *s > kanna_diff::MAX_FILE_BYTES).map(|s| too_big(&name, s, Some(shown)));
     let show = |r: &str| git(&folder, &["show", &format!("{r}:./{name}")]);
     if let Some((from, to)) = range(diff) {
         if let Some(unknown) = [from, to].into_iter().find(|r| !known(r)) {
             return error(fields, format!("no commit or branch \"{unknown}\" in its repo"));
+        }
+        if let Some(message) = big(from, from).or_else(|| big(to, to)) {
+            return error(fields, message);
         }
         let Some(new) = show(to) else { return error(fields, format!("{name} isn't in {to}")) };
         fields.insert("text".into(), json!(new));
@@ -321,6 +336,9 @@ fn compare(path: &Path, diff: &str, fields: &mut Map) {
     let Some(commit) = git(&folder, &["merge-base", diff, "HEAD"]).map(|c| c.trim().to_string()) else {
         return error(fields, format!("{diff} and HEAD share no history"));
     };
+    if let Some(message) = big(&commit, diff) {
+        return error(fields, message);
+    }
     fields.insert("base".into(), json!({ "commit": commit, "text": show(&commit) }));
 }
 
@@ -584,6 +602,16 @@ mod tests {
         let Read::Shown(unknown) = load(&doc, Kind::Md, Some("nope")) else { panic!() };
         assert_eq!((unknown["text"].clone(), unknown["diff_error"].clone()), (json!("newer\n"), json!("no commit or branch \"nope\" in its repo")));
         assert_eq!((range("a..b"), range("..b"), range("a...b")), (Some(("a", "b")), Some(("HEAD", "b")), None));
+        let big = "x".repeat(kanna_diff::MAX_FILE_BYTES as usize + 1);
+        std::fs::write(&doc, &big).unwrap();
+        git(&["commit", "-qam", "big"]);
+        std::fs::write(&doc, "small again\n").unwrap();
+        let Read::Shown(base_big) = load(&doc, Kind::Md, Some("work")) else { panic!() };
+        assert_eq!((base_big["text"].clone(), base_big.get("base").cloned()), (json!("small again\n"), None));
+        assert_eq!(base_big["diff_error"], json!("doc.md is 1.0 MiB in work: too big to compare, over 1.0 MiB"));
+        std::fs::write(&doc, &big).unwrap();
+        let Read::Shown(doc_big) = load(&doc, Kind::Md, Some("main")) else { panic!() };
+        assert!(doc_big["diff_error"].as_str().unwrap().contains("too big to compare"), "{doc_big:?}");
     }
 
     #[test]

@@ -1,6 +1,5 @@
 [package]
 name = "kanna-net"
-version.workspace = true
 edition.workspace = true
 license = "FSL-1.1-MIT"
 description = "The network between your machines: the iroh endpoint, kanna/1 streams, the signed peer log and pairing."

@@ -34,7 +34,7 @@ struct ShelfView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            OfflineBanner(detail: "This is the Shelf as it was at \(store.asOf).")
+            OfflineBanner(detail: "This is the Shelf as it was at \(store.asOf).", connectingDetail: "This is the Shelf as it was at \(store.asOf). Pick waits until it's connected.")
             ScrollView {
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
@@ -67,7 +67,7 @@ struct ShelfView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    .opacity(store.offline ? 0.55 : 1)
+                    .opacity(store.offline || store.slow ? 0.55 : 1)
                 }
             }
         }
@@ -195,7 +195,7 @@ struct TaskDetail: View {
             if t.unreachable {
                 Text("\(t.machine ?? "Its machine") can't be reached, so it can't be picked").font(.system(size: 13)).foregroundStyle(K.muted)
             } else {
-                PrimaryButton(title: t.picking ? "Picking…" : "Pick for a Desk", off: blocked || store.offline || t.picking) { store.pick(id) }
+                PrimaryButton(title: t.picking ? "Picking…" : "Pick for a Desk", off: blocked || !store.live || t.picking) { store.pick(id) }
                     .padding(.top, 6)
                     .accessibilityIdentifier("pick")
             }

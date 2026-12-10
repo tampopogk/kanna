@@ -53,6 +53,8 @@ struct MachinesView: View {
     @ViewBuilder private func status(_ m: MachineInfo) -> some View {
         if store.path(m.name) == .off {
             OfflineDot()
+        } else if store.path(m.name) == .connecting {
+            ConnectingDot()
         } else {
             Dot(status: store.repo.tasks.contains { $0.machine == m.name && $0.status == .working } ? .working : .idle)
         }
@@ -60,7 +62,7 @@ struct MachinesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            OfflineBanner(detail: store.onlyThroughOther ? "Asking \(store.linked?.name ?? "another machine") instead." : "Last seen \(store.asOf). This is how they were then.")
+            OfflineBanner(detail: store.onlyThroughOther ? "Asking \(store.linked?.name ?? "another machine") instead." : "Last seen \(store.asOf). This is how they were then.", connectingDetail: "This is how they were at \(store.asOf).")
             ScrollView {
                 VStack(spacing: 0) {
                     GroupHead(title: "Have \(store.repo.name)", count: "\(have.count)")
@@ -69,7 +71,7 @@ struct MachinesView: View {
                             Row(title: m.name, sub: AttributedString(line(m))) { status(m) } trail: {
                                 VStack(alignment: .trailing, spacing: 2) {
                                     Chip(path: store.path(m.name))
-                                    if store.path(m.name) != .off, store.milliseconds(m.name) > 0 {
+                                    if store.path(m.name).up, store.milliseconds(m.name) > 0 {
                                         Text("\(store.milliseconds(m.name)) ms").font(.system(size: 12)).foregroundStyle(K.muted)
                                     }
                                 }
@@ -123,6 +125,7 @@ struct MachineDetail: View {
         case .lan: "Direct · LAN"
         case .net: "Direct · internet"
         case .relay: "Relayed"
+        case .connecting: "Connecting…"
         case .off: "Offline"
         }
     }
@@ -143,7 +146,7 @@ struct MachineDetail: View {
                     Card {
                         VStack(spacing: 0) {
                             KeyValue(key: pathFrom, value: pathWords)
-                            if store.path(name) != .off {
+                            if store.path(name).up {
                                 if store.milliseconds(name) > 0 { KeyValue(key: "Round trip", value: "\(store.milliseconds(name)) ms") }
                                 if let since = stamp(machine?.since) { KeyValue(key: "Connected", value: "since \(since)") }
                             } else {
@@ -180,7 +183,7 @@ struct MachineDetail: View {
                         choosing = false
                         store.movePlanner(to: m.name)
                     } label: {
-                        Row(title: m.name, sub: AttributedString(m.about)) { Dot(status: store.path(m.name) == .off ? .stopped : .idle) } trail: { Chip(path: store.path(m.name)) }
+                        Row(title: m.name, sub: AttributedString(m.about)) { Dot(status: store.path(m.name).up ? .idle : .stopped) } trail: { Chip(path: store.path(m.name)) }
                     }
                     .buttonStyle(.plain)
                     .disabled(!canMove(m.name))
@@ -195,7 +198,7 @@ struct MachineDetail: View {
     }
 
     private func canMove(_ machine: String) -> Bool {
-        store.linked != nil && !store.moving && store.path(machine) != .off
+        store.linked != nil && !store.moving && store.path(machine).up
     }
 
     private var plannerDot: Status {

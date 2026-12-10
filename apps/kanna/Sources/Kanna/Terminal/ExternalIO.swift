@@ -137,7 +137,10 @@ final class ExternalIOBackend: TerminalBackend {
         options.io_write_cb = { userdata, bytes, count in
             guard let bytes, count > 0 else { return }
             let data = Data(bytes: bytes, count: count)
-            ExternalIOBackend.onMain(userdata) { backend, terminal in backend.link.input(data, from: terminal) }
+            ExternalIOBackend.onMain(userdata) { backend, terminal in
+                guard terminal.view?.readOnly != true else { return }
+                backend.link.input(data, from: terminal)
+            }
         }
         options.io_resize_request_cb = { userdata, cols, rows, width, height in
             ExternalIOBackend.onMain(userdata) { backend, terminal in

@@ -1,10 +1,12 @@
 mod bonjour;
 mod client;
+pub mod link_state;
 pub mod log;
 mod node;
 pub mod pair;
 pub mod phone;
 pub mod protocol;
+pub mod voucher;
 
 pub use iroh::SecretKey;
 pub use bonjour::SERVICE as BONJOUR_SERVICE;
@@ -52,6 +54,8 @@ pub fn relay_url(text: &str) -> Result<iroh::RelayUrl, Failure> {
         _ => Err(Failure::new("bad_request", format!("\"{text}\" isn't a relay's URL: it starts with https://"))),
     }
 }
+
+pub const ACCOUNTS: &str = "accounts";
 
 pub const KINDS: &[&str] = &["control", "file", "port", "sync", "job", "transfer"];
 

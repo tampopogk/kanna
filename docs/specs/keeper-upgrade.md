@@ -34,7 +34,7 @@ sequenceDiagram
     K->>K: stop reading, flush replies, reap
     K->>K: state → unlinked file keeper.upgrade.PID
     K->>P: run binary --check-upgrade < state
-    P->>K: "kanna-keeper: can resume state 1"
+    P->>K: "kanna-keeper: can resume state 1", "kanna-keeper: of BUNDLE"
     Note over K: else: error reply, old code carries on
     K->>K: clear close-on-exec on state, lock,<br/>socket, connections, masters, exec pipes
     K->>N: execve(binary --state-dir DIR --resume FD)
@@ -89,7 +89,7 @@ Replies are flushed whole before the exec, never cut mid-line, and the probe is 
 
 The upgrade request and the state are versioned apart from the protocol:
 
-- **The state** has `"state": N`. A keeper resumes every state up to its own; each new state version keeps reading the old ones. Before it execs, the old keeper runs the new binary with `--check-upgrade`, giving it the very state it's about to hand over: the new code parses it exactly as `--resume` will and answers with one line, within 5 s. Anything else (a state too new for it, a binary that isn't a keeper, one that doesn't run, a timeout) is an error reply and the **old code keeps running**, nothing lost. A downgrade works the same way: it goes ahead only if the older binary reads the state.
+- **The state** has `"state": N`. A keeper resumes every state up to its own; each new state version keeps reading the old ones. Before it execs, the old keeper runs the new binary with `--check-upgrade`, giving it the very state it's about to hand over: the new code parses it exactly as `--resume` will and answers with one line, within 5 s. Anything else (a state too new for it, a binary that isn't a keeper, one that doesn't run, a timeout) is an error reply and the **old code keeps running**, nothing lost. A downgrade works the same way: it goes ahead only if the older binary reads the state. Its second line names the Kanna the binary is (`kanna-keeper: of dev.kanna.app.staging`), and a keeper whose folder's `instance.json` names another bundle refuses it, as it refuses one that doesn't say: a keeper becomes only its folder's Kanna ([build channels §4](build-channels.md#4-a-folder-belongs-to-one-kanna)).
 - **The protocol** stays 1: `build` and `upgrade` are additions an old daemon ignores. A keeper that changes the protocol incompatibly must still speak the old one to connections that cross the exec.
 
 ## 6. Who triggers it

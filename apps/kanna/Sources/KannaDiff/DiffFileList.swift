@@ -59,6 +59,7 @@ final class DiffFileList: NSView {
                 if file.added > 0 { counts.append(NSAttributedString(string: "+\(file.added)", attributes: [.font: mono, .foregroundColor: DiffTheme.ok])) }
                 if file.added > 0 && file.removed > 0 { counts.append(NSAttributedString(string: " ", attributes: [.font: mono])) }
                 if file.removed > 0 { counts.append(NSAttributedString(string: "−\(file.removed)", attributes: [.font: mono, .foregroundColor: DiffTheme.bad])) }
+                if file.added == 0 && file.removed == 0, let size = file.sizeText { counts.append(NSAttributedString(string: size, attributes: [.font: mono, .foregroundColor: DiffTheme.muted])) }
                 let countsWidth = counts.size().width
                 counts.draw(at: NSPoint(x: row.maxX - 10 - countsWidth, y: row.minY + 4))
                 var attributes: [NSAttributedString.Key: Any] = [.font: sans, .foregroundColor: file.status == "D" ? DiffTheme.muted : DiffTheme.text]

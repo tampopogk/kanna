@@ -981,6 +981,28 @@ fn a_binary_that_cant_take_over_leaves_the_old_code_running() {
 }
 
 #[test]
+fn a_keeper_becomes_only_a_build_of_the_kanna_its_folder_belongs_to() {
+    let f = Fixture::new();
+    let mut c = f.client();
+    let pty = c.spawn(&SpawnRequest::command("t1", "echo ready; read x; exit 6")).unwrap();
+    read_until(&pty.master, "ready");
+    let before = ps(f.keeper_pid(), "command");
+    let ours = kanna_build::Build::current();
+    let mut record = kanna_build::Build { channel: kanna_build::Channel::Staging, worktree: None, ..ours.clone() }.record(Some(Path::new("/Applications/Kanna Staging.app")));
+    std::fs::write(f.state().join(kanna_build::RECORD), record.to_string()).unwrap();
+    let bin = new_build(&f);
+    let error = c.upgrade(&bin).unwrap_err().to_string();
+    assert!(error.contains(&format!("is {}", ours.bundle_id())) && error.contains("belongs to Kanna Staging (/Applications/Kanna Staging.app)"), "{error}");
+    assert_eq!(ps(f.keeper_pid(), "command"), before);
+    write(&pty.master, "\n");
+    assert_eq!(exits_reading(&mut c, &[&pty.master], 1)[0].status, ExitStatus::Code(6));
+    record["bundle"] = serde_json::json!(ours.bundle_id());
+    std::fs::write(f.state().join(kanna_build::RECORD), record.to_string()).unwrap();
+    c.upgrade(&bin).unwrap();
+    assert!(ps(f.keeper_pid(), "command").starts_with(&bin.display().to_string()));
+}
+
+#[test]
 fn upgrade_by_hand_and_a_state_too_new_is_refused() {
     let f = Fixture::new();
     let mut c = f.client();

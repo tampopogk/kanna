@@ -47,7 +47,19 @@ public struct DiffFile: Sendable, Equatable, Decodable {
     public var untracked: Bool?
     public var fold: String?
     public var note: String?
+    public var size: Int?
+    public var sizeText: String?
     public var hunks: [DiffHunk]
+}
+
+public struct DiffBound: Sendable, Equatable, Decodable {
+    public var files: Int
+    public var bytes: Int
+    public var why: String
+    public var unlisted: Int
+    public var folder: String?
+    public var folderFiles: Int?
+    public var message: String
 }
 
 public struct DiffResult: Sendable, Equatable, Decodable {
@@ -59,6 +71,7 @@ public struct DiffResult: Sendable, Equatable, Decodable {
     public var added: Int
     public var removed: Int
     public var error: String?
+    public var bound: DiffBound?
 
     public static func decode(_ data: Data) -> DiffResult? {
         try? JSONDecoder().decode(DiffResult.self, from: data)

@@ -17,6 +17,7 @@ pub type Takeover = Arc<dyn Fn(Value, BufReader<UnixStream>, UnixStream) + Send 
 
 pub struct SocketServer {
     pub path: String,
+    token: Arc<str>,
     handler: Handler,
     takeover: Vec<(String, Takeover)>,
     limits: Limits,
@@ -41,7 +42,10 @@ struct Running {
 
 impl SocketServer {
     pub fn new(path: &str, handler: Handler) -> SocketServer {
-        SocketServer { path: path.into(), handler, takeover: Vec::new(), limits: LIMITS, running: Mutex::new(None) }
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        static SERVERS: AtomicUsize = AtomicUsize::new(0);
+        let token = format!("{}-{:x}-{}", std::process::id(), started.as_nanos(), SERVERS.fetch_add(1, Ordering::SeqCst));
+        SocketServer { path: path.into(), token: token.into(), handler, takeover: Vec::new(), limits: LIMITS, running: Mutex::new(None) }
     }
 
     pub fn take_over(&mut self, cmd: &str, takeover: Takeover) {
@@ -83,8 +87,35 @@ impl SocketServer {
         if running.is_some() {
             return Err(KmuxError::new("bad_request", format!("already listening on {}", self.path)));
         }
-        *running = Some(self.serve(listener, identity_of(&self.path))?);
+        *running = Some(self.serve(listener, None)?);
+        drop(running);
+        self.check();
         Ok(())
+    }
+
+    pub fn check(&self) -> Hold {
+        let identity = identity_of(&self.path);
+        let recorded = match self.running.lock().unwrap().as_ref() {
+            Some(running) => running.identity,
+            None => return Hold::Gone,
+        };
+        match probe(&self.path, PROBE_WAIT) {
+            Probe::Refused => Hold::Gone,
+            Probe::Answered(token) if token.as_deref() == Some(&*self.token) => {
+                if let Some(running) = self.running.lock().unwrap().as_mut() {
+                    running.identity = identity;
+                }
+                Hold::Ours
+            }
+            Probe::Answered(_) => Hold::Taken,
+            Probe::Silent if recorded.is_some() && recorded == identity => Hold::Unsure,
+            Probe::Silent => Hold::Taken,
+        }
+    }
+
+    pub fn rebind(&self) -> Result<(), KmuxError> {
+        self.shut(false);
+        self.start()
     }
 
     fn serve(&self, listener: UnixListener, identity: Option<(u64, u64)>) -> Result<Running, KmuxError> {
@@ -94,9 +125,10 @@ impl SocketServer {
         let handler = self.handler.clone();
         let takeover = self.takeover.clone();
         let limits = self.limits;
+        let token = self.token.clone();
         let thread = std::thread::Builder::new()
             .name("kmux.socket".into())
-            .spawn(move || accept_loop(listener, woken, handler, takeover, limits))
+            .spawn(move || accept_loop(listener, woken, handler, takeover, limits, token))
             .map_err(|e| self.posix_error("thread", &e))?;
         Ok(Running { identity, listener: copy, wake, thread })
     }
@@ -133,6 +165,41 @@ impl SocketServer {
     }
 }
 
+pub const PROBE: &str = "socket.probe";
+
+const PROBE_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Hold {
+    Ours,
+    Gone,
+    Taken,
+    Unsure,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Probe {
+    Refused,
+    Answered(Option<String>),
+    Silent,
+}
+
+pub fn probe(path: &str, wait: Duration) -> Probe {
+    let Ok(stream) = UnixStream::connect(path) else { return Probe::Refused };
+    no_sigpipe(&stream);
+    if stream.set_read_timeout(Some(wait)).is_err() || stream.set_write_timeout(Some(wait)).is_err() {
+        return Probe::Silent;
+    }
+    if !write_all(&stream, format!("{}\n", encode(&json!({ "id": 0, "cmd": PROBE }))).as_bytes()) {
+        return Probe::Silent;
+    }
+    let mut reply = String::new();
+    match BufReader::new(stream).read_line(&mut reply) {
+        Ok(n) if n > 0 => Probe::Answered(serde_json::from_str::<Value>(&reply).ok().and_then(|v| v.get("token").and_then(Value::as_str).map(String::from))),
+        _ => Probe::Silent,
+    }
+}
+
 fn identity_of(path: &str) -> Option<(u64, u64)> {
     std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
@@ -143,7 +210,7 @@ impl Drop for SocketServer {
     }
 }
 
-fn accept_loop(listener: UnixListener, woken: UnixStream, handler: Handler, takeover: Vec<(String, Takeover)>, limits: Limits) {
+fn accept_loop(listener: UnixListener, woken: UnixStream, handler: Handler, takeover: Vec<(String, Takeover)>, limits: Limits, token: Arc<str>) {
     let active = Arc::new(AtomicUsize::new(0));
     loop {
         let full = active.load(Ordering::SeqCst) >= limits.connections;
@@ -177,10 +244,10 @@ fn accept_loop(listener: UnixListener, woken: UnixStream, handler: Handler, take
             }
             no_sigpipe(&client);
             let slot = Slot::take(&active);
-            let (handler, takeover) = (handler.clone(), takeover.clone());
+            let (handler, takeover, token) = (handler.clone(), takeover.clone(), token.clone());
             let _ = std::thread::Builder::new().name("kmux.client".into()).spawn(move || {
                 let _slot = slot;
-                serve(client, handler, takeover, limits.line)
+                serve(client, handler, takeover, limits.line, &token)
             });
         }
     }
@@ -232,7 +299,7 @@ fn read_line(reader: &mut BufReader<UnixStream>, line: &mut Vec<u8>, limit: usiz
     }
 }
 
-fn serve(client: UnixStream, handler: Handler, takeover: Vec<(String, Takeover)>, limit: usize) {
+fn serve(client: UnixStream, handler: Handler, takeover: Vec<(String, Takeover)>, limit: usize, token: &str) {
     let Ok(writer) = client.try_clone() else { return };
     let mut reader = BufReader::with_capacity(65536, client);
     let mut line = Vec::new();
@@ -255,6 +322,11 @@ fn serve(client: UnixStream, handler: Handler, takeover: Vec<(String, Takeover)>
         if std::mem::take(&mut first) {
             let request = serde_json::from_slice::<Value>(&line).ok();
             let cmd = request.as_ref().and_then(|r| r.get("cmd").and_then(Value::as_str));
+            if cmd == Some(PROBE) {
+                let reply = json!({ "id": 0, "ok": true, "token": token });
+                let _ = write_all(&writer, format!("{}\n", encode(&reply)).as_bytes());
+                return;
+            }
             if let Some((_, takeover)) = takeover.iter().find(|(c, _)| Some(c.as_str()) == cmd) {
                 if reader.get_ref().set_read_timeout(None).is_err() {
                     return;
@@ -419,5 +491,57 @@ mod tests {
         assert!(read_reply(&waiting).unwrap().contains("\"id\":7"));
         first.stop();
         assert!(!Path::new(&path).exists());
+    }
+
+    #[test]
+    fn a_server_knows_its_own_path() {
+        let (server, path) = server("own", limits());
+        server.start().unwrap();
+        assert_eq!(server.check(), Hold::Ours);
+        assert_eq!(probe(&path, Duration::from_secs(1)), Probe::Answered(Some(server.token.to_string())));
+    }
+
+    #[test]
+    fn a_path_unlinked_or_left_dead_is_gone_and_bound_again() {
+        let (server, path) = server("dead", limits());
+        server.start().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(server.check(), Hold::Gone);
+        server.rebind().unwrap();
+        assert_eq!(server.check(), Hold::Ours);
+        std::fs::remove_file(&path).unwrap();
+        drop(UnixListener::bind(&path).unwrap());
+        assert_eq!(server.check(), Hold::Gone);
+        server.rebind().unwrap();
+        let mut client = UnixStream::connect(&path).unwrap();
+        client.write_all(b"{\"id\":9}\n").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(read_reply(&client).unwrap().contains("\"id\":9"));
+    }
+
+    #[test]
+    fn a_path_another_listener_holds_is_taken() {
+        let (server, path) = server("taken", limits());
+        server.start().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let _silent = UnixListener::bind(&path).unwrap();
+        assert_eq!(server.check(), Hold::Taken);
+        assert!(server.rebind().is_err());
+        server.stop();
+        assert!(Path::new(&path).exists());
+    }
+
+    #[test]
+    fn a_handed_listener_whose_path_is_another_socket_is_taken() {
+        let (first, path) = server("handed", limits());
+        first.start().unwrap();
+        let kept = UnixListener::from(first.listener().unwrap());
+        first.stop_leaving_path();
+        std::fs::remove_file(&path).unwrap();
+        let _silent = UnixListener::bind(&path).unwrap();
+        let handler: Handler = Arc::new(|request: Value, reply: Box<dyn FnOnce(Value) + Send>| reply(json!({ "id": request["id"].clone(), "ok": true })));
+        let second = SocketServer::new(&path, handler);
+        second.start_with(kept).unwrap();
+        assert_eq!(second.check(), Hold::Taken);
     }
 }

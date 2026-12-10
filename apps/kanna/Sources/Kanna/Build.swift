@@ -35,6 +35,35 @@ enum KannaBuild {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    static func refusal(socket: String, environment: [String: String]) -> String? {
+        guard let ours = Bundle.main.bundleIdentifier else { return nil }
+        let socketFolder = (socket as NSString).deletingLastPathComponent
+        let folders = [environment["KANNA_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? socketFolder, socketFolder]
+        for folder in folders {
+            guard let data = FileManager.default.contents(atPath: (folder as NSString).appendingPathComponent("instance.json")),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let bundle = record["bundle"] as? String, !bundle.isEmpty, bundle != ours else { continue }
+            let owner = record["name"] as? String ?? bundle
+            let place = (record["app"] as? String ?? record["checkout"] as? String).map { " (\($0))" } ?? ""
+            return "kanna: \(folder) belongs to \(owner)\(place), and \(name) doesn't open, serve or replace another Kanna's daemon or keeper: unset KANNA_SOCKET and KANNA_STATE_DIR, or start it with scripts/run-kanna.sh"
+        }
+        return nil
+    }
+
+    static func refuse(_ message: String) -> Never {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        let environment = ProcessInfo.processInfo.environment
+        if !CommandLine.arguments.contains("--bg"), environment["KANNA_BG"] != "1" {
+            NSApplication.shared.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "\(name) didn't open"
+            alert.informativeText = String(message.dropFirst("kanna: ".count))
+            alert.runModal()
+        }
+        exit(1)
+    }
+
     static func instanceFolder(_ name: String) -> String {
         name == "default" ? folder : "\(folder)-\(name)"
     }

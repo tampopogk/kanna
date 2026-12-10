@@ -9,6 +9,10 @@ acl=kcloud-tenant
 profile=kcloud-tenant
 
 [[ "$(id -u)" == 0 ]] || { echo "host-setup: run as root" >&2; exit 1; }
+[[ $# -ge 3 ]] || { echo "usage: host-setup.sh BASE-IMAGE UPSTREAM-IMAGE PACKAGE..." >&2; exit 2; }
+base="$1" upstream="$2"
+shift 2
+packages=("$@")
 step() { echo "==> $*"; }
 
 missing=()
@@ -47,6 +51,13 @@ if ! incus network acl show "$acl" >/dev/null 2>&1; then
   incus network acl rule add "$acl" egress action=allow
 fi
 
+lan="$(ip -4 route show proto kernel | awk -v dev="$(ip -4 route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p')" '$0 ~ "dev " dev { print $1; exit }')"
+[[ -n "$lan" ]] || { echo "host-setup: can't tell this host's LAN" >&2; exit 1; }
+if ! incus network acl show "$acl" | grep -q 'destination_port: "7470"'; then
+  step "The door: UDP 7470 from $lan"
+  incus network acl rule add "$acl" ingress action=allow protocol=udp source="$lan" destination_port=7470
+fi
+
 if ! incus network show "$net" >/dev/null 2>&1; then
   step "Tenant bridge $net"
   if ! incus network create "$net" \
@@ -73,4 +84,33 @@ if ! incus profile show "$profile" >/dev/null 2>&1; then
     security.port_isolation=true
 fi
 
-step "Ready: $(incus --version), pool $pool, bridge $net, profile $profile"
+if ! incus image info "$base" >/dev/null 2>&1; then
+  builder="kcbuild-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  trap 'incus delete -f "$builder" >/dev/null 2>&1 || true' EXIT
+  step "Base image $base: $upstream with ${packages[*]} (a few minutes, once)"
+  incus launch "$upstream" "$builder" --vm --no-profiles --profile "$profile"
+  ends=$((SECONDS + 600))
+  until incus exec "$builder" -- true >/dev/null 2>&1; do
+    [[ $SECONDS -lt $ends ]] || { echo "host-setup: $builder never started its agent" >&2; exit 1; }
+    sleep 3
+  done
+  incus exec "$builder" -- cloud-init status --wait >/dev/null 2>&1 || true
+  until incus exec "$builder" -- getent hosts archive.ubuntu.com >/dev/null 2>&1; do
+    [[ $SECONDS -lt $ends ]] || { echo "host-setup: $builder never reached archive.ubuntu.com" >&2; exit 1; }
+    sleep 3
+  done
+  incus exec "$builder" -- bash -c 'apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$@" && apt-get clean && rm -rf /var/lib/apt/lists/*' _ "${packages[@]}"
+  incus exec "$builder" -- bash -c 'for user in $(awk -F: "\$3 >= 1000 && \$3 < 65534 { print \$1 }" /etc/passwd); do userdel -r "$user" 2>/dev/null; groupdel "$user" 2>/dev/null; done; true'
+  if incus exec "$builder" -- getent passwd 1000 >/dev/null; then echo "host-setup: $builder still has a user with uid 1000, which a VM's kanna needs" >&2; exit 1; fi
+  incus exec "$builder" -- cloud-init clean --logs --machine-id
+  incus stop "$builder"
+  incus publish "$builder" --alias "$base" description="Kanna Cloud base: $upstream with server-setup's packages"
+  incus delete "$builder"
+  trap - EXIT
+fi
+for old in $(incus image list --format csv -c l | tr ',' '\n' | grep '^kcloud-base' | grep -vx "$base" || true); do
+  step "Old base image $old"
+  incus image delete "$old"
+done
+
+step "Ready: $(incus --version), pool $pool, bridge $net, profile $profile, image $base"

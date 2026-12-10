@@ -315,6 +315,14 @@ pub fn resume(settings: Settings, fd: RawFd) -> Result<()> {
     serve(keeper)
 }
 
+fn foreign(dir: &Path, binary: &Path, bundle: Option<&str>) -> Option<String> {
+    let owner = kanna_build::Owner::of(dir)?;
+    (bundle != Some(owner.bundle.as_str())).then(|| {
+        let theirs = bundle.map_or("a build that doesn't say which Kanna it is".to_string(), String::from);
+        format!("{} is {theirs}, and this keeper holds the terminals of {}, which belongs to {}: a keeper becomes only its folder's Kanna", binary.display(), dir.display(), owner.described())
+    })
+}
+
 fn short(build: Option<&str>) -> &str {
     build.map_or("unknown", |b| &b[..b.len().min(8)])
 }
@@ -885,8 +893,12 @@ impl Keeper {
             Ok(file) => file,
             Err(e) => return format!("can't write the state: {e}"),
         };
-        if let Err(e) = upgrade::probe(binary, &mut file, PROBE_TIMEOUT) {
-            return e;
+        let bundle = match upgrade::probe(binary, &mut file, PROBE_TIMEOUT) {
+            Ok(bundle) => bundle,
+            Err(e) => return e,
+        };
+        if let Some(refusal) = foreign(&self.settings.state_dir, binary, bundle.as_deref()) {
+            return refusal;
         }
         upgrade::exec(binary, &self.settings.state_dir, &file, &state.fds())
     }

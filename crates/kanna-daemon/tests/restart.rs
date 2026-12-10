@@ -11,11 +11,6 @@ fn shows(instance: &Instance, pane: &str, text: &str) -> bool {
     instance.screen(pane).contains(text)
 }
 
-fn saved(instance: &Instance) -> Value {
-    let text = std::fs::read_to_string(instance.dir.join("state/terminals/terminals.json")).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or(Value::Null)
-}
-
 #[test]
 fn a_restart_keeps_a_running_shell_its_screen_and_what_it_wrote_meanwhile() {
     let mut instance = Instance::start();
@@ -115,7 +110,7 @@ fn terminal_ids_never_repeat_across_restarts() {
     let first = instance.open("one", Some("exec sleep 600"));
     let second = instance.open("two", Some("exec sleep 600"));
     instance.call("close", json!({"pane": "two"}));
-    assert_eq!((saved(&instance)["counters"]["terminal"].clone(), saved(&instance)["counters"]["pty"].clone()), (json!(2), json!(2)));
+    assert_eq!((instance.saved()["counters"]["terminal"].clone(), instance.saved()["counters"]["pty"].clone()), (json!(2), json!(2)));
 
     instance.restart(libc::SIGKILL);
     let third = instance.open("three", Some("exec sleep 600"));
@@ -155,11 +150,11 @@ fn a_pane_keeps_its_id_and_its_new_run_across_a_daemon_restart() {
     let pid = instance.pane("durable")["pid"].as_i64().unwrap();
 
     for signal in [libc::SIGTERM, libc::SIGKILL] {
-        wait_for("the record of the new run", || saved(&instance)["terminals"][0]["id"] == json!(run));
+        wait_for("the record of the new run", || instance.saved()["terminals"][0]["id"] == json!(run));
         instance.restart(signal);
         let durable = instance.pane("durable");
         assert_eq!((durable["id"].as_str(), durable["terminal"].as_str(), durable["pid"].as_i64(), durable["state"].as_str()), (Some(pane.as_str()), Some(run.as_str()), Some(pid), Some("running")), "{durable}");
-        assert_eq!(saved(&instance)["terminals"][0]["pane"], json!(pane));
+        assert_eq!(instance.saved()["terminals"][0]["pane"], json!(pane));
         instance.call("send", json!({"pane": pane, "text": "still-$((6*7))"}));
         wait_for("the keeper's run to take text under the pane's ID", || shows(&instance, &run, "still-$((6*7))"));
     }
@@ -176,7 +171,7 @@ fn what_the_keeper_has_and_the_disk_does_not_is_taken_back_and_the_reverse_dropp
     instance.stop(libc::SIGKILL);
     keeper(&instance, json!({"op": "close", "id": lost}));
     wait_for("the keeper to end lost", || !alive(lost_pid));
-    std::fs::remove_file(instance.dir.join("state/terminals/terminals.json")).unwrap();
+    instance.records(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).execute_batch("delete from terminals; delete from meta where key = 'terminal_counters';").unwrap();
     instance.start_again();
 
     let panes = instance.call("list", json!({}))["panes"].clone();
@@ -189,9 +184,63 @@ fn what_the_keeper_has_and_the_disk_does_not_is_taken_back_and_the_reverse_dropp
     assert_ne!(new, kept);
 
     instance.restart(libc::SIGTERM);
-    let restored = saved(&instance);
+    let restored = instance.saved();
     let ids: Vec<&str> = restored["terminals"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
     assert_eq!(ids, [kept.as_str(), new.as_str()]);
+}
+
+#[test]
+fn a_terminals_json_is_imported_with_its_ptys_running_in_the_keeper() {
+    let mut instance = Instance::start();
+    let kept = instance.open("kept", Some("echo kept-$((6*7)) $KANNA_TERMINAL; exec cat"));
+    let pane = instance.pane("kept")["id"].as_str().unwrap().to_string();
+    wait_for("the first run", || shows(&instance, &kept, &format!("kept-42 {pane}")));
+    instance.call("restart", json!({"pane": "kept"}));
+    let run = instance.pane("kept")["terminal"].as_str().unwrap().to_string();
+    wait_for("the new run", || shows(&instance, &run, &format!("kept-42 {pane}")));
+    let side = instance.open("side", Some("exec sleep 600"));
+    let side_pane = instance.pane("side")["id"].as_str().unwrap().to_string();
+    let exited = instance.open("exited", Some("exit 3"));
+    let exited_pane = instance.pane("exited")["id"].as_str().unwrap().to_string();
+    wait_for("the exit", || instance.pane("exited")["state"] == "exited");
+    let pids = (instance.pane("kept")["pid"].as_i64(), instance.pane("side")["pid"].as_i64());
+    wait_for("the records", || instance.saved()["terminals"].as_array().is_some_and(|t| t.iter().any(|r| r["id"] == json!(exited) && r["state"] == "exited")));
+    instance.stop(libc::SIGTERM);
+
+    let mut records = instance.saved()["terminals"].clone();
+    for record in records.as_array_mut().unwrap() {
+        record["type"] = json!("term");
+    }
+    let (ptys, terminals) = (61, 52);
+    let file = instance.dir.join("state/terminals/terminals.json");
+    std::fs::write(&file, json!({ "kanna": "terminals", "version": 3, "counters": { "pane": 0, "terminal": terminals, "pty": ptys }, "terminals": records }).to_string()).unwrap();
+    instance
+        .records(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .execute_batch("delete from terminals; delete from meta where key in ('terminal_counters', 'terminals_imported');")
+        .unwrap();
+    instance.start_again();
+
+    assert!(!file.exists(), "the file is renamed");
+    assert!(instance.dir.join("state/terminals/terminals.json.imported").exists());
+    let found = |instance: &Instance, name: &str| {
+        let pane = instance.pane(name);
+        (pane["id"].as_str().unwrap().to_string(), pane["terminal"].as_str().unwrap().to_string(), pane["state"].as_str().unwrap().to_string())
+    };
+    assert_eq!(found(&instance, "kept"), (pane.clone(), run.clone(), "running".to_string()));
+    assert_eq!(found(&instance, "side"), (side_pane, side, "running".to_string()));
+    assert_eq!(found(&instance, "exited"), (exited_pane, exited, "exited".to_string()));
+    assert_eq!((instance.pane("kept")["pid"].as_i64(), instance.pane("side")["pid"].as_i64()), pids);
+    assert_eq!(instance.pane("exited")["exitCode"], 3);
+    assert!(shows(&instance, &run, &format!("kept-42 {pane}")), "{}", instance.screen(&run));
+
+    let next = instance.open("next", None);
+    assert_eq!((next.as_str(), instance.pane("next")["id"].as_str()), (format!("pty-{}", ptys + 1).as_str(), Some(format!("term-{}", terminals + 1).as_str())));
+    wait_for("the new record", || instance.saved()["counters"] == json!({ "pane": 0, "terminal": terminals + 1, "pty": ptys + 1 }));
+
+    std::fs::write(&file, "{}").unwrap();
+    instance.restart(libc::SIGTERM);
+    assert_eq!(found(&instance, "kept"), (pane, run, "running".to_string()), "a file found later isn't read");
+    assert!(!file.exists());
 }
 
 #[test]
@@ -239,11 +288,40 @@ fn a_task_keeps_the_folder_it_opened_in_across_a_restart() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+fn ours() -> String {
+    kanna_build::Build::current().bundle_id()
+}
+
+#[test]
+fn an_app_of_another_kanna_or_an_older_build_is_refused_and_the_daemon_runs_on() {
+    let mut instance = Instance::start();
+    let pane = instance.open("shell", None);
+    let older = "0.0.1";
+    let cases = [
+        (json!({"bundle": "dev.kanna.app.staging", "name": "Kanna Staging", "version": "99.0.0"}), "other_kanna", "the app is Kanna Staging"),
+        (json!({}), "other_kanna", "the app is a build that doesn't say which Kanna it is"),
+        (json!({"bundle": ours(), "version": older}), "older_build", "older build"),
+    ];
+    for (who, code, says) in cases {
+        let mut args = json!({"pid": 68500, "build": "0000", "protocol": kanna_build::PROTOCOL, "panes": []});
+        args.as_object_mut().unwrap().extend(who.as_object().unwrap().clone());
+        let mut app = App::raw(&instance.socket());
+        app.send(json!({"id": 0, "cmd": "app.hello", "args": args}));
+        let reply = app.next().unwrap();
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        assert!(reply["error"]["message"].as_str().unwrap().contains(says), "{reply}");
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(instance.daemon.try_wait().unwrap().is_none(), "a refused app stopped the daemon: {}", instance.log());
+    assert_eq!(instance.pane("shell")["terminal"].as_str(), Some(pane.as_str()));
+    assert_eq!(instance.log().matches("refused an app (pid 68500)").count(), 2, "{}", instance.log());
+}
+
 #[test]
 fn an_app_of_another_build_and_another_protocol_replaces_this_macs_daemon() {
     let instance = Instance::start();
     let mut app = App::raw(&instance.socket());
-    app.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "protocol": kanna_build::PROTOCOL + 1, "panes": []}}));
+    app.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "bundle": ours(), "version": kanna_build::VERSION, "protocol": kanna_build::PROTOCOL + 1, "panes": []}}));
     let reply = app.next().unwrap();
     assert_eq!(reply["error"]["code"], "other_build", "{reply}");
 }
@@ -264,7 +342,7 @@ fn an_app_from_another_build_stops_the_daemon_and_the_next_keeps_its_terminals()
 
     let mut other = App::raw(&instance.socket());
     wait_for("the first app to go", || {
-        other.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "protocol": kanna_build::PROTOCOL, "panes": []}}));
+        other.send(json!({"id": 0, "cmd": "app.hello", "args": {"pid": 2, "build": "0000", "bundle": ours(), "version": kanna_build::VERSION, "protocol": kanna_build::PROTOCOL, "panes": []}}));
         let reply = other.next().unwrap();
         if reply["error"]["code"] == "app_attached" {
             other = App::raw(&instance.socket());
@@ -295,7 +373,7 @@ fn a_terminal_started_again_after_a_restart_keeps_its_size_even_without_its_scre
     wait_for("the exit", || instance.pane("sized")["state"] == "exited");
 
     instance.stop(libc::SIGTERM);
-    assert_eq!(saved(&instance)["terminals"][0]["cols"], 101, "{}", saved(&instance));
+    assert_eq!(instance.saved()["terminals"][0]["cols"], 101, "{}", instance.saved());
     let _ = std::fs::remove_file(instance.dir.join(format!("state/terminals/{pane}.snap")));
     instance.start_again();
 
@@ -309,7 +387,7 @@ fn hello_keeping_the_socket(instance: &Instance, build: &str) -> (Value, Option<
     use std::os::fd::AsRawFd;
     let stream = UnixStream::connect(instance.socket()).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let hello = json!({"id": 0, "cmd": "app.hello", "args": {"pid": 1, "build": build, "panes": [], "protocol": kanna_build::PROTOCOL, "keepsSocket": true}});
+    let hello = json!({"id": 0, "cmd": "app.hello", "args": {"pid": 1, "build": build, "bundle": ours(), "version": kanna_build::VERSION, "panes": [], "protocol": kanna_build::PROTOCOL, "keepsSocket": true}});
     (&stream).write_all(format!("{hello}\n").as_bytes()).unwrap();
     let (mut line, mut listener) = (Vec::new(), None);
     while !line.contains(&b'\n') {
@@ -397,4 +475,78 @@ fn a_terminal_that_ended_unseen_comes_back_exited_and_a_planner_without_one_is_c
     assert_eq!(pane["state"].as_str(), Some("exited"), "a terminal that ended while no daemon ran is shown ended, not starting: {pane}");
     assert!(shows(&instance, &unseen, "unseen-out"), "with its last screen: {}", instance.screen(&unseen));
     wait_for("the planner with no terminal to be closed", || !listed(&instance).contains(&planner));
+}
+
+#[test]
+fn a_daemon_whose_socket_is_unlinked_binds_it_again_and_keeps_its_terminals() {
+    let mut instance = Instance::start();
+    let pane = instance.open("shell", None);
+    let pid = instance.pane("shell")["pid"].as_i64().unwrap();
+    std::fs::remove_file(instance.socket()).unwrap();
+    wait_for("the daemon to bind its socket again", || UnixStream::connect(instance.socket()).is_ok());
+    assert_eq!(instance.pane("shell")["pid"].as_i64(), Some(pid));
+    assert!(instance.log().contains("bound it again"), "{}", instance.log());
+    assert!(instance.daemon.try_wait().unwrap().is_none(), "{}", instance.log());
+    instance.call("send", json!({"pane": "shell", "text": "echo still-$((6*7))"}));
+    wait_for("the shell to answer", || shows(&instance, &pane, "still-42"));
+}
+
+#[test]
+fn a_socket_replaced_by_one_nobody_serves_is_bound_again() {
+    let instance = Instance::start();
+    let pane = instance.open("shell", None);
+    std::fs::remove_file(instance.socket()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(instance.socket()).unwrap());
+    assert!(UnixStream::connect(instance.socket()).is_err());
+    wait_for("the daemon to bind its socket again", || UnixStream::connect(instance.socket()).is_ok());
+    assert_eq!(instance.pane("shell")["terminal"].as_str(), Some(pane.as_str()));
+}
+
+#[test]
+fn a_daemon_whose_socket_another_listener_took_steps_down_and_leaves_its_terminals() {
+    let mut instance = Instance::start();
+    instance.open("shell", None);
+    let pid = instance.pane("shell")["pid"].as_i64().unwrap();
+    std::fs::remove_file(instance.socket()).unwrap();
+    let taken = std::os::unix::net::UnixListener::bind(instance.socket()).unwrap();
+    wait_for("the daemon to step down", || instance.daemon.try_wait().unwrap().is_some());
+    assert!(instance.log().contains("stepping down"), "{}", instance.log());
+    assert!(alive(pid), "stepping down ended the shell");
+    assert!(instance.socket().exists(), "the daemon unlinked a socket that wasn't its own");
+    drop(taken);
+    std::fs::remove_file(instance.socket()).unwrap();
+    instance.start_again();
+    assert_eq!(instance.pane("shell")["pid"].as_i64(), Some(pid));
+}
+
+#[test]
+fn a_daemon_finding_the_lock_held_by_one_nothing_reaches_tells_it_to_step_down_and_takes_over() {
+    let mut instance = Instance::start();
+    instance.open("shell", None);
+    let pid = instance.pane("shell")["pid"].as_i64().unwrap();
+    let holder = instance.pid();
+    unsafe { libc::kill(holder, libc::SIGSTOP) };
+    std::fs::remove_file(instance.socket()).unwrap();
+    let mut stuck = std::mem::replace(&mut instance.daemon, std::process::Command::new("true").spawn().unwrap());
+    instance.start_again_within(Duration::from_secs(45));
+    assert!(stuck.try_wait().unwrap().is_some() || { std::thread::sleep(Duration::from_secs(1)); stuck.try_wait().unwrap().is_some() }, "the unreachable daemon still runs");
+    assert!(instance.log().contains(&format!("(pid {holder}) doesn't answer")), "{}", instance.log());
+    assert_eq!(instance.pane("shell")["pid"].as_i64(), Some(pid));
+    assert!(alive(pid));
+}
+
+#[test]
+fn a_daemon_finding_the_lock_held_by_a_reachable_daemon_leaves_it_alone() {
+    let instance = Instance::start();
+    let holder = instance.pid();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_kanna-daemon"))
+        .env("KANNA_SOCKET", instance.dir.join("other.sock"))
+        .env("KANNA_STATE_DIR", instance.dir.join("state"))
+        .env("HOME", instance.dir.join("home"))
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+    assert!(alive(holder as i64));
+    assert!(!String::from_utf8_lossy(&status.stderr).contains("step down"), "{}", String::from_utf8_lossy(&status.stderr));
 }

@@ -24,6 +24,7 @@ extension AppController {
                 "bundle": .string(Bundle.main.bundleIdentifier ?? ""),
                 "panes": .array(keyWindow.map { WindowController.paneIDs($0["root"] ?? .null).map { .string($0) } } ?? []),
                 "windows": .array(controllers.keys.sorted().map { .string($0) }),
+                "frames": .object(controllers.mapValues { c in .array([c.window.frame.minX, c.window.frame.minY, c.window.frame.width, c.window.frame.height].map { .number(Double($0)) }) }),
             ]
             if let daemon {
                 reply["daemon"] = .string(daemon.socketPath)
@@ -38,6 +39,11 @@ extension AppController {
             if args["focused"]?.bool == true {
                 guard let text = args["text"]?.string, let window = keyWindow?["id"]?.string.flatMap({ controllers[$0]?.window }) else {
                     throw KannaError("bad_request", "debug.type needs text and a key window")
+                }
+                if args["marked"]?.bool == true {
+                    guard let client = window.firstResponder as? NSTextInputClient else { throw KannaError("bad_request", "the focused view takes no marked text") }
+                    client.setMarkedText(text, selectedRange: NSRange(location: (text as NSString).length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                    return ["marked": .bool(client.hasMarkedText())]
                 }
                 let events = SyntheticKey.typing(text, window: window)
                 for event in events { window.sendEvent(event) }
@@ -108,6 +114,7 @@ extension AppController {
             return ["dropped": .bool(view.drop(pasteboard))]
         }
         commands["debug.pinch"] = { [weak self] args in try await self?.pinch(args) ?? [:] }
+        commands["debug.wheel"] = { [weak self] args in try await self?.wheel(args) ?? [:] }
         commands["debug.text"] = { [weak self] args in
             guard let self else { return [:] }
             let view = try terminal(args["pane"]?.string)
@@ -164,6 +171,7 @@ extension AppController {
             if let minimize = args["minimize"]?.bool {
                 if minimize { controller.window.miniaturize(nil) } else { controller.window.deminiaturize(nil) }
             }
+            if let still = args["still"] { RowAnimator.stillForTests = still.bool }
             if let later = args["later"]?.number {
                 DeskTask.skew = later
                 controller.deskView.tick()
@@ -174,6 +182,7 @@ extension AppController {
                                   "visible": .number(Double(page.visibleHeight)), "shelf": .array(page.visibleShelf.map { .string($0) }), "blocked": .array(page.blockedShelf), "stacked": .array(page.stackedShelf), "dots": .array(page.shelfDots), "groups": .array(page.groupTitles.map { .string($0) })]
             let search: JSON = ["shown": .bool(page.searchShown), "focused": .bool(page.searching), "query": .string(page.query),
                                 "found": .array(page.found.map { .string($0) }), "selected": .number(Double(page.selected)),
+                                "selection": page.selection.map { .string($0) } ?? .null, "keyed": .bool(page.keyed), "hints": page.hints,
                                 "left": .number(Double(page.searchFrame.minX)), "right": .number(Double(page.searchFrame.maxX))]
             let tasks = controller.deskTasks.map { task -> JSON in ["task": .string(task.id), "title": .string(task.title), "status": task.status.map { .string($0) } ?? .null, "agent": task.agent.map { .string($0) } ?? .null, "stack": task.stack.map { .string($0) } ?? .null, "sub": .string(task.sub)] }
             return ["desk": .bool(controller.desk), "empty": .bool(controller.emptyDesk), "tasks": .array(tasks), "active": controller.active.map { .string($0) } ?? .null,
@@ -181,13 +190,23 @@ extension AppController {
                     "minimized": .bool(controller.window.isMiniaturized),
                     "header": controller.agentHeader.isHidden ? .null : .string(controller.agentHeader.text),
                     "shelf": .array(controller.shelf.map { .string($0.id) }), "agents": .array(controller.shelf.map { $0.agent.map { .string($0) } ?? .null }), "running": .number(Double(controller.running)),
-                    "waiting": .string(controller.deskStrip.waitingText), "stripLayout": controller.deskStrip.geometry, "note": .string(controller.note), "cheer": .string(controller.cheer),
+                    "waiting": .string(controller.deskStrip.waitingText), "stripLayout": controller.deskStrip.geometry, "note": .string(controller.note), "noteShown": .bool(controller.deskView.noteShown), "cheer": .string(controller.cheer),
                     "lead": controller.leadShown.map { .string($0) } ?? .null, "pages": .array(controller.tabBar.pageItems.map { .string($0.title) }),
-                    "statsPage": .bool(!controller.statsPage.isHidden), "stats": .array(controller.statsPage.shownTiles), "statsSections": .array(controller.statsPage.shownSections),
-                    "queuePage": .bool(!controller.queuePage.isHidden), "queueCount": controller.tabBar.pageCounts[MergeQueuePage.title].map { .number(Double($0)) } ?? .null,
+                    "buildsPage": .bool(!controller.buildsPage.isHidden), "builds": .array(controller.buildsPage.macs.map { mac in ["name": .string(mac.name), "summary": .string(mac.summary), "rows": .array(mac.rows.map { ["job": .string($0.job), "mark": .string($0.mark), "label": .string($0.label), "state": .string($0.state), "note": .string($0.note)] }), "recent": .array(mac.recent.map { ["job": .string($0.job), "label": .string($0.label), "state": .string($0.state)] })] }),
+                    "shownPage": controller.shownPage.map { .string($0) } ?? .null,
+                    "statsPage": .bool(!controller.statsPage.isHidden), "statsStatus": controller.statsPage.shownStatus.map { .string($0) } ?? .null, "statsLoadings": .number(Double(controller.statsPage.loadings)), "stats": .array(controller.statsPage.shownTiles), "statsSections": .array(controller.statsPage.shownSections),
+                    "queuePage": .bool(controller.shownPage == MergeQueuePage.title), "queueCount": controller.tabBar.pageCounts[MergeQueuePage.title].map { .number(Double($0)) } ?? .null,
                     "queue": .array(controller.queuePage.entries.map { ["id": .string($0.id), "task": .string($0.task), "name": .string($0.name), "state": .string($0.state), "said": .string($0.said), "terminal": $0.terminal.map { .string($0) } ?? .null, "needs": $0.needs.map { .string($0) } ?? .null] }),
-                    "queuePicked": controller.queuePage.selected.map { .string($0.task) } ?? .null, "queueTerminal": controller.queuePage.hostedTerminal.map { .string($0) } ?? .null,
-                    "queueDetail": .string(controller.queuePage.detail), "queueLog": controller.queuePage.logShown.map { .string($0) } ?? .null, "queueWaiting": controller.queuePage.waitingText.map { .string($0) } ?? .null,
+                    "queuePicked": controller.queuePage.selected.map { .string($0.task) } ?? .null, "queuePanes": controller.queuePanes?.mark ?? .null,
+                    "queueTerminal": controller.queuePanes.flatMap { $0.type == "term" && controller.queueEntry.path == nil ? .string($0.entry) : nil } ?? .null,
+                    "queueReadOnly": controller.queuePanes.flatMap { self.panes.terminal($0.entry)?.readOnly }.map { .bool($0) } ?? .null,
+                    "queueLog": controller.queuePanes.flatMap { $0.type == "term" && controller.queueEntry.path != nil ? self.panes.terminal($0.entry)?.screenText() : nil }.map { .string($0) } ?? .null,
+                    "queueEnded": controller.queuePanes?.ended.map { .string($0) } ?? .null,
+                    "queueEndedLog": controller.queuePanes?.ended.flatMap { self.panes.terminal($0)?.screenText() }.map { .string($0) } ?? .null,
+                    "queueTop": controller.queuePanes.flatMap { $0.type == "term" && controller.queueEntry.path != nil ? self.panes.terminal($0.entry)?.viewportText() : nil }.map { .string($0) } ?? .null,
+                    "queueDoc": controller.queuePanes.flatMap { $0.type == "md" ? self.contents.markdown($0.entry)?.text : nil }.map { .string($0) } ?? .null,
+                    "queueWaiting": controller.queuePanes.flatMap { $0.type == "note" ? .string(controller.queueNote.text) : nil } ?? .null,
+                    "queueShare": controller.queuePanes.map { _ in .number(self.physical.queueShare(id)) } ?? .null,
                     "schedulesPage": .bool(!controller.schedulesPage.isHidden), "scheduleGroups": .array(controller.schedulesPage.groupOrder.map { $0.map { .string($0) } ?? .null }),
                     "schedules": .array(controller.schedulesPage.rows.map { row in
                         ["id": .string(row.id), "name": .string(row.name), "repo": row.repo.map { .string($0) } ?? .null, "rule": .string(row.rule), "target": .string(row.target), "next": .string(row.next), "waiting": .bool(row.waiting), "paused": .bool(row.paused),
@@ -198,7 +217,8 @@ extension AppController {
                     "headerTip": controller.agentHeader.toolTip.map { .string($0) } ?? .null, "places": .array(controller.deskTasks.map { $0.place.map { .string($0) } ?? .null }), "window": window(id) ?? .null, "scroll": scrolled, "search": search, "times": page.times, "rows": page.deskRows,
                     "responder": .string(controller.window.firstResponder.map { String(describing: type(of: $0)) } ?? ""),
                     "keyboard": Self.paneHolding(controller.window.firstResponder).map { .string($0) } ?? .null,
-                    "highlighted": .array(controller.highlighted.map { .string($0) }), "key": .bool(controller.window.isKeyWindow)]
+                    "highlighted": .array(controller.highlighted.map { .string($0) }), "key": .bool(controller.window.isKeyWindow),
+                    "motion": ["deskView": controller.deskView.motion.debug, "strip": controller.deskStrip.motion.debug, "queue": controller.queuePage.motion.debug, "still": .bool(RowAnimator.still)]]
         }
         commands["debug.pairPhone"] = { [weak self] args in
             guard let self else { return [:] }
@@ -216,6 +236,7 @@ extension AppController {
                 let data = value.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed]) }
                 return ["value": .string(data.map { String(decoding: $0, as: UTF8.self) } ?? "null"), "magnification": .number(Double(web.webView.magnification))]
             }
+            if let thread = args["act"]?.string { web.markup?.pressAct(thread) }
             if let edit = args["edit"]?.string {
                 web.editURL()
                 let shown = web.editing ?? ""
@@ -248,6 +269,7 @@ extension AppController {
             reply["marks"] = .object(markup.markRects.mapValues(point))
             reply["areas"] = .object(markup.areaRects.mapValues(point))
             reply["box"] = markup.commentBoxThread.map { .string($0) } ?? .null
+            reply["box_text"] = markup.commentBoxText.map { .string($0) } ?? .null
             reply["box_parts"] = Self.boxParts(markup.commentBoxParts)
             reply["box_shown"] = .bool(markup.commentBoxShown)
             reply["active"] = markup.activeThread.map { .string($0) } ?? .null
@@ -274,7 +296,7 @@ extension AppController {
             return ["bar": .array((markdown?.barText ?? web?.barText ?? []).map { .string($0) }),
                     "comments_button": .bool(markdown?.commentsButtonShown ?? web?.commentsButtonShown ?? false),
                     "marks": .bool(markdown?.marksShown ?? web?.markup?.marksShown ?? false),
-                    "markup": .bool(markdown?.markup ?? web?.markable ?? false), "menu": menu]
+                    "markup": .bool(markdown?.markup ?? web?.markable ?? false), "takes_comments": .bool(takesComments(id)), "menu": menu]
         }
         commands["debug.md"] = { [weak self] args in
             guard let self, let id = args["pane"]?.string, let markdown = contents.markdown(id) else { throw KannaError("wrong_type", "not a running md pane") }
@@ -283,6 +305,7 @@ extension AppController {
             if let y = args["scroll"]?.number { markdown.scroll(toY: CGFloat(y)) }
             if let step = args["change"]?.number { markdown.jump(by: Int(step)) }
             if let target = args["follow"]?.string { markdown.follow(target) }
+            if let thread = args["act"]?.string { markdown.pressAct(thread) }
             if case .array(let pick)? = args["select"], pick.count == 2, let at = pick[0].number, let length = pick[1].number {
                 markdown.select(NSRange(location: Int(at), length: Int(length)))
             }
@@ -320,6 +343,7 @@ extension AppController {
             guard let self, let id = args["pane"]?.string, let code = contents.code(id) else { throw KannaError("wrong_type", "not a running code pane") }
             if let line = args["reveal"]?.number { code.reveal(line: Int(line)) }
             if let line = args["pick"]?.number { code.reveal(line: Int(line), toTop: true) }
+            if let offset = args["offset_x"]?.number { code.scrollAcross(to: CGFloat(offset)) }
             if case .array(let pick)? = args["select"], pick.count == 3, let line = pick[0].number, let column = pick[1].number, let length = pick[2].number {
                 code.select(line: Int(line), column: Int(column), length: Int(length))
             }
@@ -339,6 +363,22 @@ extension AppController {
             })
             out["captures"] = .array(code.highlights.spans.prefix(200).map { .array([.number(Double($0.range.location)), .number(Double($0.range.length)), .string($0.capture)]) })
             return out
+        }
+        commands["debug.run"] = { [weak self] args in
+            guard let self, let id = args["pane"]?.string, let run = contents.run(id) else { throw KannaError("wrong_type", "not a running run pane") }
+            if let action = args["press"]?.string { run.press(action, note: args["note"]?.string) }
+            if let n = args["diff"]?.number { run.toggleDiff(Int(n)) }
+            if let spot = args["reveal"]?.string { run.reveal(spot) }
+            guard let notice = run.notice else { return ["failure": run.failure.map { .string($0) } ?? .null] }
+            let graph = run.graph
+            return ["run": .string(notice.run), "state": .string(notice.state), "badge": .string(notice.badge), "subtitle": .string(run.subtitle),
+                    "enabled": .object(run.enabled.mapValues { .bool($0) }), "card": notice.card.map { .string($0.title) } ?? .null, "cardShown": .bool(run.cardShown),
+                    "tiles": .array(run.tiles.map { .array([.string($0.value), .string($0.label)]) }), "rows": .array(run.rows.map { .array($0.map { .string($0) }) }),
+                    "workers": .array(run.workerLines.map { .string($0) }), "legend": .array(run.legend.map { .string($0) }), "flash": run.flashed.map { .string($0) } ?? .null, "said": run.said.map { .string($0) } ?? .null,
+                    "revisions": .array(run.revisionLines.map { .string($0) }), "diff": .array(run.diffLines.map { .string($0) }),
+                    "nodes": .array(graph.nodes.map { .object(["id": .string($0.node.id), "state": $0.node.state.map { .string($0) } ?? .null, "visits": .number(Double($0.node.visits)),
+                                                              "frame": .array([$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height].map { .number(Double($0)) })]) }),
+                    "edges": .array(graph.edges.map { .object(["from": .string($0.edge.from), "to": .string($0.edge.to), "route": .string($0.edge.route), "taken": .bool($0.edge.taken)]) })]
         }
         commands["debug.serial"] = { [weak self] args in
             guard let self, let id = args["pane"]?.string, let serial = contents.serial(id) else { throw KannaError("wrong_type", "not a running serial pane") }
@@ -360,6 +400,7 @@ extension AppController {
             if let step = args["zoom"]?.number { diff.zoom(by: Int(step)) }
             if let path = args["fold"]?.string { diff.toggle(file: path, all: false) }
             if let path = args["show"]?.string { diff.showFolded(path) }
+            if let path = args["pick"]?.string { diff.pick(path) }
             if args["refresh"]?.bool == true { diff.refresh() }
             let overview = self.overview(diff.overview, wanted: diff.overviewWanted, args: args)
             let rows: [JSON] = diff.debugRows.map { row in
@@ -371,11 +412,12 @@ extension AppController {
             }
             let files: [JSON] = (diff.result?.files ?? []).map { file in
                 ["path": .string(file.path), "status": .string(file.status), "added": .number(Double(file.added)), "removed": .number(Double(file.removed)),
-                 "fold": file.fold.map { .string($0) } ?? .null, "untracked": .bool(file.untracked == true)]
+                 "fold": file.fold.map { .string($0) } ?? .null, "untracked": .bool(file.untracked == true), "size": file.size.map { .number(Double($0)) } ?? .null]
             }
             return ["command": .string(diff.result?.command ?? ""), "error": diff.result?.error.map { .string($0) } ?? .null, "files": .array(files), "rows": .array(rows),
                     "current": diff.current.map { .number(Double($0)) } ?? .null, "view": .string(diff.view.rawValue), "updating": .bool(diff.updating),
                     "serial": .number(Double(diff.serial)), "stale": .bool(diff.stale), "latest": diff.pending.map { .number(Double($0.serial)) } ?? .null, "notice": diff.notice.map { .string($0) } ?? .null,
+                    "bound": diff.boundMessage.map { .string($0) } ?? .null, "receipts": .number(Double(diff.receipts)), "rowCount": .number(Double(diff.document.rows.count)),
                     "fresh": .array(diff.fresh.sorted().map { .number(Double($0)) }), "zoom": .number(Double(diff.zoom)),
                     "highlighted": .number(Double(diff.highlightedFiles)), "list": .bool(diff.listShown), "width": .number(diff.bounds.width),
                     "selected": diff.selectedFile.map { .string($0) } ?? .null, "sticky": diff.stickyFile.map { .string($0) } ?? .null,
@@ -404,7 +446,9 @@ extension AppController {
                     "detail": log.detail.map { .string($0.hash) } ?? .null, "detailShown": .bool(log.detailShown), "zoom": .number(Double(log.zoom)), "width": .number(log.bounds.width)]
         }
         commands["debug.ios"] = { [weak self] args in
-            guard let self, let id = args["pane"]?.string, let screen = contents.ios(id)?.screen else { throw KannaError("wrong_type", "not a running ios pane") }
+            guard let self, let id = args["pane"]?.string else { throw KannaError("wrong_type", "not a running ios pane") }
+            if let answer = args["approve"]?.bool, let view = contents.ios(id) { return ["answered": .bool(view.answer(answer))] }
+            guard let screen = contents.ios(id)?.screen else { throw KannaError("wrong_type", "not a running ios pane") }
             if let x = args["x"]?.number, let y = args["y"]?.number {
                 screen.touch(.leftMouseDown, at: CGPoint(x: x, y: y))
                 try await Task.sleep(for: .milliseconds(80))
@@ -476,7 +520,7 @@ extension AppController {
         guard let window else { throw KannaError("not_found", "no window") }
         guard let event = SyntheticKey.event(name, window: window) else { throw KannaError("bad_request", "unknown key \"\(name)\"") }
         if args["real"]?.bool == true {
-            NSApp.sendEvent(event)
+            NSApp.sendEvent(SyntheticKey.native(name) ?? event)
             if let up = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: event.modifierFlags, timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil, characters: event.characters ?? "", charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "", isARepeat: false, keyCode: event.keyCode) { NSApp.sendEvent(up) }
             return ["real": true]
         }
@@ -553,6 +597,13 @@ extension AppController {
             guard controller.deskView.visibleShelf.contains(task) else { throw KannaError("not_found", "\(task) is scrolled out of \(id)'s view") }
             window = controller.window
             point = spot.center
+        } else if let title = args["statsChip"]?.string {
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id], let chip = controller.statsPage.chips[title] else { throw KannaError("not_found", "no chip \(title) in \(id)'s Stats") }
+            controller.statsPage.scrollToPipelines()
+            controller.statsPage.displayIfNeeded()
+            window = controller.window
+            point = chip.convert(NSPoint(x: chip.bounds.midX, y: chip.bounds.midY), to: nil)
         } else if let tile = args["stats"]?.string {
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
             guard let controller = controllers[id], let list = controller.statsPage.lists[tile], let spot = list.center(of: Int(args["row"]?.number ?? 0)) else { throw KannaError("not_found", "no row \(Int(args["row"]?.number ?? 0)) in \(id)'s Stats list \(tile)") }
@@ -578,6 +629,10 @@ extension AppController {
             guard let controller = controllers[id], let spot = controller.tabBar.pageItems.first(where: { $0.title == page }) else { throw KannaError("not_found", "no \(page) tab on \(id)") }
             window = controller.window
             point = spot.center
+        } else if let id = args["deskNote"]?.string {
+            guard let controller = controllers[id], let spot = controller.deskView.noteClose else { throw KannaError("not_found", "\(id)'s Desk view shows no note") }
+            window = controller.window
+            point = spot
         } else if let id = args["deskView"]?.string {
             guard let controller = controllers[id], !controller.agentHeader.isHidden else { throw KannaError("not_found", "\(id) shows no agent header") }
             window = controller.window
@@ -648,6 +703,27 @@ extension AppController {
             }
         }
         return [:]
+    }
+
+    private func wheel(_ args: JSON) async throws -> [String: JSON] {
+        let id = try resolve(args["pane"]?.string ?? focusedPane ?? "")
+        guard let view = panes.keyView(id), let window = view.window else { throw KannaError("wrong_type", "pane is not on screen") }
+        let area = view.visibleRect.intersection(view.bounds)
+        let point = view.convert(NSPoint(x: area.midX, y: area.midY), to: nil)
+        let height = NSScreen.screens.first?.frame.height ?? 0
+        let across = Int32(args["delta_x"]?.number ?? 0)
+        let delta = Int32(args["delta"]?.number ?? (across == 0 ? -40 : 0))
+        let count = Int(args["count"]?.number ?? 10)
+        let pause = Int(args["every_ms"]?.number ?? 16)
+        for index in 0..<count {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: delta, wheel2: across, wheel3: 0) else { continue }
+            cg.location = CGPoint(x: point.x, y: height - point.y)
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: index == 0 ? 1 : index == count - 1 ? 4 : 2)
+            guard let event = NSEvent(cgEvent: cg) else { continue }
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(pause))
+        }
+        return ["scroll": .number(Double(contents.markdown(id)?.scrollTop ?? 0))]
     }
 
     private func pinch(_ args: JSON) async throws -> [String: JSON] {
