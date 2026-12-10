@@ -62,6 +62,7 @@ final class Store {
     var outdated: String?
     var roundTrip = 0
     var tab = AppTab.chat
+    var toLatest = 0
     var shelfPath: [String] = []
     var pendingPick: String?
     var pickFull: String?
@@ -971,6 +972,11 @@ final class Store {
         afterTabChange()
     }
 
+    func select(_ new: AppTab) {
+        if new == tab, new == .chat { toLatest += 1 }
+        tab = new
+    }
+
     func afterTabChange() {
         switch tab {
         case .shelf: refreshShelf()
@@ -979,7 +985,7 @@ final class Store {
             askedStats = .distantPast
             refreshStats()
         case .quiz: openQuiz()
-        case .chat: break
+        case .chat: toLatest += 1
         }
     }
 
