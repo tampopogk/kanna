@@ -61,6 +61,7 @@ sequenceDiagram
 Next Window ⌘\` and Previous Window ⇧⌘\` go round every Desk and free window that isn't minimized, in the app's window order, Desks first ([windows](windows.md#3-windows-tabs-panes)).
 
 - **Previous Window's key equivalent is `~` with ⌘** (shown ⌘~, typed ⇧⌘\`). As `` ` `` with ⇧⌘, AppKit never matched it in Kanna.app: a ⇧⌘\` press's unmodified character is `~`, so Previous Window never ran, from a Desk or a free window.
+- **A Desk minimizes as any window** (⌘M, Window → Minimize: [menus §5](menus.md#5-the-standard-mac-items)), and comes back from its Dock tile, its Window menu entry, or the Dock icon when nothing of Kanna's shows.
 - **Who gets the keyboard** after a switch is unchanged: the new key window's focused pane ([windows](windows.md#3-windows-tabs-panes)).
 
 ## 5. Checked by

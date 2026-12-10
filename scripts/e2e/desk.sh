@@ -1,13 +1,5 @@
 shown_windows() { state | python3 -c 'import json, sys; print(" ".join(w["id"] for w in json.load(sys.stdin)["windows"]))'; }
 
-real_key() { raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"key\":\"$1\",\"real\":true}}" >/dev/null; sleep 0.3; }
-planner_desk() {
-  raw '{"id":1,"cmd":"desk","args":{"action":"desk","new":true}}' | grep -q '"ok":true' || return 1
-  check wait_for 5 eval '[[ "$(dwin d1 key)" == True ]]' || return 1
-  check wait_for 10 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"d1\"}}" | field lead)" == term-* ]]' || return 1
-  raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field lead
-}
-
 scenario desk_window_cycle M4
 desk_window_cycle() {
   start_daemon && start_app || return 1
