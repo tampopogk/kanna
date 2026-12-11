@@ -346,3 +346,40 @@ ime_preedit_edges() {
   ime_preedit "" "cleared" || return 1
   kanna read ime >/dev/null || return 1
 }
+
+cjk_fonts_check() {
+  python3 -c '
+import json, sys
+first, kanji, what = sys.argv[1], sys.argv[2], sys.argv[3]
+m = json.load(sys.stdin)
+assert m.get("ok"), m
+fonts, languages = m["fonts"], m["fontLanguages"]
+bad = []
+for i, cp in enumerate(kanji):
+    face = fonts[2 * i]
+    langs = languages.get(face, []) if face else []
+    japanese, chinese = any(l == "ja" for l in langs), any(l.startswith("zh") for l in langs)
+    right = (japanese and not chinese) if first == "ja" else chinese
+    if not right: bad.append(f"{cp} in {face} ({langs})")
+if bad:
+    print(f"{what}: with {first} first, " + ", ".join(bad))
+    sys.exit(1)
+' "$1" "$2" "$3"
+}
+cjk_fonts_by_language() {
+  local first="$1" languages="$2" kanji="直骨海角刃" symbols="‟↳≲∷∆∰·…→✓●★※◯"
+  start_daemon && start_app -AppleLanguages "$languages" || return 1
+  kanna open --window new --name cjk --cmd 'stty -echo; printf "READY\r\n"; while IFS= read -r line; do printf "%b" "$line"; done' >/dev/null || return 1
+  check wait_for 5 shows cjk READY || return 1
+  kanna send cjk "\\033[2J\\033[1;1H$symbols\\033[3;1H$kanji\\033[5;1H" >/dev/null || return 1
+  check wait_for 5 shows cjk "$kanji" || return 1
+  raw '{"id":1,"cmd":"debug.terminal","args":{"pane":"cjk","fonts":2}}' | cjk_fonts_check "$first" "$kanji" "committed kanji" || return 1
+  terminal cols "{\"pane\":\"cjk\",\"preedit\":\"$kanji\"}" >/dev/null || return 1
+  sleep 0.3
+  raw '{"id":1,"cmd":"debug.terminal","args":{"pane":"cjk","fonts":4}}' | cjk_fonts_check "$first" "$kanji" "preedit kanji" || return 1
+  terminal cols '{"pane":"cjk","preedit":""}' >/dev/null
+}
+scenario cjk_fonts_japanese_first M4
+cjk_fonts_japanese_first() { cjk_fonts_by_language ja "(en-CA, ja-CA, ko-CA)"; }
+scenario cjk_fonts_chinese_first M4
+cjk_fonts_chinese_first() { cjk_fonts_by_language zh "(en-CA, zh-Hans-CA, ja-CA)"; }

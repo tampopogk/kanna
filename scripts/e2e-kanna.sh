@@ -122,7 +122,7 @@ stop_pid() {
 }
 start_app() {
   need "$app" || return 1
-  "$app" --bg >>"$out/app.log" 2>&1 &
+  "$app" --bg "$@" >>"$out/app.log" 2>&1 &
   app_pid=$!
   wait_for 10 app_attached || { echo "the app did not attach to the daemon"; return 1; }
 }
