@@ -42,7 +42,7 @@ export default defineConfig(({ mode }) => {
 				),
 				APPLE_SERVICES_ID: bindings.text<string>(""),
 				GITHUB_CLIENT_ID: bindings.text<string>(""),
-				TEST_PROVIDER: bindings.text<string>(""),
+				TEST_PROVIDER: bindings.secret(),
 				RELAY_TOKEN: bindings.secret(),
 				GITHUB_CLIENT_SECRET: bindings.secret(),
 			},

@@ -22,7 +22,7 @@ p { margin: .5rem 0 1rem; }
 .card dd { margin: 0 0 .6rem; }
 input[type=text] { width: 100%; font: 600 1.6rem ui-monospace, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; text-align: center; padding: .6rem; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--fg); }
 input.name { font: inherit; letter-spacing: 0; text-transform: none; text-align: left; }
-button, a.button { display: block; width: 100%; margin: .6rem 0; padding: .75rem; font: 600 1rem inherit; font-family: inherit; text-align: center; text-decoration: none; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+button, a.button { display: block; width: 100%; margin: .6rem 0; padding: .75rem; font-family: inherit; font-size: 1rem; font-weight: 600; text-align: center; text-decoration: none; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 form { margin: 0; }
 `;
