@@ -292,8 +292,18 @@ async function owned(request: Request, state: string): Promise<links.Link | Resp
 	return link;
 }
 
+function movedAway(): Response {
+	return pages.problem(
+		"The code was typed again",
+		"Its code was typed again, maybe in another browser, so this sign-in no longer counts. Type the code here to start again.",
+		409,
+	);
+}
+
 async function finishSignIn(link: links.Link, identity: Identity, url: URL): Promise<Response> {
-	await links.signedIn(env.DB, link.state, identity);
+	if (!(await links.signedIn(env.DB, link, identity))) {
+		return movedAway();
+	}
 	return Response.redirect(`${url.origin}/link/confirm?state=${link.state}`, 303);
 }
 
@@ -427,13 +437,22 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (request.method !== "POST") {
 			return pages.confirm(link, accounts.label(identity), now);
 		}
-		const account = await accounts.join(
-			env.DB,
-			identity,
-			{ key: link.key, name: link.name, kind: link.kind },
-			now,
-		);
-		await links.confirmed(env.DB, link.state, account);
+		if (!(await links.claim(env.DB, link))) {
+			return movedAway();
+		}
+		let account: string;
+		try {
+			account = await accounts.join(
+				env.DB,
+				identity,
+				{ key: link.key, name: link.name, kind: link.kind },
+				now,
+			);
+		} catch (error) {
+			await links.release(env.DB, link);
+			throw error;
+		}
+		await links.confirmed(env.DB, link, account);
 		return pages.done(link);
 	}
 	return pages.problem("Not found", "There's no such page.", 404);

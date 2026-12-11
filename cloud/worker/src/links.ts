@@ -96,15 +96,38 @@ export async function byKey(db: D1Database, key: string): Promise<Link | null> {
 		.first<Link>();
 }
 
-export async function signedIn(db: D1Database, state: string, identity: Identity): Promise<void> {
+export const CLAIMING = "claiming";
+
+export async function signedIn(db: D1Database, link: Link, identity: Identity): Promise<boolean> {
+	const done = await db
+		.prepare("UPDATE links SET signed_in = ? WHERE state = ? AND browser = ? AND account IS NULL")
+		.bind(JSON.stringify(identity), link.state, link.browser)
+		.run();
+	return done.meta.changes === 1;
+}
+
+export async function claim(db: D1Database, link: Link): Promise<boolean> {
+	const done = await db
+		.prepare(
+			"UPDATE links SET account = ? WHERE state = ? AND browser = ? AND signed_in = ? AND account IS NULL",
+		)
+		.bind(CLAIMING, link.state, link.browser, link.signed_in)
+		.run();
+	return done.meta.changes === 1;
+}
+
+export async function release(db: D1Database, link: Link): Promise<void> {
 	await db
-		.prepare("UPDATE links SET signed_in = ? WHERE state = ?")
-		.bind(JSON.stringify(identity), state)
+		.prepare("UPDATE links SET account = NULL WHERE state = ? AND account = ?")
+		.bind(link.state, CLAIMING)
 		.run();
 }
 
-export async function confirmed(db: D1Database, state: string, account: string): Promise<void> {
-	await db.prepare("UPDATE links SET account = ? WHERE state = ?").bind(account, state).run();
+export async function confirmed(db: D1Database, link: Link, account: string): Promise<void> {
+	await db
+		.prepare("UPDATE links SET account = ? WHERE state = ? AND account = ?")
+		.bind(account, link.state, CLAIMING)
+		.run();
 }
 
 export async function close(db: D1Database, key: string): Promise<void> {

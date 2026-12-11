@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { base64url, hex, sha256, utf8 } from "../src/bytes.ts";
 import { APPLE_ISSUER, appleNonce, verifyAppleToken } from "../src/identity.ts";
+import { env } from "cloudflare:workers";
+import * as links from "../src/links.ts";
 import { normal } from "../src/links.ts";
 import { remoteOf, WRONG_LIMIT } from "../src/remote.ts";
 import { message, sign } from "../src/sign.ts";
@@ -216,6 +218,28 @@ describe("linking a machine with no app", () => {
 		);
 		expect((await victim.call("GET", "/v1/account")).body.devices).toHaveLength(1);
 		expect((await you.go("POST", "/link/confirm", { state })).status).toBe(403);
+	});
+
+	it("drops a sign-in or a confirm that finishes after the code moved to another browser", async () => {
+		const box = await Device.make("raced box", "linux");
+		const opened = await box.call("POST", "/v1/link", box.about());
+		const at = now();
+		const found = (await links.byCode(env.DB, opened.body.code, at))!;
+		await links.bindBrowser(env.DB, found.state, "a".repeat(64));
+		const mine = (await links.byState(env.DB, found.state, at))!;
+		await links.bindBrowser(env.DB, found.state, "b".repeat(64));
+		expect(
+			await links.signedIn(env.DB, mine, { provider: "test", subject: "late", email: null }),
+		).toBe(false);
+		expect((await links.byState(env.DB, found.state, at))!.signed_in).toBeNull();
+
+		const theirs = (await links.byState(env.DB, found.state, at))!;
+		expect(
+			await links.signedIn(env.DB, theirs, { provider: "test", subject: "them", email: null }),
+		).toBe(true);
+		const signed = (await links.byState(env.DB, found.state, at))!;
+		await links.bindBrowser(env.DB, found.state, "c".repeat(64));
+		expect(await links.claim(env.DB, signed)).toBe(false);
 	});
 
 	it("locks a network out after ten wrong codes, even for the right one", async () => {
