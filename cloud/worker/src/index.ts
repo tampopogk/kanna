@@ -1,0 +1,425 @@
+import { env } from "cloudflare:workers";
+import * as accounts from "./accounts.ts";
+import { same, sha256 } from "./bytes.ts";
+import {
+	appleNonce,
+	fetchAppleKeys,
+	gitHubIdentity,
+	type Identity,
+	Refused,
+	testIdentity,
+	verifyAppleToken,
+} from "./identity.ts";
+import * as links from "./links.ts";
+import * as pages from "./pages.ts";
+import { remoteOf } from "./remote.ts";
+import { check, failed } from "./sign.ts";
+
+export { Remote } from "./remote.ts";
+
+type Ctx = ExecutionContext & {
+	exports: { Remote: DurableObjectNamespace<import("./remote.ts").Remote> };
+};
+
+function json(value: unknown, status = 200): Response {
+	return new Response(JSON.stringify(value), {
+		status,
+		headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+	});
+}
+
+function refusal(status: number, code: string, message: string): Response {
+	return json({ error: code, message }, status);
+}
+
+function seconds(): number {
+	return Math.floor(Date.now() / 1000);
+}
+
+function local(url: URL): boolean {
+	return (
+		url.hostname === "localhost" ||
+		url.hostname === "127.0.0.1" ||
+		url.hostname === "[::1]" ||
+		url.hostname.endsWith(".localhost")
+	);
+}
+
+function testing(url: URL): boolean {
+	return env.TEST_PROVIDER === "on" && local(url);
+}
+
+function address(request: Request): string {
+	return request.headers.get("CF-Connecting-IP") ?? "127.0.0.1";
+}
+
+function place(request: Request): string | null {
+	const cf = request.cf as { city?: string; country?: string } | undefined;
+	const parts = [cf?.city, cf?.country].filter(
+		(p): p is string => typeof p === "string" && p.length > 0,
+	);
+	return parts.length ? parts.join(", ") : null;
+}
+
+async function seen(hash: string, expires: number): Promise<boolean> {
+	const now = seconds();
+	const [, inserted] = await env.DB.batch([
+		env.DB.prepare("DELETE FROM seen_signatures WHERE expires < ?").bind(now),
+		env.DB.prepare(
+			"INSERT INTO seen_signatures (hash, expires) VALUES (?, ?) ON CONFLICT(hash) DO NOTHING",
+		).bind(hash, expires),
+	]);
+	return inserted.meta.changes === 1;
+}
+
+async function limited(key: string): Promise<boolean> {
+	const { success } = await env.LIMIT.limit({ key });
+	return !success;
+}
+
+function parse(body: string): unknown {
+	try {
+		return JSON.parse(body || "null");
+	} catch {
+		throw new Refused(400, "bad_request", "the body isn't JSON");
+	}
+}
+
+type Signed = { key: string; body: unknown; account: string | null };
+
+async function signed(request: Request, onAccount: boolean): Promise<Signed | Response> {
+	const result = await check(request, seconds(), seen);
+	if (failed(result)) {
+		return refusal(result.status, result.code, result.message);
+	}
+	if (await limited(`key:${result.key}`)) {
+		return refusal(429, "slow_down", "too many requests from this device: wait a minute");
+	}
+	const account = await accounts.accountOf(env.DB, result.key);
+	if (onAccount && !account) {
+		return refusal(
+			403,
+			"signed_out",
+			"this device isn't on a Kanna Cloud account: kanna cloud join",
+		);
+	}
+	return { key: result.key, body: parse(result.body), account };
+}
+
+async function identify(
+	url: URL,
+	body: {
+		provider?: unknown;
+		token?: unknown;
+		random?: unknown;
+		code?: unknown;
+		verifier?: unknown;
+	},
+	key: string,
+): Promise<Identity> {
+	const now = seconds();
+	switch (body.provider) {
+		case "apple": {
+			if (
+				typeof body.token !== "string" ||
+				typeof body.random !== "string" ||
+				body.random.length < 16
+			) {
+				throw new Refused(
+					400,
+					"bad_request",
+					"signing in with Apple needs its token and the nonce's random value",
+				);
+			}
+			const audiences = env.APPLE_AUDIENCES.split(",").filter(Boolean);
+			return verifyAppleToken(
+				body.token,
+				audiences,
+				await appleNonce(key, body.random),
+				now,
+				fetchAppleKeys,
+			);
+		}
+		case "github": {
+			if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
+				throw new Refused(501, "no_provider", "this Kanna Cloud has no GitHub sign-in set up");
+			}
+			if (typeof body.code !== "string" || typeof body.verifier !== "string") {
+				throw new Refused(
+					400,
+					"bad_request",
+					"signing in with GitHub needs its code and the PKCE verifier",
+				);
+			}
+			return gitHubIdentity(
+				{ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET },
+				body.code,
+				{ verifier: body.verifier },
+			);
+		}
+		case "test": {
+			if (!testing(url) || typeof body.token !== "string") {
+				throw new Refused(400, "no_provider", "there's no test sign-in here");
+			}
+			return testIdentity(body.token);
+		}
+		default:
+			throw new Refused(400, "no_provider", "provider is apple or github");
+	}
+}
+
+async function api(request: Request, url: URL): Promise<Response> {
+	const now = seconds();
+	const path = url.pathname;
+	if (path === "/v1/relay/admit" && request.method === "POST") {
+		const token = (request.headers.get("Authorization") ?? "").replace(/^Bearer /, "");
+		if (!env.RELAY_TOKEN || !same(token, env.RELAY_TOKEN)) {
+			return new Response("false", { status: 401 });
+		}
+		const key = (request.headers.get("X-Iroh-Endpoint-Id") ?? "").toLowerCase();
+		const admit = /^[0-9a-f]{64}$/.test(key) && (await accounts.admitted(env.DB, key, now));
+		return new Response(admit ? "true" : "false", { status: admit ? 200 : 403 });
+	}
+	if (path === "/v1/signin" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const device = accounts.newDevice(who.body, who.key);
+		const identity = await identify(url, who.body as object, who.key);
+		const account = await accounts.join(env.DB, identity, device, now);
+		return json({ account, identity: accounts.label(identity) });
+	}
+	if (path === "/v1/link" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const device = accounts.newDevice(who.body, who.key);
+		if (who.account) {
+			return refusal(409, "joined", "this device is already on a Kanna Cloud account");
+		}
+		const opened = await links.open(env.DB, device, place(request), now);
+		return json({ code: opened.code, url: `${url.origin}/link`, expires: opened.expires });
+	}
+	if (path === "/v1/link/poll" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const link = await links.byKey(env.DB, who.key);
+		if (link?.account && who.account === link.account) {
+			await links.close(env.DB, who.key);
+			return json({ status: "joined", account: link.account });
+		}
+		if (!link || link.expires < now) {
+			return refusal(410, "expired", "the code has expired: kanna cloud join again");
+		}
+		return json({ status: "pending", expires: link.expires });
+	}
+	if (path === "/v1/account" && request.method === "GET") {
+		const who = await signed(request, true);
+		if (who instanceof Response) {
+			return who;
+		}
+		return json({
+			account: who.account,
+			me: who.key,
+			identities: await accounts.identities(env.DB, who.account!),
+			devices: await accounts.devices(env.DB, who.account!),
+		});
+	}
+	if (path === "/v1/where" && request.method === "POST") {
+		const who = await signed(request, true);
+		if (who instanceof Response) {
+			return who;
+		}
+		await accounts.report(env.DB, who.key, accounts.where(who.body), now);
+		const devices = await accounts.devices(env.DB, who.account!);
+		return json({ account: who.account, devices: devices.filter((d) => d.key !== who.key) });
+	}
+	const removing = path.match(/^\/v1\/devices\/([0-9a-f]{64})$/);
+	if (removing && request.method === "DELETE") {
+		const who = await signed(request, true);
+		if (who instanceof Response) {
+			return who;
+		}
+		if (!(await accounts.remove(env.DB, who.account!, removing[1]))) {
+			return refusal(404, "no_device", "no such device on this account");
+		}
+		return json({ removed: removing[1] });
+	}
+	return refusal(404, "not_found", "no such request");
+}
+
+async function form(request: Request): Promise<URLSearchParams> {
+	return new URLSearchParams(await request.text());
+}
+
+async function finishSignIn(state: string, identity: Identity, url: URL): Promise<Response> {
+	const link = await links.byState(env.DB, state, seconds());
+	if (!link) {
+		return pages.problem(
+			"The code has expired",
+			"Run kanna cloud join on the device again for a new code.",
+			410,
+		);
+	}
+	await links.signedIn(env.DB, state, identity);
+	return Response.redirect(`${url.origin}/link/confirm?state=${state}`, 303);
+}
+
+async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> {
+	const now = seconds();
+	const path = url.pathname;
+	const providers = {
+		apple: !!env.APPLE_SERVICES_ID,
+		github: !!env.GITHUB_CLIENT_ID && !!env.GITHUB_CLIENT_SECRET,
+		test: testing(url),
+	};
+	if (path === "/link" && request.method === "GET") {
+		return pages.enterCode(url.searchParams.get("code") ?? "", null);
+	}
+	if (path === "/link" && request.method === "POST") {
+		const remote = ctx.exports.Remote.getByName(remoteOf(address(request)));
+		const locked = await remote.lockedUntil(now);
+		if (locked) {
+			return pages.problem(
+				"Too many wrong codes",
+				`This network has typed too many wrong codes. Try again in ${Math.ceil((locked - now) / 60)} minutes.`,
+				429,
+			);
+		}
+		const code = (await form(request)).get("code") ?? "";
+		const link = await links.byCode(env.DB, code, now);
+		if (!link) {
+			const until = await remote.wrong(now);
+			if (until) {
+				return pages.problem(
+					"Too many wrong codes",
+					`This network has typed too many wrong codes. Try again in ${Math.ceil((until - now) / 60)} minutes.`,
+					429,
+				);
+			}
+			return pages.enterCode(
+				code,
+				"That code isn't right, or it has expired. Check the device for its code.",
+			);
+		}
+		return pages.chooseSignIn(link, now, providers);
+	}
+	if (path === "/link/test" && request.method === "POST" && providers.test) {
+		const given = await form(request);
+		return finishSignIn(given.get("state") ?? "", testIdentity(given.get("name") ?? ""), url);
+	}
+	if (path === "/link/github" && request.method === "GET" && providers.github) {
+		const state = url.searchParams.get("state") ?? "";
+		const code = url.searchParams.get("code");
+		const redirect = `${url.origin}/link/github`;
+		if (!code) {
+			const to = new URL("https://github.com/login/oauth/authorize");
+			to.search = new URLSearchParams({
+				client_id: env.GITHUB_CLIENT_ID,
+				redirect_uri: redirect,
+				state,
+				allow_signup: "true",
+			}).toString();
+			return Response.redirect(to.toString(), 302);
+		}
+		const identity = await gitHubIdentity(
+			{ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET },
+			code,
+			{ redirect },
+		);
+		return finishSignIn(state, identity, url);
+	}
+	if (path === "/link/apple" && request.method === "GET" && providers.apple) {
+		const state = url.searchParams.get("state") ?? "";
+		const to = new URL("https://appleid.apple.com/auth/authorize");
+		to.search = new URLSearchParams({
+			client_id: env.APPLE_SERVICES_ID,
+			redirect_uri: `${url.origin}/link/apple`,
+			response_type: "code id_token",
+			response_mode: "form_post",
+			state,
+			nonce: await sha256(state),
+		}).toString();
+		return Response.redirect(to.toString(), 302);
+	}
+	if (path === "/link/apple" && request.method === "POST" && providers.apple) {
+		const given = await form(request);
+		const state = given.get("state") ?? "";
+		const identity = await verifyAppleToken(
+			given.get("id_token") ?? "",
+			[env.APPLE_SERVICES_ID],
+			await sha256(state),
+			now,
+			fetchAppleKeys,
+		);
+		return finishSignIn(state, identity, url);
+	}
+	if (path === "/link/confirm") {
+		const state =
+			request.method === "POST"
+				? ((await form(request)).get("state") ?? "")
+				: (url.searchParams.get("state") ?? "");
+		const link = await links.byState(env.DB, state, now);
+		if (!link) {
+			return pages.problem(
+				"The code has expired",
+				"Run kanna cloud join on the device again for a new code.",
+				410,
+			);
+		}
+		if (!link.signed_in) {
+			return pages.chooseSignIn(link, now, providers);
+		}
+		const identity = JSON.parse(link.signed_in) as Identity;
+		if (request.method !== "POST") {
+			return pages.confirm(link, accounts.label(identity), now);
+		}
+		const account = await accounts.join(
+			env.DB,
+			identity,
+			{ key: link.key, name: link.name, kind: link.kind },
+			now,
+		);
+		await links.confirmed(env.DB, state, account);
+		return pages.done(link);
+	}
+	return pages.problem("Not found", "There's no such page.", 404);
+}
+
+const worker: { fetch(request: Request, env: unknown, ctx: Ctx): Promise<Response> } = {
+	async fetch(request: Request, _env: unknown, ctx: Ctx): Promise<Response> {
+		const url = new URL(request.url);
+		try {
+			if (url.pathname.startsWith("/v1/")) {
+				return await api(request, url);
+			}
+			if (url.pathname === "/link" || url.pathname.startsWith("/link/")) {
+				if (await limited(`ip:${remoteOf(address(request))}`)) {
+					return pages.problem(
+						"Slow down",
+						"Too many requests from this network: wait a minute.",
+						429,
+					);
+				}
+				return await browser(request, url, ctx);
+			}
+			if (url.pathname === "/") {
+				return json({ service: "kanna-cloud", link: `${url.origin}/link` });
+			}
+			return refusal(404, "not_found", "no such request");
+		} catch (error) {
+			if (error instanceof Refused) {
+				return url.pathname.startsWith("/v1/")
+					? refusal(error.status, error.code, error.message)
+					: pages.problem("Can't sign in", error.message, error.status);
+			}
+			throw error;
+		}
+	},
+};
+
+export default worker;

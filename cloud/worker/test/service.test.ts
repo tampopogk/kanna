@@ -1,0 +1,307 @@
+import { describe, expect, it } from "vite-plus/test";
+import { base64url, hex, sha256, utf8 } from "../src/bytes.ts";
+import { APPLE_ISSUER, appleNonce, verifyAppleToken } from "../src/identity.ts";
+import { normal } from "../src/links.ts";
+import { remoteOf, WRONG_LIMIT } from "../src/remote.ts";
+import { message, sign } from "../src/sign.ts";
+import vectors from "./vectors.json";
+import { browse, Device, now, secretFromSeed, send } from "./device.ts";
+
+describe("signing requests", () => {
+	it("matches the shared test vector byte for byte", async () => {
+		const text = message(
+			vectors.method,
+			vectors.path,
+			vectors.time,
+			vectors.nonce,
+			await sha256(vectors.body),
+		);
+		expect(text).toBe(vectors.message);
+		const secret = await secretFromSeed(vectors.seed);
+		expect(
+			await sign(
+				secret,
+				vectors.method,
+				vectors.path,
+				Number(vectors.time),
+				vectors.nonce,
+				vectors.body,
+			),
+		).toBe(vectors.signature);
+	});
+
+	it("refuses an unsigned request, a bad signature, a stale time and a replay", async () => {
+		const mac = await Device.make("Studio");
+		const unsigned = await send(new Request("http://localhost/v1/account"));
+		expect([unsigned.status, ((await unsigned.json()) as { error: string }).error]).toEqual([
+			401,
+			"unsigned",
+		]);
+
+		const stale = await mac.call("POST", "/v1/link", mac.about(), { time: now() - 600 });
+		expect([stale.status, stale.body.error]).toEqual([401, "clock"]);
+
+		const request = await mac.request("POST", "/v1/link", mac.about());
+		const forged = new Request(request.url, {
+			method: "POST",
+			headers: request.headers,
+			body: JSON.stringify({ ...mac.about(), name: "Other" }),
+		});
+		const bad = await send(forged);
+		expect([bad.status, ((await bad.json()) as { error: string }).error]).toEqual([
+			401,
+			"bad_signature",
+		]);
+
+		const first = await send(request.clone());
+		expect(first.status).toBe(200);
+		const again = await send(request);
+		expect([again.status, ((await again.json()) as { error: string }).error]).toEqual([
+			401,
+			"replayed",
+		]);
+	});
+
+	it("refuses a body naming another key than the one that signed it", async () => {
+		const mac = await Device.make("Studio");
+		const other = await Device.make("Other");
+		const reply = await mac.call("POST", "/v1/link", other.about());
+		expect([reply.status, reply.body.error]).toEqual([400, "bad_request"]);
+	});
+});
+
+describe("accounts", () => {
+	it("signing in with one identity on two devices puts both on one account", async () => {
+		const studio = await Device.make("Studio");
+		const laptop = await Device.make("MacBook");
+		const first = await studio.signIn("alice");
+		const second = await laptop.signIn("alice");
+		expect(first.status).toBe(200);
+		expect(second.body.account).toBe(first.body.account);
+		expect(first.body.identity).toBe("test:alice");
+
+		const account = await studio.call("GET", "/v1/account");
+		expect(account.body.identities).toEqual(["test:alice"]);
+		expect(account.body.devices.map((d: { name: string }) => d.name)).toEqual([
+			"Studio",
+			"MacBook",
+		]);
+		expect(account.body.devices[1].approved_by).toBe("test:alice");
+	});
+
+	it("keeps different identities' devices apart", async () => {
+		const a = await Device.make("A");
+		const b = await Device.make("B");
+		await a.signIn("carol");
+		await b.signIn("dave");
+		const seen = await a.call("GET", "/v1/account");
+		expect(seen.body.devices.map((d: { key: string }) => d.key)).toEqual([a.key]);
+		const moved = await a.signIn("dave");
+		expect([moved.status, moved.body.error]).toEqual([409, "other_account"]);
+	});
+
+	it("has no test sign-in away from localhost", async () => {
+		const mac = await Device.make("Studio");
+		const reply = await mac.signIn("mallory", { origin: "https://cloud.kanna.build" });
+		expect([reply.status, reply.body.error]).toEqual([400, "no_provider"]);
+	});
+
+	it("answers a signed-out device's account request with signed_out", async () => {
+		const mac = await Device.make("Studio");
+		const reply = await mac.call("GET", "/v1/account");
+		expect([reply.status, reply.body.error]).toEqual([403, "signed_out"]);
+	});
+
+	it("tells each device where the others are, and a removed device leaves", async () => {
+		const studio = await Device.make("Studio");
+		const phone = await Device.make("iPhone", "phone");
+		await studio.signIn("erin");
+		await phone.signIn("erin");
+		await studio.call("POST", "/v1/where", {
+			relay: "https://relay.kanna.build:8445/",
+			addrs: ["192.0.2.4:7000"],
+			apps: [],
+		});
+		const seen = await phone.call("POST", "/v1/where", { relay: null, addrs: [] });
+		expect(seen.body.devices).toHaveLength(1);
+		expect(seen.body.devices[0]).toMatchObject({
+			key: studio.key,
+			relay: "https://relay.kanna.build:8445/",
+			addrs: ["192.0.2.4:7000"],
+		});
+
+		const removed = await studio.call("DELETE", `/v1/devices/${phone.key}`);
+		expect(removed.status).toBe(200);
+		const gone = await phone.call("GET", "/v1/account");
+		expect(gone.body.error).toBe("signed_out");
+	});
+});
+
+describe("linking a machine with no app", () => {
+	it("joins once its code is confirmed in a browser that showed the device", async () => {
+		const owner = await Device.make("Studio");
+		await owner.signIn("frank");
+		const linux = await Device.make("r720-1", "linux");
+		const opened = await linux.call("POST", "/v1/link", linux.about());
+		expect(opened.status).toBe(200);
+		expect(opened.body.code).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/);
+		expect(opened.body.url).toBe("http://localhost/link");
+		expect((await linux.call("POST", "/v1/link/poll")).body.status).toBe("pending");
+
+		const shown = await browse("POST", "/link", {
+			code: opened.body.code.toLowerCase().replace("-", " "),
+		});
+		const page = await shown.text();
+		expect(shown.status).toBe(200);
+		expect(page).toContain("r720-1");
+		expect(page).toContain("Linux machine");
+		const state = page.match(/name="state" value="([0-9a-f]{64})"/)![1];
+
+		const signedIn = await browse("POST", "/link/test", { state, name: "frank" });
+		expect(signedIn.status).toBe(303);
+		expect(signedIn.headers.get("Location")).toBe(`http://localhost/link/confirm?state=${state}`);
+		const asked = await (await browse("GET", `/link/confirm?state=${state}`)).text();
+		expect(asked).toContain("Signed in as <strong>test:frank</strong>");
+		expect((await linux.call("POST", "/v1/link/poll")).body.status).toBe("pending");
+
+		const done = await browse("POST", "/link/confirm", { state });
+		expect(await done.text()).toContain("is on your Kanna Cloud account");
+		const polled = await linux.call("POST", "/v1/link/poll");
+		expect(polled.body).toMatchObject({ status: "joined" });
+		const account = await owner.call("GET", "/v1/account");
+		expect(account.body.devices.map((d: { name: string }) => d.name)).toEqual(["Studio", "r720-1"]);
+		expect((await browse("POST", "/link/confirm", { state })).status).toBe(410);
+	});
+
+	it("locks a network out after ten wrong codes, even for the right one", async () => {
+		const linux = await Device.make("box", "linux");
+		const opened = await linux.call("POST", "/v1/link", linux.about());
+		const ip = "203.0.113.50";
+		for (let i = 1; i < WRONG_LIMIT; i++) {
+			const wrong = await browse("POST", "/link", { code: "BBBB-BBBB" }, ip);
+			expect(wrong.status).toBe(400);
+		}
+		const last = await browse("POST", "/link", { code: "BBBB-BBBB" }, ip);
+		expect(last.status).toBe(429);
+		const right = await browse("POST", "/link", { code: opened.body.code }, ip);
+		expect(right.status).toBe(429);
+		const elsewhere = await browse("POST", "/link", { code: opened.body.code }, "203.0.113.51");
+		expect(elsewhere.status).toBe(200);
+	});
+
+	it("counts an IPv6 network by its /64", () => {
+		expect(remoteOf("2001:db8:1:2:aaaa:bbbb:cccc:dddd")).toBe("2001:db8:1:2::/64");
+		expect(remoteOf("2001:db8::1")).toBe("2001:db8:0:0::/64");
+		expect(remoteOf("198.51.100.7")).toBe("198.51.100.7");
+	});
+
+	it("reads a code however it's typed", () => {
+		expect(normal("wdjb-mjht")).toBe("WDJBMJHT");
+		expect(normal("WDJB MJHT")).toBe("WDJBMJHT");
+		expect(normal("WDJB-MJHA")).toBeNull();
+		expect(normal("WDJB")).toBeNull();
+	});
+});
+
+describe("the relay's check", () => {
+	async function admit(key: string, token = "relay-token-for-tests"): Promise<[number, string]> {
+		const response = await send(
+			new Request("http://localhost/v1/relay/admit", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}`, "X-Iroh-Endpoint-Id": key },
+			}),
+		);
+		return [response.status, await response.text()];
+	}
+
+	it("admits a device on an account and the app keys it reported, and nothing else", async () => {
+		const mac = await Device.make("Studio");
+		const app = hex(crypto.getRandomValues(new Uint8Array(32)));
+		const stranger = await Device.make("Stranger");
+		expect(await admit(mac.key)).toEqual([403, "false"]);
+		await mac.signIn("grace");
+		await mac.call("POST", "/v1/where", { relay: null, addrs: [], apps: [app] });
+		expect(await admit(mac.key)).toEqual([200, "true"]);
+		expect(await admit(app)).toEqual([200, "true"]);
+		expect(await admit(stranger.key)).toEqual([403, "false"]);
+		expect(await admit(mac.key, "wrong")).toEqual([401, "false"]);
+	});
+});
+
+describe("Sign in with Apple's token", () => {
+	async function apple(claims: Record<string, unknown>) {
+		const pair = (await crypto.subtle.generateKey(
+			{
+				name: "RSASSA-PKCS1-v1_5",
+				modulusLength: 2048,
+				publicExponent: new Uint8Array([1, 0, 1]),
+				hash: "SHA-256",
+			},
+			true,
+			["sign", "verify"],
+		)) as CryptoKeyPair;
+		const jwk = {
+			...((await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey),
+			kid: "k1",
+		};
+		const head = base64url(utf8(JSON.stringify({ alg: "RS256", kid: "k1" })));
+		const body = base64url(utf8(JSON.stringify(claims)));
+		const sig = await crypto.subtle.sign(
+			"RSASSA-PKCS1-v1_5",
+			pair.privateKey,
+			utf8(`${head}.${body}`),
+		);
+		return { token: `${head}.${body}.${base64url(sig)}`, keys: async () => [jwk] };
+	}
+
+	it("is accepted only for Kanna's app, unexpired, and bound to the device's key", async () => {
+		const at = now();
+		const key = "ab".repeat(32);
+		const nonce = await appleNonce(key, "0123456789abcdef");
+		const good = await apple({
+			iss: APPLE_ISSUER,
+			aud: "dev.kanna.app",
+			sub: "001.apple",
+			exp: at + 600,
+			nonce,
+			email: "x@privaterelay.appleid.com",
+		});
+		expect(await verifyAppleToken(good.token, ["dev.kanna.app"], nonce, at, good.keys)).toEqual({
+			provider: "apple",
+			subject: "001.apple",
+			email: "x@privaterelay.appleid.com",
+		});
+		await expect(
+			verifyAppleToken(
+				good.token,
+				["dev.kanna.app"],
+				await appleNonce("cd".repeat(32), "0123456789abcdef"),
+				at,
+				good.keys,
+			),
+		).rejects.toMatchObject({ code: "bad_token" });
+		await expect(
+			verifyAppleToken(good.token, ["other.app"], nonce, at, good.keys),
+		).rejects.toMatchObject({ code: "bad_token" });
+		await expect(
+			verifyAppleToken(good.token, ["dev.kanna.app"], nonce, at + 601, good.keys),
+		).rejects.toMatchObject({ code: "expired_token" });
+		const tampered = good.token.replace(
+			/\.[^.]+\./,
+			`.${base64url(utf8(JSON.stringify({ iss: APPLE_ISSUER, aud: "dev.kanna.app", sub: "002.other", exp: at + 600, nonce })))}.`,
+		);
+		await expect(
+			verifyAppleToken(tampered, ["dev.kanna.app"], nonce, at, good.keys),
+		).rejects.toMatchObject({ code: "bad_token" });
+		const wrongIssuer = await apple({
+			iss: "https://evil.example",
+			aud: "dev.kanna.app",
+			sub: "1",
+			exp: at + 600,
+			nonce,
+		});
+		await expect(
+			verifyAppleToken(wrongIssuer.token, ["dev.kanna.app"], nonce, at, wrongIssuer.keys),
+		).rejects.toMatchObject({ code: "bad_token" });
+	});
+});

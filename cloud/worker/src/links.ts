@@ -1,0 +1,111 @@
+import type { Identity } from "./identity.ts";
+import type { Kind, NewDevice } from "./accounts.ts";
+import { random, sha256 } from "./bytes.ts";
+
+export const ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
+export const CODE_LETTERS = 8;
+export const LINK_SECONDS = 600;
+
+export function newCode(): string {
+	const out: string[] = [];
+	while (out.length < CODE_LETTERS) {
+		for (const b of crypto.getRandomValues(new Uint8Array(16))) {
+			if (b < 240 && out.length < CODE_LETTERS) {
+				out.push(ALPHABET[b % 20]);
+			}
+		}
+	}
+	return `${out.slice(0, 4).join("")}-${out.slice(4).join("")}`;
+}
+
+export function normal(code: string): string | null {
+	const letters = code.toUpperCase().replace(/[^A-Z]/g, "");
+	if (letters.length !== CODE_LETTERS || !letters.split("").every((c) => ALPHABET.includes(c))) {
+		return null;
+	}
+	return letters;
+}
+
+export type Link = {
+	code: string;
+	state: string;
+	key: string;
+	name: string;
+	kind: Kind;
+	place: string | null;
+	made: number;
+	expires: number;
+	signed_in: string | null;
+	account: string | null;
+};
+
+export async function open(
+	db: D1Database,
+	device: NewDevice,
+	place: string | null,
+	now: number,
+): Promise<{ code: string; expires: number }> {
+	const code = newCode();
+	const expires = now + LINK_SECONDS;
+	await db.batch([
+		db.prepare("DELETE FROM links WHERE key = ? OR expires < ?").bind(device.key, now),
+		db
+			.prepare(
+				"INSERT INTO links (code, state, key, name, kind, place, made, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			)
+			.bind(
+				await sha256(normal(code)!),
+				random(32),
+				device.key,
+				device.name,
+				device.kind,
+				place,
+				now,
+				expires,
+			),
+	]);
+	return { code, expires };
+}
+
+export async function byCode(db: D1Database, code: string, now: number): Promise<Link | null> {
+	const letters = normal(code);
+	if (!letters) {
+		return null;
+	}
+	return db
+		.prepare("SELECT * FROM links WHERE code = ? AND expires >= ? AND account IS NULL")
+		.bind(await sha256(letters), now)
+		.first<Link>();
+}
+
+export async function byState(db: D1Database, state: string, now: number): Promise<Link | null> {
+	if (!/^[0-9a-f]{64}$/.test(state)) {
+		return null;
+	}
+	return db
+		.prepare("SELECT * FROM links WHERE state = ? AND expires >= ? AND account IS NULL")
+		.bind(state, now)
+		.first<Link>();
+}
+
+export async function byKey(db: D1Database, key: string): Promise<Link | null> {
+	return db
+		.prepare("SELECT * FROM links WHERE key = ? ORDER BY made DESC LIMIT 1")
+		.bind(key)
+		.first<Link>();
+}
+
+export async function signedIn(db: D1Database, state: string, identity: Identity): Promise<void> {
+	await db
+		.prepare("UPDATE links SET signed_in = ? WHERE state = ?")
+		.bind(JSON.stringify(identity), state)
+		.run();
+}
+
+export async function confirmed(db: D1Database, state: string, account: string): Promise<void> {
+	await db.prepare("UPDATE links SET account = ? WHERE state = ?").bind(account, state).run();
+}
+
+export async function close(db: D1Database, key: string): Promise<void> {
+	await db.prepare("DELETE FROM links WHERE key = ?").bind(key).run();
+}
