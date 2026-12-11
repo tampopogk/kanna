@@ -1,132 +1,159 @@
 # Kanna Cloud: The Service
 
-**Status:** built (Cloud V1), tested on one Mac; deployed on r720-1 on 2026-12-10 and pinned for staging; e2e `cloud_task` not yet run on r720-1 · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Tested:** `cargo test -p kanna-cloud`, `-p kanna --test machines_cloud`, `-p kanna-net cloud` · **Replaces:** the stand-ins of [the Prototype §4](cloud-prototype.md#4-what-stands-in-for-what) that name V1
+**Status:** **approved** (11 Dec 2026), being built on branch `cloud-sign-in`: the service moves to Cloudflare Workers. Built today: [Cloud V1](cloud-service-v1.md), `kanna-cloud serve` on r720-1, reached over iroh on the home LAN, which this replaces · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Beside:** [relays](cloud-relays.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Trust and device approval:** the task "Signing in to Kanna Cloud pairs your machines and your phone"
 
-V1 puts Kanna Cloud behind a service. A customer joins with `kanna cloud join EMAIL` and a code sent to that address; from then on `kanna task new … --cloud` asks the service, which makes the VM, vouches for it to every Mac on the account, renews the voucher while the task runs, and withdraws it when the VM is gone. Their Mac needs no `kanna-cloud`, no `cloud.host` and no `cloud.key`.
+Kanna Cloud's service is its control plane: accounts you sign in to with Apple or GitHub, each account's devices, where they are, and which keys Kanna's relay admits. It holds no traffic and no secret of yours: your machines talk to each other directly or through [a relay](cloud-relays.md), end to end encrypted. Its first use is signing in on several machines and the phone so they pair themselves; making VMs for tasks is the second incarnation (§9).
 
-The service is `kanna-cloud serve`: Kanna's operator tool, kept running, holding Cloud's key. It runs the same steps `kanna-cloud provision` and `release` run by hand. VMs are still reached on the LAN through the host's door; relays come in V2.
+It runs as a Cloudflare Worker, with D1 for its tables and Durable Objects where something must happen in one place, reached over HTTPS from anywhere. Relays can't run there, so they stay on a host of their own and ask the Worker who they admit.
 
 ## Contents
 
-1. [Trying it](#1-trying-it)
-2. [The flow](#2-the-flow)
-3. [Accounts](#3-accounts)
-4. [The link to the service](#4-the-link-to-the-service)
-5. [Vouchers](#5-vouchers)
-6. [Reaching the hosts](#6-reaching-the-hosts)
-7. [Running the service](#7-running-the-service)
-8. [Interfaces](#8-interfaces)
-9. [Limits](#9-limits)
+1. [The split](#1-the-split)
+2. [Talking to the service](#2-talking-to-the-service)
+3. [Accounts and devices](#3-accounts-and-devices)
+4. [Storage](#4-storage)
+5. [Apple and GitHub](#5-apple-and-github)
+6. [Channels, secrets and deploying](#6-channels-secrets-and-deploying)
+7. [Testing without Cloudflare](#7-testing-without-cloudflare)
+8. [Cost](#8-cost)
+9. [The second incarnation](#9-the-second-incarnation)
+10. [What of V1 and V2 survives](#10-what-of-v1-and-v2-survives)
+11. [Decisions for the user](#11-decisions-for-the-user)
+12. [Rejected](#12-rejected)
 
-## 1. Trying it
-
-```sh
-kanna cloud join you@example.com     # a code arrives by email; type it
-kanna cloud                          # the account, its Macs and its Cloud tasks
-kanna task new "Fix the notes" "Fix the typo in README.md" --cloud
-kanna task done task-3f9a            # its branch home; the service destroys the VM
-```
-
-## 2. The flow
+## 1. The split
 
 ```mermaid
-sequenceDiagram
-    participant A as your daemon
-    participant S as kanna-cloud serve
-    participant H as r720-1
-    participant V as the task's VM
-    A->>S: join EMAIL
-    S-->>A: (a code, by email)
-    A->>S: confirm EMAIL CODE ACCOUNT-KEY
-    S->>S: the account, this device, the key's hash
-    A->>S: task T, signed in
-    S->>H: provision T for the account's devices
-    H->>V: make the VM, tenant T
-    S-->>A: VM key, door, voucher (account, T)
-    A->>V: dial the door, transfer T (as in the Prototype)
-    Note over A,S: every minute: vouchers, renewed or withdrawn
-    A->>S: release T, after its branch is home
-    S->>H: close the door, destroy the VM
-    S->>S: withdraw T's voucher
+flowchart LR
+    subgraph CF["Cloudflare"]
+        W["Worker: cloud.kanna.build<br/>accounts · devices · directory · admit"]
+        D1[("D1")]
+        DO["Durable Objects<br/>per remote · per account"]
+        W --- D1
+        W --- DO
+    end
+    subgraph RH["relay host"]
+        R["iroh-relay<br/>access.http"]
+    end
+    MAC["Mac daemon"] -->|"HTTPS, signed"| W
+    PHONE["phone"] -->|"HTTPS, signed"| W
+    LINUX["Linux daemon"] -->|"HTTPS, signed"| W
+    R -->|"may this key in?"| W
+    MAC <-.->|"iroh, direct or relayed"| R
+    LINUX <-.-> R
 ```
 
-## 3. Accounts
+The same split as Tailscale's and iroh's: a small control plane that only introduces keys, and relays that forward ciphertext ([Tailscale](https://tailscale.com/blog/how-tailscale-works): the coordination server and DERP; [iroh](https://docs.iroh.computer/concepts/relays): relays beside an HTTP discovery service). Tailscale's `derper --verify-client-url` asks an HTTP URL whether a node may connect, as iroh-relay's `access.http` asks the Worker here.
 
-- **Joining:** `kanna cloud join EMAIL` asks the service for a code, which it emails: six digits, good for 10 minutes and 5 tries, at most one a minute and five an hour per address. The daemon then makes a 32-byte account key, sends it with the code, and keeps it in the Mac's Keychain (`cloud-account`); the service keeps its SHA-256 and the email.
-- **A key per Mac:** each Mac that joins makes its own account key, bound to that daemon's endpoint key. The account's **devices** are those endpoint keys. Another Mac joins the same account by the same command; a stolen account key is useless without its daemon's `device.key`, and a Mac leaves (`kanna cloud leave`) without touching the others, once no VM of the account still takes its streams: each VM keeps the devices it was made for.
-- **Signing in:** every request carries the account key over the link (§4), whose other end is Cloud's pinned key, so it reaches only the service. The service checks the key's hash and that the request came from that key's device.
-- **Kanna v2's accounts** weren't copied: v2's source isn't on the build Macs, and this flow needs no web page or password.
+- **Workers can't be an iroh endpoint:** they take HTTP and WebSockets, and inbound TCP only through Spectrum, never UDP ([connect handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/connect/)). So the service speaks HTTPS, and iroh stays between your devices.
+- **The relay needs a real host** for its long-lived connections and UDP QUIC address discovery ([cloud relays §1](cloud-relays.md#1-the-relay-host)).
 
-## 4. The link to the service
+## 2. Talking to the service
 
-- **Pinned per build:** the service's key and address, `KEY@HOST:PORT`, are compiled into each build from `crates/kanna-build/cloud.json`, one per channel. A dev build also takes `cloud.service` from your own config (`~/.kanna-v4/config.json`), for tests and a private service; staging and production never do. The service's endpoint key is Cloud's key, the one that signs vouchers, so one pin covers both.
-- **Over kanna-net:** the daemon dials the service's key on its own ALPN, `kanna-cloud/1`, and opens one stream per request: a JSON line each way. The service is never a peer: it's in no peer log, and the daemon accepts no stream from it.
-- **What the daemon asks:** `join`, `confirm`, `account`, `task`, `vouchers`, `release`, `leave` (§8). `task` waits while the VM is made, up to 8 minutes.
+- **HTTPS and JSON** to the channel's URL, compiled into each build (`https://cloud.kanna.build`, `https://cloud-staging.kanna.build`); TLS authenticates the service. A dev build also takes `cloud.service` from `~/.kanna-v4/config.json`, for a local Worker (§7).
+- **Signed by the device key:** every request but signing in carries `Kanna-Key` (the endpoint key), `Kanna-Time` (unix seconds) and `Kanna-Signature`, an Ed25519 signature by `device.key` over `kanna/cloud/1`, the method, the path, the time and the body's SHA-256. The Worker checks it with Web Crypto's `Ed25519` ([Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/)), refuses a time more than two minutes off, and refuses a signature it has seen (kept five minutes). The key must be a device on an account. The daemon, the phone and a Linux machine all have a device key, so they sign alike; V1's separate account key goes.
+- **Polling, then pushing:** a daemon asks for its account's devices and where they are each minute, as V1 asks for vouchers. A WebSocket to the account's Durable Object, which tells each device at once when a device joins or leaves, is a later step; hibernating sockets cost nothing while idle ([WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)).
 
-## 5. Vouchers
+| Request | Does |
+|---|---|
+| `POST /v1/signin {provider, token, key, name, kind}` | the app's native sign-in (§3): the device key `key` joins the account the identity names, or makes it |
+| `POST /v1/link {key, name, kind}` | for a machine with no app: a user code and `https://cloud.kanna.build/link` to open in any browser |
+| `POST /v1/link/poll` (signed) | `pending`, then the account once the code is confirmed in the browser |
+| `GET /link`, `/link/apple`, `/link/github` | the browser's page: sign in, see the device, confirm its code |
+| `GET /v1/account` | the account, its devices (key, name, kind, since, approved by), where each last was |
+| `POST /v1/where {relay, addrs, apps}` | where this device is now, and its app keys; answers with the others' |
+| `DELETE /v1/devices/KEY` | a device leaves, or another device of the account removes it |
+| `POST /v1/relay/admit` | the relay's check (§3); `200 true` or `403` |
 
-A voucher is the Prototype's, `{domain, vm, account, task, expires}` signed by Cloud's key, now naming the real account.
+How a new device is approved by one already signed in, and how the device list becomes pairings on each daemon, is the trust design of "Signing in to Kanna Cloud pairs your machines and your phone"; the Worker stores what that design signs and can't add a device by itself.
 
-- **Issued** for each Cloud task, for 7 days. The VM takes streams from every device the account had when it was made, the asking Mac first: that's where its branch goes home.
-- **The account's other devices:** every signed-in daemon asks for the account's `vouchers` each minute. A Mac that lacks one adds it and reaches the VM like the Mac that asked: the task's record comes from the VM, within what a task's VM may write ([Cloud §10](kanna-cloud.md#10-threat-model)), and its commands go there.
-- **Renewed:** a voucher with under 3 days left is signed again for 7 more when asked for; the daemons swap it in.
-- **Withdrawn:** once a release has destroyed the VM, the service drops its voucher and answers it as `withdrawn`; each daemon drops it and closes any link to that key.
+## 3. Accounts and devices
 
-## 6. Reaching the hosts
+- **An account is an identity:** `apple:SUB` (Apple's user ID for Kanna's team, stable) or `github:ID` (the numeric ID, which survives a renamed login). A signed-in device can add the other provider to its account; an identity belongs to one account. Kanna keeps no password and needs no email address, though it may keep the one the provider gives, for receipts later.
+- **On a Mac or iPhone, in the app:** Sign in with Apple through AuthenticationServices gives an identity token signed by Apple. The Worker checks its signature against Apple's published keys, its issuer, audience (the app's bundle ID), expiry and nonce. The nonce is the SHA-256 of the device key and a random value, so the token can't be replayed for another key. GitHub opens in `ASWebAuthenticationSession` with PKCE; the app hands the code and its verifier to the Worker, which trades them with GitHub's client secret. `kanna cloud join` on a Mac asks the app.
+- **On a machine with no app:** `kanna cloud join` on Linux, or a Mac's CLI with no app, shows a code (eight letters, `WDJB-MJHT`, from RFC 8628's alphabet) and a URL. In any browser, on the phone say, you sign in with Apple or GitHub, see the device's name, kind, approximate place and time, and confirm. The device polls until then. Codes last 10 minutes. Showing the device before confirming is what stops a code someone else sent you from adding their machine.
+- **Limits:** a wrong link code costs its remote (an IPv4 address or an IPv6 /64); 10 in an hour locks the remote out for an hour, counted exactly in a Durable Object (`Remote`). A WAF rate-limiting rule on the sign-in paths per IP, and the Rate Limiting binding on every request per key, shed floods first; both are per location and approximate ([rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)). Guessing passwords, lockouts and second factors are Apple's and GitHub's.
+- **A device joining is announced:** the account's other devices are told at their next poll (at once, once they're pushed to), and the Mac and the phone show it with its name, kind, approximate place and time, and a Remove button. Removing it takes it off the account and Kanna's relay. Kanna sends no mail; a notice by mail waits until it has a reason to send mail.
+- **Devices:** an account holds device keys, each with a name, a kind (`mac`, `linux`, `phone`) and the device that approved it. Changes to one account run in that account's Durable Object, so two devices joining at once can't race.
+- **The relay's check:** the relay POSTs with `X-Iroh-Endpoint-Id` and the relay's bearer token; the Worker answers `true` for a device on any account, an app key a device reported in the last 30 days, and, in the second incarnation, a VM that exists. One indexed D1 read a connection.
 
-**Decided: C** (with the user, 2026-12-10). The service has to run `kanna-cloud`'s steps on r720-1 (172.16.0.11), behind the home router. Today those steps are `ssh` with passwordless sudo, from the Mac running `kanna-cloud`.
+## 4. Storage
 
-| | Option | Costs | Edge compromised means |
+| D1 table | Holds |
+|---|---|
+| `accounts` | id, made |
+| `identities` | provider, subject, account, email if given |
+| `links` | user code hash, device key, name, kind, expires, confirmed account |
+| `devices` | key, account, name, kind, approved_by, since, last_seen, relay, addrs |
+| `apps` | app key, device, seen |
+| `seen_signatures` | signature hash, expires |
+
+| Durable Object | One per | Does |
+|---|---|---|
+| `Remote` | IP or IPv6 /64 | wrong link codes and lockout |
+| `Account` | account | serialises device changes; later, pushes them to devices |
+
+D1 is one single-threaded database per channel, 10 GB at most ([limits](https://developers.cloudflare.com/d1/platform/limits/)): ample for accounts and devices. The Durable Objects use SQLite storage, which the Free plan has too.
+
+## 5. Apple and GitHub
+
+- **Apple:** Kanna's Developer team already exists. The app gets the Sign in with Apple capability; the link page uses a Services ID for `cloud.kanna.build` (and staging's host) with a return URL on the Worker, whose token request is signed with a Sign in with Apple key (a `.p8`). Apple requires an iOS app offering GitHub sign-in to offer Apple's too.
+- **GitHub:** one OAuth App per channel, its callback on that channel's Worker, asking for no scope beyond the user's ID.
+- **Passkeys, later:** a WebAuthn credential on the account, made from a signed-in device, synced by iCloud Keychain, and used in the app and on the link page beside the two providers.
+
+## 6. Channels, secrets and deploying
+
+- **Code:** TypeScript in `cloud/worker/`, the Worker's first-class language with D1 and Durable Objects; tests with Vitest in the Workers runtime. Signature checks share test vectors with `kanna-net`, so the Rust and TypeScript sides agree byte for byte.
+- **Tooling:** Cloudflare's `cf` CLI (1.1, [docs](https://developers.cloudflare.com/cf/)), with the Worker's bindings in a typed `cloudflare.config.ts` ([config](https://developers.cloudflare.com/cf/projects/cloudflare-config/)); Wrangler is its fallback. `cf` also reaches the rest of Cloudflare's API, the zone's DNS included.
+- **Channels:** staging and production are separate Workers, each with its own D1 database, Durable Object namespaces, route and secrets; how `cf` names the two (modes or two configs) is settled when it's built. Dev builds use a local Worker (§7).
+- **Secrets,** per channel: `RELAY_TOKEN` (shared with the relay host), `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` (the `.p8`), `GITHUB_CLIENT_SECRET`; set with `cf`, and locally in `.dev.vars`, which git ignores. Apple's team ID, the Services ID and the GitHub client ID are plain vars in `cloudflare.config.ts`.
+- **Deploying:** `scripts/cloud/deploy-worker.sh staging|production [--dry-run]` applies D1 migrations, then `cf deploy`. It needs your Cloudflare login, so you run it or approve it.
+
+## 7. Testing without Cloudflare
+
+The Worker itself runs locally: `cf dev` runs it in workerd with local D1 and SQLite Durable Objects ([develop, build and deploy](https://developers.cloudflare.com/cf/projects/)); its Local Explorer browses their tables while debugging. Apple and GitHub are stood in for by a `test` provider whose tokens are signed by a key the test makes; it exists only when the local Worker is started with that key, never in a deployed one. Rust integration tests and e2e start it on a free port and point a dev build's `cloud.service` at it, so they test the real code; they need Node and `cf`, as the app's build needs Xcode. A second implementation in Rust as a double was rejected: it would drift.
+
+## 8. Cost
+
+| | Monthly |
+|---|---|
+| Workers Paid | $5: 10M requests, D1's 25B reads and 50M writes, 1M Durable Object requests ([pricing](https://developers.cloudflare.com/workers/platform/pricing/)) |
+| Apple, GitHub | nothing beyond the Apple Developer Program Kanna already has |
+| The relay host | the e2-micro as now, within GCP's free tier except egress ([cloud relays](cloud-relays.md#1-the-relay-host)) |
+
+A thousand devices polling each minute is 43M requests a month: past the included 10M, about $9 more at $0.30 a million. Pushing through the account's Durable Object replaces most of that before it matters.
+
+## 9. The second incarnation
+
+VMs for tasks, later. The Worker takes the request and keeps the records; each VM host runs `kanna-cloud host`, which dials out to the Worker (a WebSocket to the host's Durable Object) and runs only named steps (`provision`, `release`, `list`). That is option A of the decision V1 made ([V1 §6, C now, A later](#12-rejected)), and no host takes an inbound connection. Vouchers are signed by Cloud's key, kept as a Worker secret and pinned in builds; VMs join Kanna's relay, admitted while they exist.
+
+## 10. What of V1 and V2 survives
+
+| Commit | Incarnation 1 keeps | Moves to the Worker | Waits for incarnation 2 |
 |---|---|---|---|
-| **A** | **The service on the edge; each host dials out to it.** `kanna-cloud host` runs on r720-1 as a unit, holds an iroh link to the service, and runs only named steps (`provision`, `release`, `list`) with checked arguments, locally | a host agent and its step protocol; the steps run locally instead of over ssh | can make and destroy tenant VMs; no shell on the host |
-| **B** | **The service on the edge, ssh over a tunnel** (WireGuard or a reverse ssh tunnel from home to GCP) | little code: today's ssh steps, unchanged | root on r720-1, inside the home LAN |
-| **C** | **The service at home** (r720-1 or the Mac Studio), ssh over the LAN; the edge only relays (V2) | none now; a move to A later, when VMs are on more than one network or a provider | nothing: the edge holds no Cloud key |
+| V1 (`main`) | the CLI and app (`kanna cloud join`, `kanna cloud`), the daemon's poll | accounts and devices; the emailed code is dropped; `kanna-cloud serve` retires | provisioning, vouchers, `--cloud` |
+| `caf89284` kanna-net | Kanna's relay as a fallback home (`set_cloud_relay`), `publication`, `learn`, app keys | — | `Vouched.relay` |
+| `bbc2b986` kanna-cloud | — | the gate's admission rules and caps, the directory | VMs dial out once admitted; no door |
+| `82222c14` daemon, app | the minute's poll, Kanna's relay as home | — | the VM's relay on vouch; the app's VM dial without your token |
+| `298dbcc3` scripts, e2e | the relay host's deploy, minus the gate and the open relay | — | `check-egress.sh`, `deploy-service.sh`'s V2, e2e `cloud_task` |
 
-**C now, A when Cloud leaves the LAN.** Customers find the service by its pinned key, so where it runs is a deployment choice they never see: moving it later changes no build's pin, only the address. In V1 every VM is on the home LAN anyway, so a service at home loses nothing and keeps Cloud's key and the accounts off an internet-facing machine that also runs a relay. A, not B, is the target once hosts are elsewhere: the edge must never hold a root ssh key into the LAN. The service runs on r720-1 itself, as the user `kanna-cloud`, and its host is `local`: the same steps, run with `bash` instead of over `ssh`. That user has passwordless sudo, as the ssh account `kanna-cloud` used by hand has today, so a hole in the service is root on r720-1; a narrower sudo rule wouldn't change that, since Incus administration is root-equivalent. Named steps run by a restricted manager on the host (option A's agent, the task "Cloud 12b: Restricted host VM manager") take that away.
+**Dropped:** the iroh link to the service (`kanna_net::cloud::Service`, pins with a relay), the gate as a process, the service's open relay, and pairing by code through the directory (`pair_wait`, `pair_dial`, `kanna machine pair LETTERS-CODE`), which signing in replaces; manual pairing on the LAN or with `--peer` stays for people with no account.
 
-## 7. Running the service
+**The split:** `cloud-v2-vms` keeps V2 whole as the second incarnation's starting point; incarnation 1 is built on `cloud-sign-in`, from main, with only the first column, so it merges without VM code.
 
-- **State:** `cloud.key`, `accounts/ACCOUNT.json`, `vms/INSTANCE.json` (the records `kanna-cloud` already keeps), in `kanna-cloud`'s folder; written whole and renamed.
-- **Config:** `serve.json` beside the state: `port` (UDP, 7480), `address` (what it prints in its pin), `hosts` (`local`, or ssh destinations; the first is used), `tarball` (the Kanna each VM runs, else the latest release), `agents`, `mail`; for tests, `backend` (a program run as `make TASK DEVICES` and `release INSTANCE` in place of the hosts) and `codeEvery` (seconds between codes to one address).
-- **Mail:** `mail` is a command run with the address and subject as its arguments and the message on stdin; the service holds no mail credential. In production it's `scripts/cloud/mail-resend.sh`, which sends through [Resend](https://resend.com) from `Kanna Cloud <cloud@tampopomyoko.com>` (Kanna has no mail domain of its own yet) with the API key in `/etc/kanna-cloud/resend-key`. Tests write the message to a file.
-- **Deploy:** `scripts/cloud/deploy-service.sh DEST [--dry-run]` builds `kanna-cloud` for Linux, then on DEST (an ssh destination with sudo) makes the `kanna-cloud` user and its folder, installs the binary, the mail script, `serve.json` and a systemd unit, and prints the service's `KEY@ADDRESS` to pin. `--dry-run` prints every command and changes nothing.
+## 11. Decisions for the user
 
-## 8. Interfaces
+1. **The domain:** `kanna.build`'s DNS moves from GoDaddy to Cloudflare (free plan), for `cloud.kanna.build` and `cloud-staging.kanna.build`. **Decided** by the user, 10 Dec 2026.
+2. **Sign-in:** Apple and GitHub, passkeys later. **Decided** by the user, 10 Dec 2026.
+3. **The relay host:** the e2-micro in Iowa, for now ([cloud relays §1](cloud-relays.md#1-the-relay-host)). **Decided** by the user, 10 Dec 2026.
+4. **Pairing by code through the directory:** dropped, as signing in replaces it (§10).
+5. **The design:** approved by the user, 11 Dec 2026, with a Worker you can run locally as the first thing built (§7).
 
-| Command | Does |
-|---|---|
-| `kanna cloud join EMAIL` | asks for a code, prompts for it, keeps the account key in the Keychain |
-| `kanna cloud` | the account's email, its devices (this one marked), its Cloud tasks |
-| `kanna cloud leave` | this Mac leaves the account; refused (`busy`) while any of the account's VMs takes its streams |
-| `kanna task new NAME [MESSAGE] --cloud` | `no_account` until this Mac has joined |
-| `kanna-cloud serve [--config FILE]` | the service |
+## 12. Rejected
 
-| Request (`kanna-cloud/1`) | Answer |
-|---|---|
-| `join {email}` | `{sent}`; `too_soon` |
-| `confirm {email, code, key}` | `{account}`; `bad_code`, `expired` |
-| `account {key}` | `{email, devices, tasks}` |
-| `task {key, task}` | `{vm, addrs, voucher}`; `failed` with why |
-| `vouchers {key}` | `{vouchers: [{task, vm, addrs, voucher}], withdrawn: [vm]}` |
-| `release {key, task}` | `{released}`; any device of the task's account |
-| `leave {key}` | `{left}` |
-
-Every request but `join` and `confirm` refuses with `signed_out` when the key or its device doesn't match.
-
-| Code | |
-|---|---|
-| `crates/kanna-net/src/cloud.rs` | the `kanna-cloud/1` link: the service's endpoint, a request from a daemon, the pin |
-| `crates/kanna-cloud/src/service.rs` | accounts, codes, VMs, vouchers, behind a `Backend` (hosts, or a program) and a `Mail` |
-| `crates/kanna-daemon/src/cloud.rs` | the account key, the pin, the `cloud` command |
-| `crates/kanna-daemon/src/tasks/cloud.rs` | a Cloud task asked for, vouched, polled, released |
-| `scripts/cloud/deploy-service.sh`, `mail-resend.sh` | §7 |
-
-## 9. Limits
-
-- A Mac that joins after a VM was made doesn't reach that VM.
-- A lost Mac can't be put off the account from another Mac yet: its key and device stay good until it leaves.
-- Every VM runs the service's one tarball, so a Mac on another protocol can't link to it ([versions](machine-versions.md)).
-- A restart of the service while it makes a VM loses that request: the task stops on the Mac saying why, and the half-made VM is left for `kanna-cloud release`.
-- Only the asking Mac takes the branch home; another Mac's Done is sent to the VM, which still sends the branch to the Mac that asked.
-- The service is one process: while it's down, `--cloud` fails with `unreachable` and vouchers aren't renewed (a week's grace).
-- LAN only, as in [the Prototype §5](cloud-prototype.md#5-the-door).
+- **`kanna-cloud serve` at home (V1's option C):** one machine behind the home router, reachable only on the LAN or through relays, with sudo on r720-1; the user asked for a proper backend.
+- **Units on the e2-micro beside the relay:** a hand-run server to patch and back up, and an internet-facing box that would hold accounts.
+- **An iroh link to a Worker:** Workers take no UDP.
+- **Emailed codes (V1):** whoever reads the mailbox signs in, codes can be phished, and the service needs a mail sender and its own lockouts.
+- **Passwords:** a reset falls back to email anyway, reused passwords leak in from other sites, and holding their hashes, lockouts and second factors is Kanna's burden.
+- **A token in builds for the relay:** it would be public; the relay asks the Worker about each key instead.

@@ -93,9 +93,9 @@ A voucher lasts 7 days and is checked on every stream. The VM's `device.key` spe
 | The real shape | Here | Slice that replaces it |
 |---|---|---|
 | The service takes the request and provisions | your daemon runs `kanna-cloud` | V1, **built**: [`kanna-cloud serve`](cloud-service.md) |
-| Cloud's key, pinned in each build | `cloud.key` in your config | V1, **built**: [pinned per build](cloud-service.md#4-the-link-to-the-service) |
-| Accounts and sign-in | one account, `owner`, whose only device is the Mac that asked | V1, **built**: [accounts by emailed code](cloud-service.md#3-accounts) |
-| Cloud withdraws the voucher | your daemon drops it, after the release | V1, **built**: [vouchers](cloud-service.md#5-vouchers) |
+| Cloud's key, pinned in each build | `cloud.key` in your config | V1, **built**: [pinned per build](cloud-service-v1.md#4-the-link-to-the-service) |
+| Accounts and sign-in | one account, `owner`, whose only device is the Mac that asked | V1, **built**: [accounts by emailed code](cloud-service-v1.md#3-accounts) |
+| Cloud withdraws the voucher | your daemon drops it, after the release | V1, **built**: [vouchers](cloud-service-v1.md#5-vouchers) |
 | Relays, the VM dialling out | a door on the host, LAN only | V2 |
 
 Since V1, §1's setup and §6's `cloud.host`, `cloud.key`, `cloud.command`, `cloud.tarball` and `cloud.agents` are gone: a Mac joins with `kanna cloud join EMAIL`, and the service's `serve.json` names the host, tarball and agents.

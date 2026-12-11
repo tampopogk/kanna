@@ -1,0 +1,74 @@
+# Kanna Cloud: Relays
+
+**Status:** **proposed** (10 Dec 2026, for review), replacing the V2 design built on branch `cloud-v2-vms` (a gate process and an open relay for the service, §7) · **Part of:** [Kanna Cloud §7](kanna-cloud.md#7-directory-and-relays) · **Beside:** [the service](cloud-service.md) · **Builds on:** [your relay](remote-terminals.md#3-your-relay) · **Order:** [build order](machines-build-order.md#kanna-cloud)
+
+Kanna's relay carries traffic between an account's devices when they can't reach each other directly, and in the second incarnation between a device and its task's VM. It forwards ciphertext, and admits only keys [the service](cloud-service.md) knows, asking it about each one. It runs on a host of its own: a relay needs long-lived connections and UDP, which Cloudflare Workers can't serve.
+
+## Contents
+
+1. [The relay host](#1-the-relay-host)
+2. [Who it admits](#2-who-it-admits)
+3. [How devices use it](#3-how-devices-use-it)
+4. [What a VM reaches](#4-what-a-vm-reaches)
+5. [Deploying](#5-deploying)
+6. [Tested](#6-tested)
+7. [Rejected](#7-rejected)
+
+## 1. The relay host
+
+```mermaid
+flowchart LR
+    D1["a device"] -->|"TLS, its key"| R["iroh-relay<br/>relay.kanna.build:8445 · UDP 7844"]
+    D2["another device"] --> R
+    R -->|"POST /v1/relay/admit<br/>X-Iroh-Endpoint-Id, bearer"| W["the service (Worker)"]
+```
+
+- **The host:** the e2-micro that already runs `relay.kanna.build`. Kanna's relay is a second iroh-relay beside yours on it: TCP 8445, and UDP 7844 for QUIC address discovery. It reuses the host's certificate.
+- **It stays in Iowa for now** (the user, 10 Dec 2026): relayed from Japan a keystroke takes ~320 ms ([remote terminals §4](remote-terminals.md#4-echo-delay)), and most links go direct once hole punching works. More relays later are more hosts with the same config; iroh picks the nearest as home. Cloudflare has no host for it: Containers are reached only through a Worker, with no UDP.
+- **Staging and production** each get their own relay port and bearer token, and ask their own channel's Worker.
+- **The host holds** the TLS certificate and the bearer token for the Worker, and no account, key list or Cloud secret.
+
+## 2. Who it admits
+
+For each key that connects, iroh-relay's `access.http` POSTs to the Worker with `X-Iroh-Endpoint-Id` and a bearer token, and admits the key on `200 true` ([iroh-relay](https://docs.rs/iroh-relay/latest/iroh_relay/server/enum.Access.html)). Tailscale's `derper --verify-client-url` works the same way. The relay authenticates the key in its handshake, so the key alone is enough and no token ships in builds.
+
+The Worker answers `true` for:
+
+- a device on any account;
+- an app key a device reported in the last 30 days;
+- in the second incarnation, a VM that exists, from just before it dials out until it is released.
+
+A removed device is refused at its next connection. Its open connection lasts until it drops, but its peers drop it from their pairings at once ([the service §3](cloud-service.md#3-accounts-and-devices)), so it reaches no one. If the relay can't reach the Worker, it refuses everyone. Devices on one LAN, or with a direct path, still reach each other.
+
+## 3. How devices use it
+
+- **A device with no relay of its own** makes Kanna's relay its home once signed in, and its peers learn that from the service's device list.
+- **A device with your own relay** keeps it as home, and reaches others at Kanna's relay when it needs to.
+- **iroh moves to a direct path** by itself when hole punching works.
+
+## 4. What a VM reaches
+
+This is for the second incarnation. A VM's network is the tenant network of [how Kanna provisions §1](cloud-vms.md#1-the-host), enforced on the host for IPv4 and IPv6. It needs no rule for the relay.
+
+| | Reaches |
+|---|---|
+| **Out, allowed** | any public address: Kanna's relay (TCP 8445, UDP 7844), UDP to a device's public address for a direct path, and git, packages and the agents' APIs |
+| **Out, dropped** | private, link-local, multicast and reserved ranges: the LAN, the router, the iDRAC, the host, the bridge's gateway, other VMs, the host's Incus API |
+| **In** | nothing: no ingress rule and no network forward, since the door is gone; replies to the VM's own flows pass as established |
+
+`scripts/cloud/check-egress.sh`, run on a host, checks each row. It hasn't run on r720-1 yet.
+
+## 5. Deploying
+
+`scripts/cloud/deploy-relay.sh staging|production [--dry-run]` installs the relay's unit and config on the host over `gcloud compute ssh`, with the Worker's URL and the bearer token, and opens its ports. It needs your gcloud login, so you run it or approve it. It replaces the branch's `deploy-edge.sh`, without the gate and the service's relay.
+
+## 6. Tested
+
+To build: the relay test in `cargo test -p kanna --test machines_cloud` runs a real iroh-relay whose access check calls the local Worker (`cf dev`, [the service §7](cloud-service.md#7-testing-without-cloudflare)). It checks that a device on the account is admitted, and that a device removed or never added is refused.
+
+## 7. Rejected
+
+- **The gate**, built on the branch: a process beside the relay that held the key list the service at home pushed to it. With the service hosted, the relay asks the service directly, which saves a process and a copy of the list.
+- **An open relay for the service:** Macs reached the service through it. The service now speaks HTTPS.
+- **A relay on Workers:** Workers have no UDP, and iroh-relay is a long-lived server.
+- **n0's hosted relays:** possible later as extra regions, but their access control would need to call the Worker too.
