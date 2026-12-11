@@ -63,7 +63,7 @@ This is for VMs for tasks. A VM's network is the tenant network of [how Kanna pr
 
 **Built:** `sudo scripts/machines/relay-setup.sh --cert FILE --key FILE --https-port 8445 --quic-port 7844 --name kanna-cloud-relay --admit https://cloud.kanna.build/v1/relay/admit --admit-token-file FILE` installs Kanna's relay as its own systemd unit beside yours, with the same binary, sandbox and certificate renewal; its config has `access.http` in place of the shared token. Staging is the same with its own name, ports, URL and token.
 
-**To build:** `scripts/cloud/deploy-relay.sh staging|production [--dry-run]`, which runs that on the host over `gcloud compute ssh`, makes the bearer token and sets the same token as the Worker's `RELAY_TOKEN`, and opens the ports. It needs your gcloud and Cloudflare logins, so you run it or approve it, after the Worker is deployed.
+**Deploying it:** `scripts/cloud/deploy-relay.sh staging|production [--dry-run]` runs that on the host over `gcloud compute ssh`, with your relay's certificate (read from `kanna-relay.service`), production on TCP 8445 and UDP 7844, staging on 8446 and 7845. It keeps the host's bearer token or makes one, sets the same token as the Worker's `RELAY_TOKEN`, and opens the ports (firewall rule `kanna-cloud-relay-CHANNEL`, tag `kanna-relay`). It needs your gcloud and Cloudflare logins, and the Worker deployed first. `--dry-run` prints the steps; it has run for staging, a real deploy hasn't.
 
 ## 6. Tested
 
