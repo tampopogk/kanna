@@ -397,6 +397,10 @@ impl Node {
         crate::cloud::ask(&self.0.endpoint, pin, request, wait).await
     }
 
+    pub fn worker(&self, url: &str) -> Result<crate::worker::Service, Failure> {
+        crate::worker::Service::new(url, self.0.secret.clone())
+    }
+
     pub fn vouched(&self) -> Vec<(String, String, u64)> {
         self.state().vouched.iter().map(|(key, v)| (key.clone(), v.task.clone(), v.expires)).collect()
     }

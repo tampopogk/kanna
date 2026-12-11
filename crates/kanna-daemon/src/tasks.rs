@@ -1883,6 +1883,9 @@ impl Tasks {
         }
         self.sync_vms();
         self.cloud_vouchers();
+        if let Some(link) = self.cloud.borrow().clone() {
+            link.report();
+        }
         self.resend_transfers();
         self.release_again();
         self.publish_roles();

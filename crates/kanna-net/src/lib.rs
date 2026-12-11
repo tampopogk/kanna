@@ -8,6 +8,7 @@ pub mod pair;
 pub mod phone;
 pub mod protocol;
 pub mod voucher;
+pub mod worker;
 
 pub use iroh::SecretKey;
 pub use bonjour::SERVICE as BONJOUR_SERVICE;

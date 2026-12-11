@@ -74,11 +74,8 @@ impl Tasks {
             return responder.reply(Err(bad("a task needs its repo")));
         }
         let Some(link) = self.cloud.borrow().clone() else { return responder.reply(Err(KmuxError::new("no_cloud", "this build of Kanna names no Kanna Cloud service"))) };
-        if link.service().is_none() {
-            return responder.reply(Err(KmuxError::new("no_cloud", "this build of Kanna names no Kanna Cloud service")));
-        }
-        if link.signed().is_none() {
-            return responder.reply(Err(KmuxError::new("no_account", "this Mac hasn't joined Kanna Cloud: kanna cloud join EMAIL")));
+        if link.vms().is_none() {
+            return responder.reply(Err(KmuxError::new("no_cloud_vms", "Cloud tasks come back with Kanna Cloud's VMs; for now Kanna Cloud only signs your machines in")));
         }
         if args.get("after").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
             return responder.reply(Err(bad("a Cloud task starts at once, so it can't wait for others (--after)")));
@@ -156,7 +153,7 @@ impl Tasks {
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Provisioned(id));
         let events = self.events.clone();
-        link.ask(json!({ "action": "task", "task": saved.task }), crate::cloud::MAKE_WAIT, Box::new(move |reply| {
+        link.ask_vms(json!({ "action": "task", "task": saved.task }), crate::cloud::MAKE_WAIT, Box::new(move |reply| {
             let _ = events.send(Event::Replica { token, reply: reply_of(reply) });
         }));
     }
@@ -164,7 +161,7 @@ impl Tasks {
     pub(super) fn provisioned(self: &Rc<Self>, id: String, reply: Result<Value, String>) {
         let Some(mut saved) = transfer::saved(&self.db, &id) else { return };
         let task = saved.task.clone();
-        let pinned = self.cloud.borrow().as_ref().and_then(|link| link.service().map(|pin| pin.key)).unwrap_or_default();
+        let pinned = self.cloud.borrow().as_ref().and_then(|link| link.vms().map(|pin| pin.key)).unwrap_or_default();
         let vouched = reply.and_then(|made| {
             let name = format!("cloud-{}", task.trim_start_matches(db::TASK));
             let key = match self.vouch.borrow().as_ref() {
@@ -227,7 +224,7 @@ impl Tasks {
         self.alter(&saved.task, Change::new("stopped").by(Some("daemon")).with("why", json!(why)), |e| e.stopped = Some(format!("didn't start on the cloud: {why}")));
         if saved.doc.get("base").is_some() {
             if let Some(link) = self.cloud.borrow().clone() {
-                link.ask(json!({ "action": "release", "task": saved.task }), crate::cloud::ASK_WAIT, Box::new(|_| {}));
+                link.ask_vms(json!({ "action": "release", "task": saved.task }), crate::cloud::ASK_WAIT, Box::new(|_| {}));
             }
         }
     }
@@ -519,7 +516,7 @@ impl Tasks {
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Released(row.task.clone()));
         let events = self.events.clone();
-        link.ask(json!({ "action": "release", "task": row.task }), crate::cloud::MAKE_WAIT, Box::new(move |reply| {
+        link.ask_vms(json!({ "action": "release", "task": row.task }), crate::cloud::MAKE_WAIT, Box::new(move |reply| {
             let _ = events.send(Event::Replica { token, reply: reply_of(reply) });
         }));
     }
@@ -540,7 +537,7 @@ impl Tasks {
 
     pub(super) fn cloud_vouchers(&self) {
         let Some(link) = self.cloud.borrow().clone() else { return };
-        if link.service().is_none() || link.signed().is_none() || self.vouchers_at.get().is_some_and(|at| at.elapsed() < vouchers_every()) {
+        if link.vms().is_none() || self.vouchers_at.get().is_some_and(|at| at.elapsed() < vouchers_every()) {
             return;
         }
         self.vouchers_at.set(Some(Instant::now()));
@@ -548,7 +545,7 @@ impl Tasks {
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Vouchers);
         let events = self.events.clone();
-        link.ask(json!({ "action": "vouchers" }), crate::cloud::ASK_WAIT, Box::new(move |reply| {
+        link.ask_vms(json!({ "action": "vouchers" }), crate::cloud::ASK_WAIT, Box::new(move |reply| {
             let _ = events.send(Event::Replica { token, reply: reply_of(reply) });
         }));
     }
@@ -558,7 +555,7 @@ impl Tasks {
             Ok(reply) => reply,
             Err(why) => return log!("kanna-daemon: no vouchers from Kanna Cloud: {why}"),
         };
-        let pinned = self.cloud.borrow().as_ref().and_then(|link| link.service().map(|pin| pin.key)).unwrap_or_default();
+        let pinned = self.cloud.borrow().as_ref().and_then(|link| link.vms().map(|pin| pin.key)).unwrap_or_default();
         let held: HashMap<String, (String, u64)> = (self.vouched.borrow().as_ref().map(|vouched| vouched()).unwrap_or_default()).into_iter().map(|(key, task, expires)| (key, (task, expires))).collect();
         for withdrawn in strings(&reply, "withdrawn") {
             if held.contains_key(&withdrawn) {

@@ -2175,6 +2175,8 @@ dependencies = [
  "kanna-build",
  "mdns-sd",
  "n0-future",
+ "reqwest",
+ "rustls",
  "serde_json",
  "sha2 0.10.9",
  "spake2",

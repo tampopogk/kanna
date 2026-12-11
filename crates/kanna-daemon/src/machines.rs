@@ -347,10 +347,18 @@ impl Machines {
         node.vouch(pinned, voucher, name, addrs).map_err(|failure| format!("{} [{}]", failure.message, failure.code))
     }
 
-    pub fn ask_cloud(&self, pin: kanna_net::cloud::Pin, request: Value, wait: std::time::Duration, done: crate::cloud::Done) {
+    pub fn ask_worker(&self, url: &str, method: &'static str, path: String, body: Option<Value>, done: crate::cloud::Done) {
         let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
-        let node = node.clone();
-        self.runtime.spawn(async move { done(node.ask_cloud(&pin, &request, wait).await) });
+        let service = match node.worker(url) {
+            Ok(service) => service,
+            Err(failure) => return done(Err(failure)),
+        };
+        self.runtime.spawn(async move { done(service.call(method, &path, body.as_ref()).await) });
+    }
+
+    pub fn whereabouts(&self) -> Option<Value> {
+        let status = self.node.as_ref().ok()?.status();
+        Some(json!({ "key": status["key"], "name": status["name"], "relay": status["home_relay"], "addrs": status["addrs"] }))
     }
 
     pub fn vouched(&self) -> Vec<(String, String, u64)> {
