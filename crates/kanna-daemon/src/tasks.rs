@@ -7913,6 +7913,49 @@ esac"#, protocol.display()));
     }
 
     #[test]
+    fn the_phone_shows_a_queued_task_in_the_merge_queue_with_its_stage_and_place_then_how_it_left() {
+        let (state, _core, db, tasks, queue) = merge_rig("phone");
+        rig_sh(&state, "git remote add origin https://example.com/phone-queue.git");
+        let repo = state.to_str().unwrap();
+        let project = identity(repo).unwrap();
+        let made = |args: Value| tasks.add(&args).map(|m| string(&m["task"], "id").unwrap().to_string()).unwrap();
+        let (a, b) = (made(json!({ "repo": repo, "name": "A" })), made(json!({ "repo": repo, "name": "B" })));
+        for (id, file) in [(&a, "a"), (&b, "b")] {
+            let folder = rig_start(&tasks, &state, id);
+            rig_sh(&folder, &format!("echo {file} >{file} && git add {file} && git commit -q -m {file}"));
+        }
+        let shown = |id: &str| tasks.shelf_here(&project).into_iter().find(|t| t["id"] == id).unwrap();
+        assert_eq!((shown(&a)["status"].as_str(), &shown(&a)["queue"]), (Some("stopped"), &Value::Null), "not queued yet");
+
+        let first = queue.add(&json!({ "task": a, "by": "user" })).unwrap();
+        let second = queue.add(&json!({ "task": b, "by": "user" })).unwrap();
+        let (qa, qb) = (shown(&a), shown(&b));
+        assert_eq!((qa["status"].as_str(), qa["desk"].as_str()), (Some("merging"), None), "in the merge queue, not a stopped task on the Shelf: {qa}");
+        assert_eq!((qa["queue"]["stage"].as_str(), qa["queue"]["position"].as_u64()), (Some("queued"), Some(1)), "{qa}");
+        assert_eq!((qb["queue"]["position"].as_u64(), qb["queue"]["after"].as_str()), (Some(2), Some("A")), "B is second, after A: {qb}");
+
+        let mut row = db.queued(true).unwrap().into_iter().find(|q| Some(q.id.as_str()) == first["queue"].as_str()).unwrap();
+        row.state = "testing".into();
+        row.doc["label"] = json!("resolving conflicts");
+        db.put_queued(&row).unwrap();
+        assert_eq!(shown(&a)["queue"]["stage"], "resolving conflicts", "the running stage's label");
+        row.doc["needs"] = json!("the resolver asked about shared.txt");
+        db.put_queued(&row).unwrap();
+        assert_eq!((shown(&a)["queue"]["stage"].as_str(), shown(&a)["queue"]["why"].as_str()), (Some("needs you"), Some("the resolver asked about shared.txt")));
+
+        queue.fail(second["queue"].as_str().unwrap(), "test failed", vec![]);
+        let failed = shown(&b);
+        assert_eq!((failed["status"].as_str(), failed["failed"].as_str(), &failed["queue"]), (Some("failed"), Some("test failed"), &Value::Null), "back on the Shelf, saying why: {failed}");
+
+        row.state = "landed".into();
+        db.put_queued(&row).unwrap();
+        tasks.landed(&a);
+        assert!(tasks.shelf_here(&project).iter().all(|t| t["id"] != a.as_str()), "A left the queue");
+        assert_eq!(tasks.done_lately(&project), (vec![json!("A")], vec![json!("A")]), "done, and landed");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
     fn a_failed_or_cancelled_merge_drops_the_claim_it_made_and_keeps_the_agent_s_own() {
         let (state, _core, _db, tasks, queue) = merge_rig("fail");
         let repo = state.to_str().unwrap();

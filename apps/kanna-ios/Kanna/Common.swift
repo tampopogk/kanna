@@ -12,6 +12,8 @@ extension Status {
         case .stopped: "Stopped"
         case .waiting: "Not started"
         case .blocked: "Blocked"
+        case .merging: "Merging"
+        case .failed: "Merge failed"
         }
     }
 }
@@ -29,6 +31,8 @@ struct Dot: View {
             case .stale, .conflicts: Circle().fill(K.machine)
             case .stopped, .waiting: Circle().strokeBorder(K.muted, lineWidth: 1.5)
             case .blocked: Circle().strokeBorder(K.muted, style: StrokeStyle(lineWidth: 1.5, dash: [1.5, 1.5]))
+            case .merging: Circle().strokeBorder(K.ok, lineWidth: 1.5).overlay(Circle().fill(K.ok).padding(2.5))
+            case .failed: Circle().fill(K.bad)
             }
         }
         .frame(width: 10, height: 10)

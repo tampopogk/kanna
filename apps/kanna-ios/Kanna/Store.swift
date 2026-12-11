@@ -555,6 +555,7 @@ final class Store {
         let shelf = shelves[id]
         repos[index].desks = shelf?.desks ?? []
         repos[index].done = shelf?.done ?? []
+        repos[index].landed = shelf?.landed ?? []
         repos[index].tasks = (shelf?.tasks ?? []).map { work($0, repo: id, machine: repos[index].plannerMachine) }
         repos[index].map = maps[id]?.subsystems ?? []
         let page = roundPages[id]
@@ -574,6 +575,8 @@ final class Store {
         item.branch = task.branch
         item.firstMessage = page?.task.message ?? task.message
         item.unreachable = task.unreachable == true
+        item.queue = task.queue
+        item.failed = task.failed
         item.picking = picking.contains(task.id)
         var thread: [Message] = (page?.thread ?? []).enumerated().map { index, line in
             let time = Self.clock.string(from: Date(timeIntervalSince1970: line.at))
@@ -619,7 +622,7 @@ final class Store {
     private static func receipt(_ line: ThreadLine, _ status: Status) -> Receipt {
         if line.read != nil { return .read }
         switch status {
-        case .waiting, .blocked, .stopped, .ready, .conflicts, .stale: return .waitingStart
+        case .waiting, .blocked, .stopped, .ready, .conflicts, .stale, .failed: return .waitingStart
         case .working, .needs: return .waitingTurn
         default: return .sent
         }
