@@ -85,17 +85,48 @@ export function send(request: Request): Promise<Response> {
 	return exports.default.fetch(request);
 }
 
-export async function browse(
+export class Browser {
+	private cookie: string | null = null;
+
+	constructor(readonly ip = "198.51.100.7") {}
+
+	async go(
+		method: "GET" | "POST",
+		path: string,
+		fields?: Record<string, string>,
+	): Promise<Response> {
+		const headers: Record<string, string> = {
+			"Content-Type": "application/x-www-form-urlencoded",
+			"CF-Connecting-IP": this.ip,
+		};
+		if (this.cookie) {
+			headers.Cookie = this.cookie;
+		}
+		const url = `${ORIGIN}${path}`;
+		const response =
+			method === "GET"
+				? await send(new Request(url, { redirect: "manual", headers }))
+				: await send(
+						new Request(url, {
+							method: "POST",
+							redirect: "manual",
+							body: new URLSearchParams(fields ?? {}).toString(),
+							headers,
+						}),
+					);
+		const set = response.headers.get("Set-Cookie");
+		if (set) {
+			this.cookie = set.split(";")[0];
+		}
+		return response;
+	}
+}
+
+export function browse(
 	method: "GET" | "POST",
 	path: string,
 	fields?: Record<string, string>,
 	ip = "198.51.100.7",
 ): Promise<Response> {
-	const headers = { "Content-Type": "application/x-www-form-urlencoded", "CF-Connecting-IP": ip };
-	const url = `${ORIGIN}${path}`;
-	if (method === "GET") {
-		return send(new Request(url, { redirect: "manual", headers }));
-	}
-	const body = new URLSearchParams(fields ?? {}).toString();
-	return send(new Request(url, { method: "POST", redirect: "manual", body, headers }));
+	return new Browser(ip).go(method, path, fields);
 }

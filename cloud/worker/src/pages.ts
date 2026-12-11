@@ -115,3 +115,12 @@ export function problem(title: string, message: string, status: number): Respons
 		status,
 	);
 }
+
+export function appleContinue(state: string, token: string): Response {
+	return page(
+		"Signed in with Apple",
+		`<h1>Signed in with Apple</h1>
+<p>One more step, in this browser.</p>
+<form method="post" action="/link/apple/done"><input type="hidden" name="state" value="${escape(state)}"><input type="hidden" name="id_token" value="${escape(token)}"><button class="primary" type="submit">Continue</button></form>`,
+	);
+}

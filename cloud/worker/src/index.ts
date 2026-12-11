@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import * as accounts from "./accounts.ts";
-import { same, sha256 } from "./bytes.ts";
+import { random, same, sha256 } from "./bytes.ts";
 import {
 	appleNonce,
 	fetchAppleKeys,
@@ -256,17 +256,45 @@ async function form(request: Request): Promise<URLSearchParams> {
 	return new URLSearchParams(await request.text());
 }
 
-async function finishSignIn(state: string, identity: Identity, url: URL): Promise<Response> {
+const COOKIE = "kanna_link";
+
+function cookie(request: Request): string | null {
+	for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
+		const [name, ...value] = part.trim().split("=");
+		if (name === COOKIE) {
+			return value.join("=");
+		}
+	}
+	return null;
+}
+
+function expired(): Response {
+	return pages.problem(
+		"The code has expired",
+		"Run kanna cloud join on the device again for a new code.",
+		410,
+	);
+}
+
+async function owned(request: Request, state: string): Promise<links.Link | Response> {
 	const link = await links.byState(env.DB, state, seconds());
 	if (!link) {
+		return expired();
+	}
+	const secret = cookie(request);
+	if (!link.browser || !secret || !same(await sha256(secret), link.browser)) {
 		return pages.problem(
-			"The code has expired",
-			"Run kanna cloud join on the device again for a new code.",
-			410,
+			"Open this in your own browser",
+			"Signing in to add a device works only in the browser where its code was typed. Type the code here to start again.",
+			403,
 		);
 	}
-	await links.signedIn(env.DB, state, identity);
-	return Response.redirect(`${url.origin}/link/confirm?state=${state}`, 303);
+	return link;
+}
+
+async function finishSignIn(link: links.Link, identity: Identity, url: URL): Promise<Response> {
+	await links.signedIn(env.DB, link.state, identity);
+	return Response.redirect(`${url.origin}/link/confirm?state=${link.state}`, 303);
 }
 
 async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> {
@@ -306,14 +334,29 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 				"That code isn't right, or it has expired. Check the device for its code.",
 			);
 		}
-		return pages.chooseSignIn(link, now, providers);
+		const secret = random(32);
+		await links.bindBrowser(env.DB, link.state, await sha256(secret));
+		const response = pages.chooseSignIn(link, now, providers);
+		const secure = url.protocol === "https:" ? "; Secure" : "";
+		response.headers.append(
+			"Set-Cookie",
+			`${COOKIE}=${secret}; Path=/link; HttpOnly; SameSite=Lax; Max-Age=${links.LINK_SECONDS}${secure}`,
+		);
+		return response;
 	}
 	if (path === "/link/test" && request.method === "POST" && providers.test) {
 		const given = await form(request);
-		return finishSignIn(given.get("state") ?? "", testIdentity(given.get("name") ?? ""), url);
+		const link = await owned(request, given.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		return finishSignIn(link, testIdentity(given.get("name") ?? ""), url);
 	}
 	if (path === "/link/github" && request.method === "GET" && providers.github) {
-		const state = url.searchParams.get("state") ?? "";
+		const link = await owned(request, url.searchParams.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
 		const code = url.searchParams.get("code");
 		const redirect = `${url.origin}/link/github`;
 		if (!code) {
@@ -321,7 +364,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			to.search = new URLSearchParams({
 				client_id: env.GITHUB_CLIENT_ID,
 				redirect_uri: redirect,
-				state,
+				state: link.state,
 				allow_signup: "true",
 			}).toString();
 			return Response.redirect(to.toString(), 302);
@@ -331,45 +374,51 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			code,
 			{ redirect },
 		);
-		return finishSignIn(state, identity, url);
+		return finishSignIn(link, identity, url);
 	}
 	if (path === "/link/apple" && request.method === "GET" && providers.apple) {
-		const state = url.searchParams.get("state") ?? "";
+		const link = await owned(request, url.searchParams.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
 		const to = new URL("https://appleid.apple.com/auth/authorize");
 		to.search = new URLSearchParams({
 			client_id: env.APPLE_SERVICES_ID,
 			redirect_uri: `${url.origin}/link/apple`,
 			response_type: "code id_token",
 			response_mode: "form_post",
-			state,
-			nonce: await sha256(state),
+			state: link.state,
+			nonce: link.browser!,
 		}).toString();
 		return Response.redirect(to.toString(), 302);
 	}
 	if (path === "/link/apple" && request.method === "POST" && providers.apple) {
 		const given = await form(request);
-		const state = given.get("state") ?? "";
+		return pages.appleContinue(given.get("state") ?? "", given.get("id_token") ?? "");
+	}
+	if (path === "/link/apple/done" && request.method === "POST" && providers.apple) {
+		const given = await form(request);
+		const link = await owned(request, given.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
 		const identity = await verifyAppleToken(
 			given.get("id_token") ?? "",
 			[env.APPLE_SERVICES_ID],
-			await sha256(state),
+			link.browser!,
 			now,
 			fetchAppleKeys,
 		);
-		return finishSignIn(state, identity, url);
+		return finishSignIn(link, identity, url);
 	}
 	if (path === "/link/confirm") {
 		const state =
 			request.method === "POST"
 				? ((await form(request)).get("state") ?? "")
 				: (url.searchParams.get("state") ?? "");
-		const link = await links.byState(env.DB, state, now);
-		if (!link) {
-			return pages.problem(
-				"The code has expired",
-				"Run kanna cloud join on the device again for a new code.",
-				410,
-			);
+		const link = await owned(request, state);
+		if (link instanceof Response) {
+			return link;
 		}
 		if (!link.signed_in) {
 			return pages.chooseSignIn(link, now, providers);
@@ -384,7 +433,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			{ key: link.key, name: link.name, kind: link.kind },
 			now,
 		);
-		await links.confirmed(env.DB, state, account);
+		await links.confirmed(env.DB, link.state, account);
 		return pages.done(link);
 	}
 	return pages.problem("Not found", "There's no such page.", 404);

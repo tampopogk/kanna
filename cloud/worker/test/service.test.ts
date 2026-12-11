@@ -5,7 +5,7 @@ import { normal } from "../src/links.ts";
 import { remoteOf, WRONG_LIMIT } from "../src/remote.ts";
 import { message, sign } from "../src/sign.ts";
 import vectors from "./vectors.json";
-import { browse, Device, now, secretFromSeed, send } from "./device.ts";
+import { browse, Browser, Device, now, secretFromSeed, send } from "./device.ts";
 
 describe("signing requests", () => {
 	it("matches the shared test vector byte for byte", async () => {
@@ -148,7 +148,8 @@ describe("linking a machine with no app", () => {
 		expect(opened.body.url).toBe("http://localhost/link");
 		expect((await linux.call("POST", "/v1/link/poll")).body.status).toBe("pending");
 
-		const shown = await browse("POST", "/link", {
+		const mine = new Browser();
+		const shown = await mine.go("POST", "/link", {
 			code: opened.body.code.toLowerCase().replace("-", " "),
 		});
 		const page = await shown.text();
@@ -157,20 +158,43 @@ describe("linking a machine with no app", () => {
 		expect(page).toContain("Linux machine");
 		const state = page.match(/name="state" value="([0-9a-f]{64})"/)![1];
 
-		const signedIn = await browse("POST", "/link/test", { state, name: "frank" });
+		const signedIn = await mine.go("POST", "/link/test", { state, name: "frank" });
 		expect(signedIn.status).toBe(303);
 		expect(signedIn.headers.get("Location")).toBe(`http://localhost/link/confirm?state=${state}`);
-		const asked = await (await browse("GET", `/link/confirm?state=${state}`)).text();
+		const asked = await (await mine.go("GET", `/link/confirm?state=${state}`)).text();
 		expect(asked).toContain("Signed in as <strong>test:frank</strong>");
 		expect((await linux.call("POST", "/v1/link/poll")).body.status).toBe("pending");
 
-		const done = await browse("POST", "/link/confirm", { state });
+		const done = await mine.go("POST", "/link/confirm", { state });
 		expect(await done.text()).toContain("is on your Kanna Cloud account");
 		const polled = await linux.call("POST", "/v1/link/poll");
 		expect(polled.body).toMatchObject({ status: "joined" });
 		const account = await owner.call("GET", "/v1/account");
 		expect(account.body.devices.map((d: { name: string }) => d.name)).toEqual(["Studio", "r720-1"]);
-		expect((await browse("POST", "/link/confirm", { state })).status).toBe(410);
+		expect((await mine.go("POST", "/link/confirm", { state })).status).toBe(410);
+	});
+
+	it("works only in the browser that typed the code, so a sign-in link someone sends you can't add their machine", async () => {
+		const victim = await Device.make("Victim's Mac");
+		await victim.signIn("victim");
+		const theirs = await Device.make("their box", "linux");
+		const opened = await theirs.call("POST", "/v1/link", theirs.about());
+		const attacker = new Browser("203.0.113.9");
+		const page = await (await attacker.go("POST", "/link", { code: opened.body.code })).text();
+		const state = page.match(/name="state" value="([0-9a-f]{64})"/)![1];
+
+		const you = new Browser("198.51.100.20");
+		const signedIn = await you.go("POST", "/link/test", { state, name: "victim" });
+		expect(signedIn.status).toBe(403);
+		expect((await you.go("GET", `/link/confirm?state=${state}`)).status).toBe(403);
+		expect((await attacker.go("GET", `/link/confirm?state=${state}`)).status).toBe(200);
+		expect(await (await attacker.go("GET", `/link/confirm?state=${state}`)).text()).not.toContain(
+			"test:victim",
+		);
+		expect((await you.go("POST", "/link/confirm", { state })).status).toBe(403);
+		expect((await theirs.call("POST", "/v1/link/poll")).body.status).toBe("pending");
+		const account = await victim.call("GET", "/v1/account");
+		expect(account.body.devices).toHaveLength(1);
 	});
 
 	it("locks a network out after ten wrong codes, even for the right one", async () => {

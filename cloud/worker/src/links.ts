@@ -37,6 +37,7 @@ export type Link = {
 	expires: number;
 	signed_in: string | null;
 	account: string | null;
+	browser: string | null;
 };
 
 export async function open(
@@ -108,4 +109,8 @@ export async function confirmed(db: D1Database, state: string, account: string):
 
 export async function close(db: D1Database, key: string): Promise<void> {
 	await db.prepare("DELETE FROM links WHERE key = ?").bind(key).run();
+}
+
+export async function bindBrowser(db: D1Database, state: string, browser: string): Promise<void> {
+	await db.prepare("UPDATE links SET browser = ? WHERE state = ?").bind(browser, state).run();
 }
