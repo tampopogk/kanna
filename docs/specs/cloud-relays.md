@@ -61,11 +61,13 @@ This is for VMs for tasks. A VM's network is the tenant network of [how Kanna pr
 
 ## 5. Deploying
 
-`scripts/cloud/deploy-relay.sh staging|production [--dry-run]` installs the relay's unit and config on the host over `gcloud compute ssh`, with the Worker's URL and the bearer token, and opens its ports. It needs your gcloud login, so you run it or approve it. It replaces the branch's `deploy-edge.sh`, without the gate and the service's relay.
+**Built:** `sudo scripts/machines/relay-setup.sh --cert FILE --key FILE --https-port 8445 --quic-port 7844 --name kanna-cloud-relay --admit https://cloud.kanna.build/v1/relay/admit --admit-token-file FILE` installs Kanna's relay as its own systemd unit beside yours, with the same binary, sandbox and certificate renewal; its config has `access.http` in place of the shared token. Staging is the same with its own name, ports, URL and token.
+
+**To build:** `scripts/cloud/deploy-relay.sh staging|production [--dry-run]`, which runs that on the host over `gcloud compute ssh`, makes the bearer token and sets the same token as the Worker's `RELAY_TOKEN`, and opens the ports. It needs your gcloud and Cloudflare logins, so you run it or approve it, after the Worker is deployed.
 
 ## 6. Tested
 
-To build: the relay test in `cargo test -p kanna --test machines_cloud` runs a real iroh-relay whose access check calls the local Worker (`cf dev`, [the service §7](cloud-service.md#7-testing-without-cloudflare)). It checks that a device on the account is admitted, and that a device removed or never added is refused.
+The e2e scenario `cloud_relay` (`scripts/e2e/cloud.sh`) runs iroh-relay 1.4.1 in dev mode with `access.http` pointing at a local Worker ([the service §7](cloud-service.md#7-testing-without-cloudflare)), points a private instance at it, and checks that `kanna machine list` shows the relay refused while the machine is on no account, then connected once it joins. The binary is built once into `target/iroh-relay`.
 
 ## 7. Rejected
 
