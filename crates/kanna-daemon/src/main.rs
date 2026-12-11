@@ -589,21 +589,6 @@ fn run() -> Result<(), String> {
             }
         }));
     }
-    if let Some(machines) = &machines {
-        let vouching = Rc::downgrade(machines);
-        *tasks.vouch.borrow_mut() = Some(Box::new(move |pinned, voucher, name, addrs| {
-            let machines = vouching.upgrade().ok_or("the daemon is stopping")?;
-            machines.vouch(pinned, voucher, name, addrs).map(|vouched| vouched["key"].as_str().unwrap_or_default().to_string())
-        }));
-        let supplying = accounts.clone();
-        *tasks.supply.borrow_mut() = Some(Arc::new(move |key| supplying.supply_now(key)));
-        let withdrawing = Rc::downgrade(machines);
-        *tasks.unvouch.borrow_mut() = Some(Box::new(move |key| {
-            if let Some(machines) = withdrawing.upgrade() {
-                machines.withdraw_voucher(key);
-            }
-        }));
-    }
     {
         let build = kanna_build::Build::current();
         let dev = build.channel == kanna_build::Channel::Dev;
@@ -614,14 +599,8 @@ fn run() -> Result<(), String> {
             None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
         });
         let link = cloud::Link::new(url, call, Box::new(move || locating.as_ref().and_then(|m| m.upgrade()).and_then(|m| m.whereabouts())));
-        let busy = Rc::downgrade(&tasks);
-        *link.busy.borrow_mut() = Some(Box::new(move || busy.upgrade().map(|tasks| tasks.on_the_cloud()).unwrap_or_default()));
         link.install(&core);
         *tasks.cloud.borrow_mut() = Some(link);
-        if let Some(machines) = &machines {
-            let listing = Rc::downgrade(machines);
-            *tasks.vouched.borrow_mut() = Some(Box::new(move || listing.upgrade().map(|m| m.vouched()).unwrap_or_default()));
-        }
     }
     tasks.join();
     let moving = Rc::downgrade(&tasks);

@@ -1,16 +1,13 @@
 use kanna_mux::json::{json, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
-use kanna_net::cloud::Pin;
 use kanna_net::Failure;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const COMMAND: &str = "cloud";
-pub const ASK_WAIT: Duration = Duration::from_secs(30);
-pub const MAKE_WAIT: Duration = Duration::from_secs(8 * 60);
 const REPORT_EVERY: Duration = Duration::from_secs(60);
 const MAX_ADDRS: usize = 32;
 
@@ -18,7 +15,6 @@ pub type Done = Box<dyn FnOnce(Result<Value, Failure>) + Send>;
 pub type Call = Box<dyn Fn(&str, &'static str, String, Option<Value>, Done)>;
 pub type Whereabouts = Box<dyn Fn() -> Option<Value>>;
 pub type Located = Box<dyn Fn() -> Option<String>>;
-pub type Busy = Box<dyn Fn() -> Vec<String>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Joined {
@@ -36,7 +32,6 @@ pub struct Link {
     known: Known,
     reported: Cell<Option<Instant>>,
     reporting: Arc<Mutex<bool>>,
-    pub busy: RefCell<Option<Busy>>,
 }
 
 pub fn service_url(built: &str, dev: bool, own_config: &Path) -> Option<String> {
@@ -49,7 +44,7 @@ pub fn service_url(built: &str, dev: bool, own_config: &Path) -> Option<String> 
     kanna_net::worker::base(built)
 }
 
-pub fn failed(failure: Failure) -> String {
+fn failed(failure: Failure) -> String {
     format!("{} [{}]", failure.message, failure.code)
 }
 
@@ -72,21 +67,9 @@ fn kind() -> &'static str {
     if cfg!(target_os = "macos") { "mac" } else { "linux" }
 }
 
-fn no_vms() -> Failure {
-    Failure::new("no_cloud_vms", "Cloud tasks come back with Kanna Cloud's VMs; for now Kanna Cloud only signs your machines in")
-}
-
 impl Link {
     pub fn new(url: Located, call: Call, whereabouts: Whereabouts) -> Rc<Link> {
-        Rc::new(Link { url, call, whereabouts, known: Arc::new(Mutex::new(Joined::Unknown)), reported: Cell::new(None), reporting: Arc::default(), busy: RefCell::default() })
-    }
-
-    pub fn vms(&self) -> Option<Pin> {
-        None
-    }
-
-    pub fn ask_vms(&self, _request: Value, _wait: Duration, done: Done) {
-        done(Err(no_vms()))
+        Rc::new(Link { url, call, whereabouts, known: Arc::new(Mutex::new(Joined::Unknown)), reported: Cell::new(None), reporting: Arc::default() })
     }
 
     fn joined(&self) -> Joined {
@@ -176,10 +159,6 @@ impl Link {
                 }));
             }
             "leave" => {
-                let busy = self.busy.borrow().as_ref().map(|busy| busy()).unwrap_or_default();
-                if !busy.is_empty() {
-                    return responder.reply(Err(KmuxError::new("busy", format!("{} still on the cloud from this machine: finish {} first", busy.join(", "), if busy.len() == 1 { "it" } else { "them" }))));
-                }
                 let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
                 let me = here["key"].as_str().unwrap_or_default().to_string();
                 (self.call)(&url, "DELETE", format!("/v1/devices/{me}"), None, Box::new(move |reply| {
