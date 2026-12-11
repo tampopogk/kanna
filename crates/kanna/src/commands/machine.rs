@@ -142,7 +142,11 @@ pub fn show(request: &Value, reply: &Value) -> String {
             }
             out.push(format!("{} (this machine)  key {}  UDP port {}", reply["name"].as_str().unwrap_or("?"), reply["key"].as_str().unwrap_or("?"), reply["port"]));
             if let Some(relay) = reply["relay"].as_str() {
-                let state = if reply["home_relay"].as_str().is_some() { "connected" } else { "not connected yet" };
+                let state = match (reply["relay_connected"] == true, reply["relay_denied"].as_str()) {
+                    (true, _) => "connected".to_string(),
+                    (false, Some(why)) => format!("refused: {why}"),
+                    (false, None) => "not connected yet".to_string(),
+                };
                 out.push(format!("relay {relay} ({state})"));
             }
             let peers: Vec<&Value> = reply["peers"].as_array().map(|p| p.iter().filter(|p| p["me"] != true).collect()).unwrap_or_default();

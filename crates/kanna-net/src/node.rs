@@ -304,6 +304,9 @@ impl Node {
         let nearby: Vec<Value> = state.nearby.iter().map(|(key, n)| json!({ "key": key, "addrs": n.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "pairing": n.pairing })).collect();
         let offer = state.offer.as_ref().filter(|o| !o.used && Instant::now() < o.expires).map(|o| json!({ "code": o.code, "expires_in": o.expires.saturating_duration_since(Instant::now()).as_secs() }));
         let addrs: Vec<String> = self.0.endpoint.addr().ip_addrs().map(|a| a.to_string()).collect();
+        let homes = iroh::Watcher::get(&mut self.0.endpoint.home_relay_status());
+        let relay_connected = homes.iter().any(|home| home.is_connected());
+        let relay_denied = homes.iter().find_map(|home| home.auth_denied_reason().map(String::from));
         json!({
             "name": state.name,
             "key": me,
@@ -313,6 +316,8 @@ impl Node {
             "relay": state.relay.as_ref().map(|r| r.url.to_string()),
             "relay_token": state.relay.as_ref().is_some_and(|r| r.token.is_some()),
             "home_relay": self.0.endpoint.addr().relay_urls().next().map(|r| r.to_string()),
+            "relay_connected": relay_connected,
+            "relay_denied": relay_denied,
             "paired": state.log.is_some(),
             "log": state.log.as_ref().map(|l| l.id().to_string()),
             "broken": state.broken,
