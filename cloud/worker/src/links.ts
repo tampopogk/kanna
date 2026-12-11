@@ -112,5 +112,8 @@ export async function close(db: D1Database, key: string): Promise<void> {
 }
 
 export async function bindBrowser(db: D1Database, state: string, browser: string): Promise<void> {
-	await db.prepare("UPDATE links SET browser = ? WHERE state = ?").bind(browser, state).run();
+	await db
+		.prepare("UPDATE links SET browser = ?, signed_in = NULL WHERE state = ?")
+		.bind(browser, state)
+		.run();
 }

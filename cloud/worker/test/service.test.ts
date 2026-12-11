@@ -197,6 +197,27 @@ describe("linking a machine with no app", () => {
 		expect(account.body.devices).toHaveLength(1);
 	});
 
+	it("forgets a sign-in when the code is typed again, so another browser can't take it over", async () => {
+		const victim = await Device.make("Victim's Mac");
+		await victim.signIn("victim2");
+		const theirs = await Device.make("their other box", "linux");
+		const opened = await theirs.call("POST", "/v1/link", theirs.about());
+		const you = new Browser("198.51.100.21");
+		const page = await (await you.go("POST", "/link", { code: opened.body.code })).text();
+		const state = page.match(/name="state" value="([0-9a-f]{64})"/)![1];
+		expect((await you.go("POST", "/link/test", { state, name: "victim2" })).status).toBe(303);
+
+		const attacker = new Browser("203.0.113.10");
+		await attacker.go("POST", "/link", { code: opened.body.code });
+		const asked = await attacker.go("GET", `/link/confirm?state=${state}`);
+		expect(await asked.text()).not.toContain("test:victim2");
+		expect(await (await attacker.go("POST", "/link/confirm", { state })).text()).not.toContain(
+			"is on your Kanna Cloud account",
+		);
+		expect((await victim.call("GET", "/v1/account")).body.devices).toHaveLength(1);
+		expect((await you.go("POST", "/link/confirm", { state })).status).toBe(403);
+	});
+
 	it("locks a network out after ten wrong codes, even for the right one", async () => {
 		const linux = await Device.make("box", "linux");
 		const opened = await linux.call("POST", "/v1/link", linux.about());
