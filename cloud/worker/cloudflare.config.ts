@@ -4,12 +4,14 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 const channels = {
 	production: {
 		name: "kanna-cloud",
+		domain: "cloud.kanna.build",
 		database: "kanna-cloud",
 		audiences: "dev.kanna.app,dev.kanna.phone",
 		limits: "1001",
 	},
 	staging: {
 		name: "kanna-cloud-staging",
+		domain: "cloud-staging.kanna.build",
 		database: "kanna-cloud-staging",
 		audiences: "dev.kanna.app.staging,dev.kanna.phone",
 		limits: "1002",
@@ -22,6 +24,7 @@ export default defineConfig(({ mode }) => {
 		accountId: "23473e6a02ece0ef5ea87a6b832b8157",
 		worker: {
 			name: channel?.name ?? "kanna-cloud-dev",
+			domains: channel ? [channel.domain] : [],
 			compatibilityDate: "2026-12-08",
 			entrypoint,
 			exports: {

@@ -31,21 +31,8 @@ while [ $# -gt 0 ]; do
 done
 
 here="$(cd "$(dirname "$0")/../../cloud/worker" && pwd)"
+. "$(dirname "$0")/node.sh"
 cd "$here"
-
-if ! command -v node >/dev/null || ! node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit((a===22&&b>=23)||(a===24&&b>=22)||(a===26&&b>=12)||a>26?0:1)'; then
-	for nvm in "${NVM_DIR:-$HOME/.nvm}/nvm.sh" "$(brew --prefix nvm 2>/dev/null)/nvm.sh"; do
-		if [ -s "$nvm" ]; then
-			. "$nvm" >/dev/null
-			nvm use 26 >/dev/null 2>&1 || true
-			break
-		fi
-	done
-fi
-node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit((a===22&&b>=23)||(a===24&&b>=22)||(a===26&&b>=12)||a>26?0:1)' || {
-	echo "cf needs Node 22.23, 24.22 or 26.12 or newer; this is $(node -v 2>/dev/null || echo 'no node')" >&2
-	exit 1
-}
 
 if [ ! -x node_modules/.bin/cf ]; then
 	npm install --no-audit --no-fund
