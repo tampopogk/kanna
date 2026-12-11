@@ -2,7 +2,7 @@
 
 **Status:** **proposed** (10 Dec 2026, for review), replacing the V2 design built on branch `cloud-v2-vms` (a gate process and an open relay for the service, §7) · **Part of:** [Kanna Cloud §7](kanna-cloud.md#7-directory-and-relays) · **Beside:** [the service](cloud-service.md) · **Builds on:** [your relay](remote-terminals.md#3-your-relay) · **Order:** [build order](machines-build-order.md#kanna-cloud)
 
-Kanna's relay carries traffic between an account's devices when they can't reach each other directly, and in the second incarnation between a device and its task's VM. It forwards ciphertext, and admits only keys [the service](cloud-service.md) knows, asking it about each one. It runs on a host of its own: a relay needs long-lived connections and UDP, which Cloudflare Workers can't serve.
+Kanna's relay carries traffic between an account's devices when they can't reach each other directly, and, once there are VMs for tasks, between a device and its task's VM. It forwards ciphertext, and admits only keys [the service](cloud-service.md) knows, asking it about each one. It runs on a host of its own: a relay needs long-lived connections and UDP, which Cloudflare Workers can't serve.
 
 ## Contents
 
@@ -18,12 +18,13 @@ Kanna's relay carries traffic between an account's devices when they can't reach
 
 ```mermaid
 flowchart LR
-    D1["a device"] -->|"TLS, its key"| R["iroh-relay<br/>relay.kanna.build:8445 · UDP 7844"]
+    D1["a device"] -->|"a WebSocket over HTTPS,<br/>proving its key; inside it,<br/>end to end encrypted packets"| R["iroh-relay<br/>relay.kanna.build:8445 · UDP 7844"]
     D2["another device"] --> R
     R -->|"POST /v1/relay/admit<br/>X-Iroh-Endpoint-Id, bearer"| W["the service (Worker)"]
 ```
 
-- **The host:** the e2-micro that already runs `relay.kanna.build`. Kanna's relay is a second iroh-relay beside yours on it: TCP 8445, and UDP 7844 for QUIC address discovery. It reuses the host's certificate.
+- **The host:** the e2-micro that already runs `relay.kanna.build`. Kanna's relay is an iroh-relay on it at TCP 8445, with UDP 7844 for QUIC address discovery, reusing the host's certificate.
+- **One relay, not two** (decided 12 Dec 2026): the token relay already there ([your relay](remote-terminals.md#3-your-relay), 8444 and 7843) retires once your Macs, the Studio and the phone are signed in, since Kanna's relay then admits them all. An iroh-relay takes one admission rule, a shared token or asking the Worker, so keeping both would mean two processes for the same devices. Until then both run. Pointing a machine at a relay of your own with `kanna machine relay URL --token-file` stays, for people who run one.
 - **It stays in Iowa for now** (the user, 10 Dec 2026): relayed from Japan a keystroke takes ~320 ms ([remote terminals §4](remote-terminals.md#4-echo-delay)), and most links go direct once hole punching works. More relays later are more hosts with the same config; iroh picks the nearest as home. Cloudflare has no host for it: Containers are reached only through a Worker, with no UDP.
 - **Staging and production** each get their own relay port and bearer token, and ask their own channel's Worker.
 - **The host holds** the TLS certificate and the bearer token for the Worker, and no account, key list or Cloud secret.
@@ -36,7 +37,7 @@ The Worker answers `true` for:
 
 - a device on any account;
 - an app key a device reported in the last 30 days;
-- in the second incarnation, a VM that exists, from just before it dials out until it is released.
+- once there are VMs for tasks, a VM that exists, from just before it dials out until it is released.
 
 A removed device is refused at its next connection. Its open connection lasts until it drops, but its peers drop it from their pairings at once ([the service §3](cloud-service.md#3-accounts-and-devices)), so it reaches no one. If the relay can't reach the Worker, it refuses everyone. Devices on one LAN, or with a direct path, still reach each other.
 
@@ -48,7 +49,7 @@ A removed device is refused at its next connection. Its open connection lasts un
 
 ## 4. What a VM reaches
 
-This is for the second incarnation. A VM's network is the tenant network of [how Kanna provisions §1](cloud-vms.md#1-the-host), enforced on the host for IPv4 and IPv6. It needs no rule for the relay.
+This is for VMs for tasks. A VM's network is the tenant network of [how Kanna provisions §1](cloud-vms.md#1-the-host), enforced on the host for IPv4 and IPv6. It needs no rule for the relay.
 
 | | Reaches |
 |---|---|

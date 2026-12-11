@@ -2,13 +2,13 @@
 
 **Status:** **approved** (11 Dec 2026), being built on branch `cloud-sign-in`: the service moves to Cloudflare Workers. Built today: [Cloud V1](cloud-service-v1.md), `kanna-cloud serve` on r720-1, reached over iroh on the home LAN, which this replaces · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Beside:** [relays](cloud-relays.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Trust and device approval:** the task "Signing in to Kanna Cloud pairs your machines and your phone"
 
-Kanna Cloud's service is its control plane: accounts you sign in to with Apple or GitHub, each account's devices, where they are, and which keys Kanna's relay admits. It holds no traffic and no secret of yours: your machines talk to each other directly or through [a relay](cloud-relays.md), end to end encrypted. Its first use is signing in on several machines and the phone so they pair themselves; making VMs for tasks is the second incarnation (§9).
+Kanna Cloud's service is its control plane: accounts you sign in to with Apple or GitHub, each account's devices, where they are, and which keys Kanna's relay admits. It holds no traffic and no secret of yours: your machines talk to each other directly or through [a relay](cloud-relays.md), end to end encrypted. Its first use is signing in on several machines and the phone so they pair themselves; making VMs for tasks comes later (§9).
 
 It runs as a Cloudflare Worker, with D1 for its tables and Durable Objects where something must happen in one place, reached over HTTPS from anywhere. Relays can't run there, so they stay on a host of their own and ask the Worker who they admit.
 
 ## Contents
 
-1. [The split](#1-the-split)
+1. [Cloud architecture](#1-cloud-architecture)
 2. [Talking to the service](#2-talking-to-the-service)
 3. [Accounts and devices](#3-accounts-and-devices)
 4. [Storage](#4-storage)
@@ -16,15 +16,21 @@ It runs as a Cloudflare Worker, with D1 for its tables and Durable Objects where
 6. [Channels, secrets and deploying](#6-channels-secrets-and-deploying)
 7. [Testing without Cloudflare](#7-testing-without-cloudflare)
 8. [Cost](#8-cost)
-9. [The second incarnation](#9-the-second-incarnation)
+9. [Later: VMs for tasks](#9-later-vms-for-tasks)
 10. [What of V1 and V2 survives](#10-what-of-v1-and-v2-survives)
 11. [Decisions for the user](#11-decisions-for-the-user)
 12. [Rejected](#12-rejected)
 
-## 1. The split
+## 1. Cloud architecture
 
 ```mermaid
 flowchart LR
+    subgraph DEV["your devices"]
+        direction TB
+        PHONE["phone"]
+        MAC["Mac daemon"]
+        LINUX["Linux daemon"]
+    end
     subgraph CF["Cloudflare"]
         W["Worker: cloud.kanna.build<br/>accounts · devices · directory · admit"]
         D1[("D1")]
@@ -35,15 +41,12 @@ flowchart LR
     subgraph RH["relay host"]
         R["iroh-relay<br/>access.http"]
     end
-    MAC["Mac daemon"] -->|"HTTPS, signed"| W
-    PHONE["phone"] -->|"HTTPS, signed"| W
-    LINUX["Linux daemon"] -->|"HTTPS, signed"| W
-    R -->|"may this key in?"| W
-    MAC <-.->|"iroh, direct or relayed"| R
-    LINUX <-.-> R
+    DEV -->|"sign in, the account's devices,<br/>where each device is<br/>(HTTPS, signed by the device key)"| W
+    DEV <-.->|"terminals, tasks and files<br/>between your devices, when<br/>no direct path (iroh, encrypted)"| R
+    R -->|"is this device on an account?<br/>asked as each one connects<br/>(HTTPS, relay token)"| W
 ```
 
-The same split as Tailscale's and iroh's: a small control plane that only introduces keys, and relays that forward ciphertext ([Tailscale](https://tailscale.com/blog/how-tailscale-works): the coordination server and DERP; [iroh](https://docs.iroh.computer/concepts/relays): relays beside an HTTP discovery service). Tailscale's `derper --verify-client-url` asks an HTTP URL whether a node may connect, as iroh-relay's `access.http` asks the Worker here.
+Tailscale and iroh divide it the same way: a small control plane that only introduces keys, and relays that forward ciphertext ([Tailscale](https://tailscale.com/blog/how-tailscale-works): the coordination server and DERP; [iroh](https://docs.iroh.computer/concepts/relays): relays beside an HTTP discovery service). Tailscale's `derper --verify-client-url` asks an HTTP URL whether a node may connect, as iroh-relay's `access.http` asks the Worker here.
 
 - **Workers can't be an iroh endpoint:** they take HTTP and WebSockets, and inbound TCP only through Spectrum, never UDP ([connect handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/connect/)). So the service speaks HTTPS, and iroh stays between your devices.
 - **The relay needs a real host** for its long-lived connections and UDP QUIC address discovery ([cloud relays §1](cloud-relays.md#1-the-relay-host)).
@@ -75,7 +78,7 @@ How a new device is approved by one already signed in, and how the device list b
 - **Limits:** a wrong link code costs its remote (an IPv4 address or an IPv6 /64); 10 in an hour locks the remote out for an hour, counted exactly in a Durable Object (`Remote`). A WAF rate-limiting rule on the sign-in paths per IP, and the Rate Limiting binding on every request per key, shed floods first; both are per location and approximate ([rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)). Guessing passwords, lockouts and second factors are Apple's and GitHub's.
 - **A device joining is announced:** the account's other devices are told at their next poll (at once, once they're pushed to), and the Mac and the phone show it with its name, kind, approximate place and time, and a Remove button. Removing it takes it off the account and Kanna's relay. Kanna sends no mail; a notice by mail waits until it has a reason to send mail.
 - **Devices:** an account holds device keys, each with a name, a kind (`mac`, `linux`, `phone`) and what approved it (the identity signed in, for now). A device joining or leaving is one D1 batch, which is a transaction; a key is on one account at most, and signing in with another account's identity is refused (`other_account`) until it leaves.
-- **The relay's check:** the relay POSTs with `X-Iroh-Endpoint-Id` and the relay's bearer token; the Worker answers `true` for a device on any account, an app key a device reported in the last 30 days, and, in the second incarnation, a VM that exists. One indexed D1 read a connection.
+- **The relay's check:** the relay POSTs with `X-Iroh-Endpoint-Id` and the relay's bearer token; the Worker answers `true` for a device on any account, an app key a device reported in the last 30 days, and, once there are VMs for tasks, a VM that exists. One indexed D1 read a connection.
 
 ## 4. Storage
 
@@ -123,13 +126,13 @@ The Worker itself runs locally: `scripts/cloud/dev-worker.sh [--port 8790] [--re
 
 A thousand devices polling each minute is 43M requests a month: past the included 10M, about $9 more at $0.30 a million. Pushing through the account's Durable Object replaces most of that before it matters.
 
-## 9. The second incarnation
+## 9. Later: VMs for tasks
 
 VMs for tasks, later. The Worker takes the request and keeps the records; each VM host runs `kanna-cloud host`, which dials out to the Worker (a WebSocket to the host's Durable Object) and runs only named steps (`provision`, `release`, `list`). That is option A of the decision V1 made ([V1 §6, C now, A later](#12-rejected)), and no host takes an inbound connection. Vouchers are signed by Cloud's key, kept as a Worker secret and pinned in builds; VMs join Kanna's relay, admitted while they exist.
 
 ## 10. What of V1 and V2 survives
 
-| Commit | Incarnation 1 keeps | Moves to the Worker | Waits for incarnation 2 |
+| Commit | Signing in keeps | Moves to the Worker | Waits for VMs for tasks |
 |---|---|---|---|
 | V1 (`main`) | the CLI and app (`kanna cloud join`, `kanna cloud`), the daemon's poll | accounts and devices; the emailed code is dropped; `kanna-cloud serve` retires | provisioning, vouchers, `--cloud` |
 | `caf89284` kanna-net | Kanna's relay as a fallback home (`set_cloud_relay`), `publication`, `learn`, app keys | — | `Vouched.relay` |
@@ -139,7 +142,7 @@ VMs for tasks, later. The Worker takes the request and keeps the records; each V
 
 **Dropped:** the iroh link to the service (`kanna_net::cloud::Service`, pins with a relay), the gate as a process, the service's open relay, and pairing by code through the directory (`pair_wait`, `pair_dial`, `kanna machine pair LETTERS-CODE`), which signing in replaces; manual pairing on the LAN or with `--peer` stays for people with no account.
 
-**The split:** `cloud-v2-vms` keeps V2 whole as the second incarnation's starting point; incarnation 1 is built on `cloud-sign-in`, from main, with only the first column, so it merges without VM code.
+**Two branches:** `cloud-v2-vms` keeps V2 whole as the starting point for VMs for tasks; signing in is built on `cloud-sign-in`, from main, with only the first column, so it merges without VM code. It also removes V1's VM code from main: `crates/kanna-cloud`, vouchers and tenancy in `kanna-net`, the daemon's Cloud tasks, `--cloud`, the app's VM rows, V1's scripts in `scripts/cloud/` and e2e `cloud_task`; VMs for tasks bring them back from `cloud-v2-vms`.
 
 ## 11. Decisions for the user
 

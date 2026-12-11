@@ -1,6 +1,6 @@
 # Kanna Cloud: How Kanna Provisions
 
-**Status:** built in slice 9 (`crates/kanna-cloud`, `scripts/cloud/`), the R720 backend; vouchers and the door added by [the Prototype](cloud-prototype.md) · **Part of:** [Kanna Cloud §4](kanna-cloud.md#4-how-kanna-runs-it) · **After:** [installing a host](cloud-provisioning.md) · **Model:** [cloud-tenant-vms](../../references/prototypes/cloud-tenant-vms/README.md)
+**Status:** built in slice 9 (`crates/kanna-cloud`, `scripts/cloud/`), removed from main by `cloud-sign-in` until VMs for tasks ([§10](cloud-service.md#10-what-of-v1-and-v2-survives)), the R720 backend; vouchers and the door added by [the Prototype](cloud-prototype.md) · **Part of:** [Kanna Cloud §4](kanna-cloud.md#4-how-kanna-runs-it) · **After:** [installing a host](cloud-provisioning.md) · **Model:** [cloud-tenant-vms](../../references/prototypes/cloud-tenant-vms/README.md)
 
 `kanna-cloud` is Kanna's internal operator tool. It turns a host into somewhere Cloud tasks can run, makes the VM a Cloud task runs on with Kanna set up in it, and destroys it afterwards leaving nothing. It is a binary of its own, built from this repo and never shipped in Kanna.app or the Linux tarball: customers never run it, and nothing in their `kanna` reaches a host ([Cloud §1](kanna-cloud.md#1-rules)). Until the provisioning service exists (V1), the customer's daemon runs it for a `--cloud` task ([the Prototype](cloud-prototype.md)), and Kanna runs it by hand for anything else; the service then drives the same steps.
 

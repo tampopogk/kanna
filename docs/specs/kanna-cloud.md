@@ -1,6 +1,6 @@
 # Kanna Cloud
 
-**Status:** the [Prototype](cloud-prototype.md) and [the service on r720-1](cloud-service-v1.md) are built; [the hosted service](cloud-service.md) and [relays](cloud-relays.md) are proposed (10 Dec 2026); the rest is planned · **Beside:** [the customer's own machines](machines.md) · **Parts:** [the Prototype](cloud-prototype.md), [the service](cloud-service.md), [installing a host](cloud-provisioning.md), [how Kanna provisions](cloud-vms.md), [build Macs](build-macs.md), [build Mac isolation](build-mac-isolation.md) · **Order:** [build order](machines-build-order.md#kanna-cloud)
+**Status:** the [Prototype](cloud-prototype.md) and [the service on r720-1](cloud-service-v1.md) were built and are removed from main by `cloud-sign-in`; [the hosted service](cloud-service.md) and [relays](cloud-relays.md) are proposed (10 Dec 2026); the rest is planned · **Beside:** [the customer's own machines](machines.md) · **Parts:** [the Prototype](cloud-prototype.md), [the service](cloud-service.md), [installing a host](cloud-provisioning.md), [how Kanna provisions](cloud-vms.md), [build Macs](build-macs.md), [build Mac isolation](build-mac-isolation.md) · **Order:** [build order](machines-build-order.md#kanna-cloud)
 
 **Kanna Cloud is Kanna's product:** a paid service that runs work for its customers on Kanna's servers. A customer uses it from Kanna itself (the app and the `kanna` CLI), signed in to a Cloud account. **They see only tasks:** any task can run on the cloud instead of on one of their machines, and Kanna provisions whatever it runs on. Hosts, VMs and their records are Kanna's internal business, run with Kanna's own tool, `kanna-cloud`, which no customer installs.
 
@@ -34,12 +34,12 @@ It is open source like the rest of Kanna. **A self-hosted Kanna Cloud is the sam
 
 ## Prototype stage
 
-**Two incarnations** (the user, 10 Dec 2026):
+**Two parts, in this order** (decided 10 Dec 2026):
 
 1. **Signing in pairs your machines:** sign in on several machines and the phone with one account and they are each other's machines, from any network, with no pairing code. It needs [the service](cloud-service.md) on Cloudflare and [Kanna's relay](cloud-relays.md), and no VM.
 2. **VMs for your tasks:** everything below about Cloud tasks, on hosts like r720-1, reached through the same service and relay.
 
-The first stage you can try ([the Prototype](cloud-prototype.md), Cloud V0): `kanna task new … --cloud` makes a VM on r720-1, in this spec's shape: a link from the customer's daemon to the VM with a voucher for that one task (§6), the repo and branch as bundles (§5), the VM never in their peer log and holding no git credential.
+The first stage built ([the Prototype](cloud-prototype.md), Cloud V0, removed from main until VMs for tasks): `kanna task new … --cloud` makes a VM on r720-1, in this spec's shape: a link from the customer's daemon to the VM with a voucher for that one task (§6), the repo and branch as bundles (§5), the VM never in their peer log and holding no git credential.
 
 [The service on r720-1](cloud-service-v1.md) (V1) adds accounts by emailed code, the link to the service and vouchers for every Mac on the account; [the hosted service](cloud-service.md) and [relays](cloud-relays.md) replace it and take it off the LAN. Still to come: moving a task to the cloud (V3), the laptop closed (V4), the cloud Shelf (V5), the cloud planner (V6), placement (V7), and billing and quotas (V8). [The build order](machines-build-order.md#kanna-cloud) says what each slice adds.
 

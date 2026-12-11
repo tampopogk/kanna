@@ -1,6 +1,6 @@
 # Kanna Cloud: The Prototype
 
-**Status:** built (Cloud V0); its stand-ins for the service are replaced by [the service](cloud-service.md) (V1) · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Builds on:** [how Kanna provisions](cloud-vms.md), [task transfer](task-transfer.md), [the replicated Shelf](machine-tasks.md) · **Tested:** `cargo test -p kanna --test machines_cloud`, `-p kanna-net voucher`, `-p kanna-daemon transfer::`, e2e `cloud_task`
+**Status:** built (Cloud V0), removed from main by `cloud-sign-in` ([§10](cloud-service.md#10-what-of-v1-and-v2-survives)); its stand-ins for the service are replaced by [the service](cloud-service.md) (V1) · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Builds on:** [how Kanna provisions](cloud-vms.md), [task transfer](task-transfer.md), [the replicated Shelf](machine-tasks.md) · **Tested:** `cargo test -p kanna --test machines_cloud`, `-p kanna-net voucher`, `-p kanna-daemon transfer::`, e2e `cloud_task`
 
 The first Cloud stage you can try: `kanna task new … --cloud` on your Mac makes a VM on r720-1, the repo goes there as a bundle, the agent runs there, and the task sits on your Desk like any other. Done brings the branch home and destroys the VM.
 
