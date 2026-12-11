@@ -55,3 +55,42 @@ cloud_join() {
   [[ "$left" == "this machine has left Kanna Cloud" ]] || { echo "cloud_join: leave said: $left"; return 1; }
   [[ "$(kanna cloud)" == "not on Kanna Cloud: kanna cloud join" ]] || { echo "cloud_join: after leaving, kanna cloud said: $(kanna cloud)"; return 1; }
 }
+
+cloud_relay_binary() {
+  local relay="$repo_root/target/iroh-relay/bin/iroh-relay"
+  [[ -x "$relay" ]] || cargo install iroh-relay@1.4.1 --locked --features server --root "$repo_root/target/iroh-relay" >>"$out/iroh-relay-install.log" 2>&1 || { echo "couldn't build iroh-relay 1.4.1: $(tail -3 "$out/iroh-relay-install.log")"; return 1; }
+  echo "$relay"
+}
+
+scenario cloud_relay M4
+cloud_relay() {
+  local worker relay port token
+  relay="$(cloud_relay_binary)" || { echo "cloud_relay: $relay"; return 1; }
+  start_daemon || return 1
+  cloud_worker || return 1
+  token="$(grep '^RELAY_TOKEN=' "$repo_root/cloud/worker/.dev.vars" | cut -d= -f2-)"
+  [[ -n "$token" ]] || { echo "cloud_relay: no RELAY_TOKEN in cloud/worker/.dev.vars"; return 1; }
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+  (umask 077 && cat >"$KANNA_STATE_DIR/relay.toml" <<TOML
+enable_relay = true
+http_bind_addr = "127.0.0.1:$port"
+enable_quic_addr_discovery = false
+enable_metrics = false
+access.http.url = "$worker/v1/relay/admit"
+access.http.bearer_token = "$token"
+TOML
+)
+  "$relay" --dev -c "$KANNA_STATE_DIR/relay.toml" >>"$out/relay.log" 2>&1 &
+  check wait_for 20 curl -s -m 1 -o /dev/null "http://127.0.0.1:$port/" || { echo "cloud_relay: the relay didn't start: $(tail -3 "$out/relay.log")"; return 1; }
+
+  kanna machine relay "http://127.0.0.1:$port" >/dev/null || { echo "cloud_relay line $LINENO"; return 1; }
+  relayed() { kanna machine list | grep -q "relay http://127.0.0.1:$port/ ($1"; }
+  check wait_for 20 relayed refused || { echo "cloud_relay: a machine on no account wasn't refused: $(kanna machine list | grep relay)"; return 1; }
+
+  kanna cloud join --json >"$out/join.out" 2>&1 &
+  local joining=$!
+  check wait_for 20 grep -q '"code"' "$out/join.out" || { echo "cloud_relay: no code: $(cat "$out/join.out")"; return 1; }
+  check cloud_browser me "$(head -1 "$out/join.out" | field code)" relay || return 1
+  check wait_for 20 eval "! kill -0 $joining" || { echo "cloud_relay: join didn't finish: $(cat "$out/join.out")"; return 1; }
+  check wait_for 60 relayed connected || { echo "cloud_relay: the relay didn't let the joined machine in: $(kanna machine list | grep relay)"; return 1; }
+}
