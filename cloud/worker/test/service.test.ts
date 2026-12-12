@@ -180,6 +180,34 @@ describe("signing in from the app", () => {
 		expect((await phone.call("POST", "/v1/link/finish", { proof })).status).toBe(410);
 	});
 
+	it("hands the phone its proof on Kanna's own https address, which Apple ties to Kanna's apps", async () => {
+		const phone = await Device.make("phone on https", "phone");
+		const opened = await phone.call("POST", "/v1/link", {
+			...phone.about(),
+			app: true,
+			callback: "https",
+		});
+		expect(opened.body.callback).toBe("http://localhost/link/back");
+		const start = new URL(opened.body.start);
+		const mine = new Browser("198.51.100.31");
+		const page = await (await mine.go("GET", `${start.pathname}${start.search}`)).text();
+		const state = page.match(/name="state" value="([0-9a-f]{64})"/)![1];
+		const signedIn = await mine.go("POST", "/link/test", { state, name: "https" });
+		const back = new URL(signedIn.headers.get("Location")!);
+		expect(`${back.origin}${back.pathname}`).toBe("http://localhost/link/back");
+		expect((await mine.go("GET", `${back.pathname}${back.search}`)).status).toBe(400);
+		const finished = await phone.call("POST", "/v1/link/finish", {
+			proof: back.searchParams.get("proof"),
+		});
+		expect(finished.body).toMatchObject({ status: "joined" });
+
+		const association = await browse("GET", "/.well-known/apple-app-site-association");
+		expect(association.headers.get("Content-Type")).toBe("application/json");
+		expect(await association.json()).toEqual({
+			webcredentials: { apps: ["EA4J68749Z.build.kanna.app", "EA4J68749Z.dev.kanna.phone"] },
+		});
+	});
+
 	it("can't be entered by its code, and a start link someone sends you joins nothing", async () => {
 		const theirs = await Device.make("their phone", "phone");
 		const opened = await theirs.call("POST", "/v1/link", { ...theirs.about(), app: true });

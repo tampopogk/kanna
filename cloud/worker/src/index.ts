@@ -199,12 +199,13 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who.account) {
 			return refusal(409, "joined", "this device is already on a Kanna Cloud account");
 		}
-		const app = (who.body as { app?: unknown }).app === true;
+		const asked = who.body as { app?: unknown; callback?: unknown };
+		const app = asked.app !== true ? null : asked.callback === "https" ? "https" : "scheme";
 		const opened = await links.open(env.DB, device, place(request), now, app);
 		if (opened.ticket) {
 			return json({
 				start: `${url.origin}/link/app?ticket=${opened.ticket}`,
-				callback: APP_CALLBACK,
+				callback: app === "https" ? `${url.origin}${APP_RETURN}` : APP_CALLBACK,
 				expires: opened.expires,
 			});
 		}
@@ -291,6 +292,9 @@ async function form(request: Request): Promise<URLSearchParams> {
 
 const COOKIE = "kanna_link";
 const APP_CALLBACK = "kanna-cloud";
+const APP_RETURN = "/link/back";
+const APPLE_TEAM = "EA4J68749Z";
+const PHONE_APPS = ["build.kanna.app", "dev.kanna.phone"];
 
 function cookie(request: Request): string | null {
 	for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
@@ -340,10 +344,11 @@ async function finishSignIn(link: links.Link, identity: Identity, url: URL): Pro
 		return movedAway();
 	}
 	if (proof) {
-		return new Response(null, {
-			status: 303,
-			headers: { Location: `${APP_CALLBACK}://joined?proof=${proof}` },
-		});
+		const back =
+			link.callback === "https"
+				? `${url.origin}${APP_RETURN}?proof=${proof}`
+				: `${APP_CALLBACK}://joined?proof=${proof}`;
+		return new Response(null, { status: 303, headers: { Location: back } });
 	}
 	return Response.redirect(`${url.origin}/link/confirm?state=${link.state}`, 303);
 }
@@ -436,6 +441,13 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			`${COOKIE}=${secret}; Path=/link; HttpOnly; SameSite=Lax; Max-Age=${links.LINK_SECONDS}${secure}`,
 		);
 		return response;
+	}
+	if (path === APP_RETURN && request.method === "GET") {
+		return pages.problem(
+			"Open this in Kanna",
+			"This page finishes a sign-in Kanna started, and only Kanna can use it. If you didn't just sign in from Kanna, close it.",
+			400,
+		);
 	}
 	if (path === "/link/test" && request.method === "POST" && providers.test) {
 		const given = await form(request);
@@ -547,6 +559,11 @@ const worker: { fetch(request: Request, env: unknown, ctx: Ctx): Promise<Respons
 					);
 				}
 				return await browser(request, url, ctx);
+			}
+			if (url.pathname === "/.well-known/apple-app-site-association") {
+				return json({
+					webcredentials: { apps: PHONE_APPS.map((app) => `${APPLE_TEAM}.${app}`) },
+				});
 			}
 			if (url.pathname === "/") {
 				return json({ service: "kanna-cloud", link: `${url.origin}/link` });

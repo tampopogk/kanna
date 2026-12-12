@@ -40,6 +40,7 @@ export type Link = {
 	browser: string | null;
 	ticket: string | null;
 	proof: string | null;
+	callback: string | null;
 };
 
 export async function open(
@@ -47,7 +48,7 @@ export async function open(
 	device: NewDevice,
 	place: string | null,
 	now: number,
-	app = false,
+	app: "scheme" | "https" | null = null,
 ): Promise<{ code: string; expires: number; ticket: string | null }> {
 	const code = newCode();
 	const ticket = app ? random(32) : null;
@@ -56,7 +57,7 @@ export async function open(
 		db.prepare("DELETE FROM links WHERE key = ? OR expires < ?").bind(device.key, now),
 		db
 			.prepare(
-				"INSERT INTO links (code, state, key, name, kind, place, made, expires, ticket) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO links (code, state, key, name, kind, place, made, expires, ticket, callback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
 			.bind(
 				await sha256(normal(code)!),
@@ -68,6 +69,7 @@ export async function open(
 				now,
 				expires,
 				ticket ? await sha256(ticket) : null,
+				app,
 			),
 	]);
 	return { code, expires, ticket };

@@ -36,6 +36,9 @@ targets:
       path: Kanna/Kanna.entitlements
       properties:
         com.apple.developer.applesignin: [Default]
+        com.apple.developer.associated-domains:
+          - webcredentials:cloud.kanna.build
+          - webcredentials:cloud-staging.kanna.build
     postBuildScripts:
       - name: Version from the last tag
         script: exec "$SRCROOT/../../scripts/ios-version.sh"

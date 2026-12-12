@@ -112,8 +112,9 @@ final class Cloud {
         working = true
         defer { working = false }
         do {
-            let link = try await call("POST", "/v1/link", ["key": key, "name": name(), "kind": "phone", "app": true])
-            guard let start = link["start"] as? String, let scheme = link["callback"] as? String, var parts = URLComponents(string: start) else {
+            let link = try await call("POST", "/v1/link", ["key": key, "name": name(), "kind": "phone", "app": true, "callback": "https"])
+            guard let start = link["start"] as? String, let back = (link["callback"] as? String).flatMap(URL.init(string:)),
+                  back.scheme == "https", let host = back.host(), var parts = URLComponents(string: start) else {
                 throw Refused(code: "failed", message: "Kanna Cloud didn't give the phone a page to sign in on.")
             }
             parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "with", value: provider)]
@@ -124,8 +125,8 @@ final class Cloud {
             }
             let anchor = Anchor(window: window)
             self.anchor = anchor
-            let back: URL? = try await withCheckedThrowingContinuation { done in
-                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { url, error in
+            let returned: URL? = try await withCheckedThrowingContinuation { done in
+                let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: back.path())) { url, error in
                     if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
                         done.resume(returning: nil)
                     } else if let error {
@@ -141,7 +142,7 @@ final class Cloud {
                     done.resume(throwing: Refused(code: "failed", message: "The phone couldn't open Kanna Cloud's page."))
                 }
             }
-            if let back, let proof = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "proof" })?.value {
+            if let returned, let proof = URLComponents(url: returned, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "proof" })?.value {
                 _ = try await call("POST", "/v1/link/finish", ["proof": proof])
             }
         } catch let refused as Refused where refused.code == "expired" {
