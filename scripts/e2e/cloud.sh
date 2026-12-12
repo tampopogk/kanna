@@ -94,3 +94,30 @@ TOML
   check wait_for 20 eval "! kill -0 $joining" || { echo "cloud_relay: join didn't finish: $(cat "$out/join.out")"; return 1; }
   check wait_for 60 relayed connected || { echo "cloud_relay: the relay didn't let the joined machine in: $(kanna machine list | grep relay)"; return 1; }
 }
+
+scenario cloud_app M4
+cloud_app() {
+  local worker repo opened d
+  repo="$(e2e_repo cloud)" || { echo "cloud_app line $LINENO"; return 1; }
+  start_daemon || return 1
+  cloud_worker || return 1
+  start_app || return 1
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$2\"}}" | field "$1"; }
+  page() { raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"page\":\"$1\",\"window\":\"$d\"}}" >/dev/null; }
+  opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "cloud_app line $LINENO: $opened"; return 1; }
+  d="${BASH_REMATCH[1]}"
+  page Machines
+  check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == "Sign In…" ]]' || { echo "cloud_app: the Machines page doesn't offer signing in: $(desk cloud "$d")"; return 1; }
+
+  kanna cloud join --json >"$out/join.out" 2>&1 &
+  local joining=$!
+  check wait_for 20 grep -q '"code"' "$out/join.out" || { echo "cloud_app: no code: $(cat "$out/join.out")"; return 1; }
+  check cloud_browser me "$(head -1 "$out/join.out" | field code)" jerome || return 1
+  check wait_for 20 eval "! kill -0 $joining" || { echo "cloud_app: join didn't finish: $(cat "$out/join.out")"; return 1; }
+
+  page Desk
+  page Machines
+  check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == "Sign Out…" ]]' || { echo "cloud_app: the Machines page doesn't show the account: $(desk cloud "$d")"; return 1; }
+  [[ "$(desk cloud.text "$d")" == "Signed in with test:jerome · "*" (this Mac)" ]] || { echo "cloud_app: $(desk cloud.text "$d")"; return 1; }
+  sleep 0.5; snap "$d" cloud_app >/dev/null
+}

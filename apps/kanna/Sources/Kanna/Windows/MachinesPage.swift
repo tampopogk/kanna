@@ -22,8 +22,12 @@ final class MachinesPage: NSView {
     private let document = MachinesDocument()
     private var shown: [MachineRow]?
     private var phones: [String] = []
+    private var cloud = CloudSummary.none
+    private(set) var cloudShown: (text: String, button: String?)?
     var pair: (() -> Void)?
     var revoke: ((String) -> Void)?
+    var signIn: (() -> Void)?
+    var signOut: (() -> Void)?
     private(set) var badges: [String: NSRect] = [:]
 
     override init(frame frameRect: NSRect) {
@@ -49,14 +53,62 @@ final class MachinesPage: NSView {
 
     var machines: [MachineRow] { shown ?? [] }
 
-    func show(_ machines: [MachineRow], phones: [String] = []) {
-        guard machines != shown || phones != self.phones else { return }
+    func show(_ machines: [MachineRow], phones: [String] = [], cloud: CloudSummary = .none) {
+        guard machines != shown || phones != self.phones || cloud != self.cloud else { return }
         shown = machines
         self.phones = phones
+        self.cloud = cloud
         lay()
     }
 
     @objc private func pairPressed() { pair?() }
+
+    @objc private func signInPressed() { signIn?() }
+
+    @objc private func signOutPressed() { signOut?() }
+
+    private func cloudSection(at top: CGFloat, left: CGFloat, width: CGFloat) -> CGFloat {
+        let text: String
+        var button: NSButton?
+        cloudShown = nil
+        switch cloud {
+        case .none:
+            return top
+        case .unknown:
+            text = "Asking Kanna Cloud…"
+        case .signedOut:
+            text = "Sign in with Apple or GitHub to put this Mac on your Kanna Cloud account."
+            button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
+        case let .signedIn(providers, devices):
+            text = "Signed in with \(providers) · \(devices.joined(separator: ", "))"
+            button = NSButton(title: "Sign Out…", target: self, action: #selector(signOutPressed))
+        case let .unreachable(why):
+            text = why
+            button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
+        case let .working(what):
+            text = what
+        }
+        cloudShown = (text, button?.title)
+        var y = top + 24
+        let head = label("KANNA CLOUD", size: 11, weight: .medium, color: .secondaryLabelColor)
+        head.frame.origin = NSPoint(x: left, y: y)
+        y += 22
+        document.addSubview(MachinesRule(frame: NSRect(x: left, y: y, width: width, height: 1)))
+        y += 12
+        var room = width
+        if let button {
+            button.sizeToFit()
+            button.frame.origin = NSPoint(x: left + width - button.frame.width, y: y)
+            document.addSubview(button)
+            room -= button.frame.width + 16
+        }
+        let line = label(text, size: 13, color: .secondaryLabelColor)
+        line.toolTip = text
+        line.frame = NSRect(x: left, y: y + 4, width: room, height: line.frame.height)
+        y += 36
+        document.addSubview(MachinesRule(frame: NSRect(x: left, y: y, width: width, height: 1)))
+        return y
+    }
 
     @objc private func revokePressed(_ sender: NSButton) {
         guard phones.indices.contains(sender.tag) else { return }
@@ -134,6 +186,7 @@ final class MachinesPage: NSView {
             }
             document.addSubview(MachinesRule(frame: NSRect(x: left, y: y, width: width, height: 1)))
         }
+        y = cloudSection(at: y, left: left, width: width)
         y += 24
         let footer = label("Connections change automatically. Tasks stay where they run when you bring them to a Desk.", color: .secondaryLabelColor)
         footer.frame = NSRect(x: left, y: y, width: width, height: footer.frame.height)
