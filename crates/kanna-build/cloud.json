@@ -1,5 +1,5 @@
 {
   "production": "",
-  "staging": "",
+  "staging": "https://cloud-staging.kanna.build",
   "dev": ""
 }

@@ -36,7 +36,7 @@ Put a function `NAME()` in the area's file, with `scenario NAME MILESTONE` on th
 | `automation.sh` | schedules and pipelines |
 | `phone.sh` | the phone: pairing, chat, the Shelf, machines, the relay, the quiz |
 | `machines.sh` | remote machines, their tasks and workspaces, project import |
-| `cloud.sh` | Kanna Cloud against a local Worker: joining, the account, leaving |
+| `cloud.sh` | Kanna Cloud against a local Worker: joining, the account, leaving, the relay's check, the app's Machines page |
 
 ## Rules
 
