@@ -69,6 +69,8 @@ This is for VMs for tasks. A VM's network is the tenant network of [how Kanna pr
 
 The e2e scenario `cloud_relay` (`scripts/e2e/cloud.sh`) runs iroh-relay 1.4.1 in dev mode with `access.http` pointing at a local Worker ([the service §7](cloud-service.md#7-testing-without-cloudflare)), points a private instance at it, and checks that `kanna machine list` shows the relay refused while the machine is on no account, then connected once it joins. The binary is built once into `target/iroh-relay`.
 
+On staging, by hand (12 Dec 2026): a private instance from a dev build, with `cloud.service` set to the staging Worker and its relay set to `https://relay.kanna.build:8446`, was refused (`not authorized`), joined by the user signing in with Apple on the link page, and was then let in (`connected`), reporting that relay and its addresses to the Worker. It then left the account.
+
 ## 7. Rejected
 
 - **The gate**, built on the branch: a process beside the relay that held the key list the service at home pushed to it. With the service hosted, the relay asks the service directly, which saves a process and a copy of the list.
