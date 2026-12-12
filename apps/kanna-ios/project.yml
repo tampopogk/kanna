@@ -31,6 +31,11 @@ targets:
         NSCameraUsageDescription: Kanna reads the pairing code on your Mac with the camera.
         NSLocalNetworkUsageDescription: Kanna reaches your machines directly on this network.
         NSBonjourServices: ["_kanna-phone._udp"]
+        KannaCloud: $(KANNA_CLOUD)
+    entitlements:
+      path: Kanna/Kanna.entitlements
+      properties:
+        com.apple.developer.applesignin: [Default]
     postBuildScripts:
       - name: Version from the last tag
         script: exec "$SRCROOT/../../scripts/ios-version.sh"
@@ -47,9 +52,11 @@ targets:
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: dev.kanna.phone
           KANNA_DISPLAY_NAME: Kanna Dev
+          KANNA_CLOUD: https://cloud-staging.kanna.build
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app
           KANNA_DISPLAY_NAME: Kanna
+          KANNA_CLOUD: ""
   KannaUITests:
     type: bundle.ui-testing
     platform: iOS
