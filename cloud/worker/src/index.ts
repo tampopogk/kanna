@@ -199,8 +199,41 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who.account) {
 			return refusal(409, "joined", "this device is already on a Kanna Cloud account");
 		}
-		const opened = await links.open(env.DB, device, place(request), now);
+		const app = (who.body as { app?: unknown }).app === true;
+		const opened = await links.open(env.DB, device, place(request), now, app);
+		if (opened.ticket) {
+			return json({
+				start: `${url.origin}/link/app?ticket=${opened.ticket}`,
+				callback: APP_CALLBACK,
+				expires: opened.expires,
+			});
+		}
 		return json({ code: opened.code, url: `${url.origin}/link`, expires: opened.expires });
+	}
+	if (path === "/v1/link/finish" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const proof = (who.body as { proof?: unknown }).proof;
+		const link = await links.byKey(env.DB, who.key);
+		if (!link || link.expires < now || !link.ticket) {
+			return refusal(410, "expired", "the sign-in has expired: start it again");
+		}
+		if (
+			typeof proof !== "string" ||
+			!link.signed_in ||
+			!link.proof ||
+			!same(await sha256(proof), link.proof)
+		) {
+			return refusal(403, "not_signed_in", "this sign-in hasn't finished in the browser");
+		}
+		const account = await joinFrom(link);
+		if (!account) {
+			return refusal(409, "moved", "the sign-in started again elsewhere: start it again");
+		}
+		await links.close(env.DB, who.key);
+		return json({ status: "joined", account });
 	}
 	if (path === "/v1/link/poll" && request.method === "POST") {
 		const who = await signed(request, false);
@@ -257,6 +290,7 @@ async function form(request: Request): Promise<URLSearchParams> {
 }
 
 const COOKIE = "kanna_link";
+const APP_CALLBACK = "kanna-cloud";
 
 function cookie(request: Request): string | null {
 	for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
@@ -301,10 +335,37 @@ function movedAway(): Response {
 }
 
 async function finishSignIn(link: links.Link, identity: Identity, url: URL): Promise<Response> {
-	if (!(await links.signedIn(env.DB, link, identity))) {
+	const proof = link.ticket ? random(32) : null;
+	if (!(await links.signedIn(env.DB, link, identity, proof && (await sha256(proof))))) {
 		return movedAway();
 	}
+	if (proof) {
+		return new Response(null, {
+			status: 303,
+			headers: { Location: `${APP_CALLBACK}://joined?proof=${proof}` },
+		});
+	}
 	return Response.redirect(`${url.origin}/link/confirm?state=${link.state}`, 303);
+}
+
+async function joinFrom(link: links.Link): Promise<string | null> {
+	if (!(await links.claim(env.DB, link))) {
+		return null;
+	}
+	let account: string;
+	try {
+		account = await accounts.join(
+			env.DB,
+			JSON.parse(link.signed_in!) as Identity,
+			{ key: link.key, name: link.name, kind: link.kind },
+			seconds(),
+		);
+	} catch (error) {
+		await links.release(env.DB, link);
+		throw error;
+	}
+	await links.confirmed(env.DB, link, account);
+	return account;
 }
 
 async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> {
@@ -347,6 +408,28 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		const secret = random(32);
 		await links.bindBrowser(env.DB, link.state, await sha256(secret));
 		const response = pages.chooseSignIn(link, now, providers);
+		const secure = url.protocol === "https:" ? "; Secure" : "";
+		response.headers.append(
+			"Set-Cookie",
+			`${COOKIE}=${secret}; Path=/link; HttpOnly; SameSite=Lax; Max-Age=${links.LINK_SECONDS}${secure}`,
+		);
+		return response;
+	}
+	if (path === "/link/app" && request.method === "GET") {
+		const link = await links.byTicket(env.DB, url.searchParams.get("ticket") ?? "", now);
+		if (!link) {
+			return pages.problem("This sign-in has expired", "Go back to Kanna and sign in again.", 410);
+		}
+		const secret = random(32);
+		await links.bindBrowser(env.DB, link.state, await sha256(secret));
+		const chosen = url.searchParams.get("with");
+		const response =
+			(chosen === "apple" && providers.apple) || (chosen === "github" && providers.github)
+				? new Response(null, {
+						status: 302,
+						headers: { Location: `${url.origin}/link/${chosen}?state=${link.state}` },
+					})
+				: pages.signInFromApp(link, providers);
 		const secure = url.protocol === "https:" ? "; Secure" : "";
 		response.headers.append(
 			"Set-Cookie",
@@ -430,6 +513,9 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (link instanceof Response) {
 			return link;
 		}
+		if (link.ticket) {
+			return pages.problem("Finish in Kanna", "This sign-in finishes in the Kanna app.", 409);
+		}
 		if (!link.signed_in) {
 			return pages.chooseSignIn(link, now, providers);
 		}
@@ -437,22 +523,9 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (request.method !== "POST") {
 			return pages.confirm(link, accounts.label(identity), now);
 		}
-		if (!(await links.claim(env.DB, link))) {
+		if (!(await joinFrom(link))) {
 			return movedAway();
 		}
-		let account: string;
-		try {
-			account = await accounts.join(
-				env.DB,
-				identity,
-				{ key: link.key, name: link.name, kind: link.kind },
-				now,
-			);
-		} catch (error) {
-			await links.release(env.DB, link);
-			throw error;
-		}
-		await links.confirmed(env.DB, link, account);
 		return pages.done(link);
 	}
 	return pages.problem("Not found", "There's no such page.", 404);

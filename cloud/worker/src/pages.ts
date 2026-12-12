@@ -67,9 +67,9 @@ ${problem ? `<p class="bad">${escape(problem)}</p>` : ""}
 
 export type Providers = { apple: boolean; github: boolean; test: boolean };
 
-export function chooseSignIn(link: Link, now: number, providers: Providers): Response {
+function signInButtons(link: Link, providers: Providers): string {
 	const state = escape(link.state);
-	const buttons = [
+	return [
 		providers.apple
 			? `<a class="button" href="/link/apple?state=${state}">Sign in with Apple</a>`
 			: "",
@@ -80,11 +80,25 @@ export function chooseSignIn(link: Link, now: number, providers: Providers): Res
 			? `<form method="post" action="/link/test"><input type="hidden" name="state" value="${state}"><input class="name" type="text" name="name" placeholder="test account name" required><button type="submit">Sign in as a test account</button></form>`
 			: "",
 	].join("");
+}
+
+export function chooseSignIn(link: Link, now: number, providers: Providers): Response {
+	const buttons = signInButtons(link, providers);
 	return page(
 		"Is this your device?",
 		`<h1>Is this your device?</h1>
 <p>Sign in only if you started <code>kanna cloud join</code> on it just now. Someone who sent you a code is asking to add their machine to your account.</p>
 ${deviceCard(link, now)}
+${buttons || `<p class="bad">This Kanna Cloud has no way to sign in set up.</p>`}`,
+	);
+}
+
+export function signInFromApp(link: Link, providers: Providers): Response {
+	const buttons = signInButtons(link, providers);
+	return page(
+		"Sign in to Kanna Cloud",
+		`<h1>Sign in to Kanna Cloud</h1>
+<p>Sign in to put <strong>${escape(link.name)}</strong> on your account.</p>
 ${buttons || `<p class="bad">This Kanna Cloud has no way to sign in set up.</p>`}`,
 	);
 }

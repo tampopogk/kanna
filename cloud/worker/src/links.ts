@@ -38,6 +38,8 @@ export type Link = {
 	signed_in: string | null;
 	account: string | null;
 	browser: string | null;
+	ticket: string | null;
+	proof: string | null;
 };
 
 export async function open(
@@ -45,14 +47,16 @@ export async function open(
 	device: NewDevice,
 	place: string | null,
 	now: number,
-): Promise<{ code: string; expires: number }> {
+	app = false,
+): Promise<{ code: string; expires: number; ticket: string | null }> {
 	const code = newCode();
+	const ticket = app ? random(32) : null;
 	const expires = now + LINK_SECONDS;
 	await db.batch([
 		db.prepare("DELETE FROM links WHERE key = ? OR expires < ?").bind(device.key, now),
 		db
 			.prepare(
-				"INSERT INTO links (code, state, key, name, kind, place, made, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO links (code, state, key, name, kind, place, made, expires, ticket) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
 			.bind(
 				await sha256(normal(code)!),
@@ -63,9 +67,10 @@ export async function open(
 				place,
 				now,
 				expires,
+				ticket ? await sha256(ticket) : null,
 			),
 	]);
-	return { code, expires };
+	return { code, expires, ticket };
 }
 
 export async function byCode(db: D1Database, code: string, now: number): Promise<Link | null> {
@@ -74,8 +79,20 @@ export async function byCode(db: D1Database, code: string, now: number): Promise
 		return null;
 	}
 	return db
-		.prepare("SELECT * FROM links WHERE code = ? AND expires >= ? AND account IS NULL")
+		.prepare(
+			"SELECT * FROM links WHERE code = ? AND expires >= ? AND account IS NULL AND ticket IS NULL",
+		)
 		.bind(await sha256(letters), now)
+		.first<Link>();
+}
+
+export async function byTicket(db: D1Database, ticket: string, now: number): Promise<Link | null> {
+	if (!/^[0-9a-f]{64}$/.test(ticket)) {
+		return null;
+	}
+	return db
+		.prepare("SELECT * FROM links WHERE ticket = ? AND expires >= ? AND account IS NULL")
+		.bind(await sha256(ticket), now)
 		.first<Link>();
 }
 
@@ -98,10 +115,17 @@ export async function byKey(db: D1Database, key: string): Promise<Link | null> {
 
 export const CLAIMING = "claiming";
 
-export async function signedIn(db: D1Database, link: Link, identity: Identity): Promise<boolean> {
+export async function signedIn(
+	db: D1Database,
+	link: Link,
+	identity: Identity,
+	proof: string | null = null,
+): Promise<boolean> {
 	const done = await db
-		.prepare("UPDATE links SET signed_in = ? WHERE state = ? AND browser = ? AND account IS NULL")
-		.bind(JSON.stringify(identity), link.state, link.browser)
+		.prepare(
+			"UPDATE links SET signed_in = ?, proof = ? WHERE state = ? AND browser = ? AND account IS NULL",
+		)
+		.bind(JSON.stringify(identity), proof, link.state, link.browser)
 		.run();
 	return done.meta.changes === 1;
 }
@@ -136,7 +160,7 @@ export async function close(db: D1Database, key: string): Promise<void> {
 
 export async function bindBrowser(db: D1Database, state: string, browser: string): Promise<void> {
 	await db
-		.prepare("UPDATE links SET browser = ?, signed_in = NULL WHERE state = ?")
+		.prepare("UPDATE links SET browser = ?, signed_in = NULL, proof = NULL WHERE state = ?")
 		.bind(browser, state)
 		.run();
 }

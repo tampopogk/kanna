@@ -121,7 +121,10 @@ impl Link {
         match string(&args, "action").unwrap_or("status") {
             "join" => {
                 let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
-                let body = json!({ "key": here["key"], "name": here["name"], "kind": kind() });
+                let mut body = json!({ "key": here["key"], "name": here["name"], "kind": kind() });
+                if args["app"] == true {
+                    body["app"] = json!(true);
+                }
                 (self.call)(&url, "POST", "/v1/link".into(), Some(body), Box::new(move |reply| {
                     if reply.as_ref().is_err_and(|f| f.code == "joined") {
                         set(&known, Joined::Yes);
@@ -131,6 +134,16 @@ impl Link {
             }
             "poll" => {
                 (self.call)(&url, "POST", "/v1/link/poll".into(), Some(json!({})), Box::new(move |reply| {
+                    if reply.as_ref().is_ok_and(|r| r["status"] == "joined") {
+                        set(&known, Joined::Yes);
+                    }
+                    responder.reply(reply.map(object).map_err(error));
+                }));
+                self.reported.set(None);
+            }
+            "finish" => {
+                let Some(proof) = string(&args, "proof").map(String::from) else { return responder.reply(Err(KmuxError::new("bad_request", "finish needs the proof the sign-in page gave"))) };
+                (self.call)(&url, "POST", "/v1/link/finish".into(), Some(json!({ "proof": proof })), Box::new(move |reply| {
                     if reply.as_ref().is_ok_and(|r| r["status"] == "joined") {
                         set(&known, Joined::Yes);
                     }
@@ -173,7 +186,7 @@ impl Link {
                     responder.reply(left.map(|()| Map::from_iter([("left".to_string(), json!(true))])));
                 }));
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll or leave)")))),
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish or leave)")))),
         }
     }
 }

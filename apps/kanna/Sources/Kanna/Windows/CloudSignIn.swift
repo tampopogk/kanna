@@ -35,15 +35,14 @@ enum CloudSummary: Equatable {
 @MainActor
 final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
     private let window: NSWindow?
-    private let poll: (@escaping (JSON) -> Void) -> Void
+    private let finishWith: (String, @escaping (JSON) -> Void) -> Void
     private let done: (String?) -> Void
     private var session: ASWebAuthenticationSession?
-    private var timer: Timer?
     private var finished = false
 
-    init(window: NSWindow?, poll: @escaping (@escaping (JSON) -> Void) -> Void, done: @escaping (String?) -> Void) {
+    init(window: NSWindow?, finishWith: @escaping (String, @escaping (JSON) -> Void) -> Void, done: @escaping (String?) -> Void) {
         self.window = window
-        self.poll = poll
+        self.finishWith = finishWith
         self.done = done
     }
 
@@ -51,28 +50,30 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         MainActor.assumeIsolated { window ?? NSApp.keyWindow ?? ASPresentationAnchor() }
     }
 
-    func start(page: URL) {
-        let session = ASWebAuthenticationSession(url: page, callbackURLScheme: "kanna-cloud") { [weak self] _, _ in
-            Task { @MainActor in self?.finish(nil) }
+    func start(page: URL, scheme: String) {
+        let session = ASWebAuthenticationSession(url: page, callbackURLScheme: scheme) { [weak self] url, error in
+            Task { @MainActor in self?.back(url, error) }
         }
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = true
         self.session = session
         guard session.start() else { return finish("Kanna couldn't open Kanna Cloud's page.") }
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.check() }
-        }
     }
 
-    private func check() {
-        poll { [weak self] reply in
-            guard let self, !finished else { return }
+    private func back(_ url: URL?, _ error: Error?) {
+        session = nil
+        if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin { return finish(nil) }
+        if let error { return finish(error.localizedDescription) }
+        guard let url, let proof = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "proof" })?.value else {
+            return finish("Kanna Cloud's page didn't say the sign-in finished.")
+        }
+        finishWith(proof) { [weak self] reply in
             if reply["ok"]?.bool == true {
-                if reply["status"]?.string == "joined" { finish(nil) }
+                self?.finish(nil)
             } else if reply["error"]?["code"]?.string == "expired" {
-                finish("The code expired before it was confirmed. Try again.")
+                self?.finish("The sign-in took too long. Try again.")
             } else {
-                finish(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.")
+                self?.finish(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.")
             }
         }
     }
@@ -80,8 +81,6 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
     func finish(_ problem: String?) {
         guard !finished else { return }
         finished = true
-        timer?.invalidate()
-        timer = nil
         session?.cancel()
         session = nil
         done(problem)
@@ -98,23 +97,21 @@ extension AppController {
 
     func signInToCloud(over window: NSWindow?) {
         guard cloudSignIn == nil else { return }
-        cloudSummary = .working("Asking Kanna Cloud for a code…")
+        cloudSummary = .working("Opening Kanna Cloud's sign-in…")
         refresh()
-        request("cloud", ["action": "join"]) { [weak self] reply in
+        request("cloud", ["action": "join", "app": true]) { [weak self] reply in
             guard let self else { return }
-            guard reply["ok"]?.bool == true, let code = reply["code"]?.string, let page = reply["url"]?.string,
-                  var parts = URLComponents(string: page) else {
+            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let scheme = reply["callback"]?.string,
+                  let url = URL(string: start) else {
                 if reply["error"]?["code"]?.string != "joined" {
-                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a code.", over: window)
+                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a page to sign in on.", over: window)
                 }
                 return loadCloud()
             }
-            parts.queryItems = [URLQueryItem(name: "code", value: code)]
-            guard let url = parts.url else { return loadCloud() }
-            cloudSummary = .working("Sign in on Kanna Cloud's page, then add this Mac. Its code is \(code).")
+            cloudSummary = .working("Sign in on Kanna Cloud's page.")
             refresh()
-            let signIn = CloudSignIn(window: window, poll: { [weak self] answer in
-                self?.request("cloud", ["action": "poll"]) { answer($0) }
+            let signIn = CloudSignIn(window: window, finishWith: { [weak self] proof, answer in
+                self?.request("cloud", ["action": "finish", "proof": .string(proof)]) { answer($0) }
             }, done: { [weak self] problem in
                 guard let self else { return }
                 cloudSignIn = nil
@@ -122,7 +119,7 @@ extension AppController {
                 loadCloud()
             })
             cloudSignIn = signIn
-            signIn.start(page: url)
+            signIn.start(page: url, scheme: scheme)
         }
     }
 

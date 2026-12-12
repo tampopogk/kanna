@@ -139,6 +139,65 @@ describe("accounts", () => {
 	});
 });
 
+describe("signing in from the app", () => {
+	it("goes straight to the chosen sign-in, then joins when the device brings back the proof the browser was given", async () => {
+		const phone = await Device.make("Jerome's iPhone", "phone");
+		const opened = await phone.call("POST", "/v1/link", { ...phone.about(), app: true });
+		expect(opened.status).toBe(200);
+		expect(opened.body.code).toBeUndefined();
+		expect(opened.body.callback).toBe("kanna-cloud");
+		const start = new URL(opened.body.start);
+		expect(start.pathname).toBe("/link/app");
+
+		const mine = new Browser();
+		const straight = await mine.go("GET", `${start.pathname}${start.search}&with=github`);
+		expect(straight.status).toBe(302);
+		expect(straight.headers.get("Location")).toMatch(/\/link\/github\?state=[0-9a-f]{64}$/);
+
+		const chooser = await mine.go("GET", `${start.pathname}${start.search}`);
+		const page = await chooser.text();
+		expect(page).toContain("Sign in to Kanna Cloud");
+		expect(page).not.toContain("Is this your device?");
+		const state = page.match(/name="state" value="([0-9a-f]{64})"/)![1];
+
+		const signedIn = await mine.go("POST", "/link/test", { state, name: "app" });
+		expect(signedIn.status).toBe(303);
+		const back = new URL(signedIn.headers.get("Location")!);
+		expect(back.protocol).toBe("kanna-cloud:");
+		const proof = back.searchParams.get("proof")!;
+		expect((await mine.go("POST", "/link/confirm", { state })).status).toBe(409);
+
+		const wrong = await phone.call("POST", "/v1/link/finish", { proof: "0".repeat(64) });
+		expect([wrong.status, wrong.body.error]).toEqual([403, "not_signed_in"]);
+		const other = await Device.make("someone else", "linux");
+		const stolen = await other.call("POST", "/v1/link/finish", { proof });
+		expect(stolen.status).toBe(410);
+
+		const finished = await phone.call("POST", "/v1/link/finish", { proof });
+		expect(finished.body).toMatchObject({ status: "joined" });
+		const account = await phone.call("GET", "/v1/account");
+		expect(account.body.identities).toEqual(["test:app"]);
+		expect((await phone.call("POST", "/v1/link/finish", { proof })).status).toBe(410);
+	});
+
+	it("can't be entered by its code, and a start link someone sends you joins nothing", async () => {
+		const theirs = await Device.make("their phone", "phone");
+		const opened = await theirs.call("POST", "/v1/link", { ...theirs.about(), app: true });
+		const row = (await links.byKey(env.DB, theirs.key))!;
+		expect(await links.byCode(env.DB, row.code, now())).toBeNull();
+
+		const start = new URL(opened.body.start);
+		const you = new Browser("198.51.100.30");
+		const page = await (await you.go("GET", `${start.pathname}${start.search}`)).text();
+		const state = page.match(/name="state" value="([0-9a-f]{64})"/)![1];
+		await you.go("POST", "/link/test", { state, name: "victim3" });
+		expect((await you.go("POST", "/link/confirm", { state })).status).toBe(409);
+		expect((await theirs.call("POST", "/v1/link/poll")).body.status).toBe("pending");
+		const guessed = await theirs.call("POST", "/v1/link/finish", { proof: "f".repeat(64) });
+		expect(guessed.status).toBe(403);
+	});
+});
+
 describe("linking a machine with no app", () => {
 	it("joins once its code is confirmed in a browser that showed the device", async () => {
 		const owner = await Device.make("Studio");

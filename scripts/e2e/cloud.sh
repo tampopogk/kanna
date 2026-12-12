@@ -95,6 +95,16 @@ TOML
   check wait_for 60 relayed connected || { echo "cloud_relay: the relay didn't let the joined machine in: $(kanna machine list | grep relay)"; return 1; }
 }
 
+cloud_app_browser() {
+  local jar="$KANNA_STATE_DIR/browser-app" page state back
+  page="$(curl -sf -c "$jar" -b "$jar" "$1")" || { echo "no sign-in page"; return 1; }
+  grep -q "Sign in to Kanna Cloud" <<<"$page" && ! grep -q "Is this your device" <<<"$page" || { echo "not the app's sign-in page: ${page:0:400}"; return 1; }
+  state="$(grep -o 'name="state" value="[0-9a-f]*"' <<<"$page" | head -1 | grep -o '[0-9a-f]\{64\}')"
+  back="$(curl -s -o /dev/null -w '%{redirect_url}' -c "$jar" -b "$jar" --data-urlencode "state=$state" --data-urlencode "name=$2" "$worker/link/test")"
+  [[ "$back" == kanna-cloud://joined*\?proof=* ]] || { echo "the sign-in didn't come back to the app: $back"; return 1; }
+  echo "${back#*proof=}"
+}
+
 scenario cloud_app M4
 cloud_app() {
   local worker repo opened d
@@ -109,11 +119,13 @@ cloud_app() {
   page Machines
   check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == "Sign In…" ]]' || { echo "cloud_app: the Machines page doesn't offer signing in: $(desk cloud "$d")"; return 1; }
 
-  kanna cloud join --json >"$out/join.out" 2>&1 &
-  local joining=$!
-  check wait_for 20 grep -q '"code"' "$out/join.out" || { echo "cloud_app: no code: $(cat "$out/join.out")"; return 1; }
-  check cloud_browser me "$(head -1 "$out/join.out" | field code)" jerome || return 1
-  check wait_for 20 eval "! kill -0 $joining" || { echo "cloud_app: join didn't finish: $(cat "$out/join.out")"; return 1; }
+  local started start proof finished
+  started="$(raw '{"id":1,"cmd":"cloud","args":{"action":"join","app":true}}')"
+  start="$(echo "$started" | field start)"
+  [[ "$start" == "$worker/link/app?ticket="* && "$(echo "$started" | field callback)" == kanna-cloud ]] || { echo "cloud_app: join for the app: $started"; return 1; }
+  proof="$(cloud_app_browser "$start" jerome)" || { echo "cloud_app: $proof"; return 1; }
+  finished="$(raw "{\"id\":1,\"cmd\":\"cloud\",\"args\":{\"action\":\"finish\",\"proof\":\"$proof\"}}")"
+  [[ "$(echo "$finished" | field status)" == joined ]] || { echo "cloud_app: finish: $finished"; return 1; }
 
   page Desk
   page Machines

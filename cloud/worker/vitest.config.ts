@@ -9,7 +9,8 @@ export default defineConfig({
 				bindings: {
 					TEST_PROVIDER: "on",
 					RELAY_TOKEN: "relay-token-for-tests",
-					GITHUB_CLIENT_SECRET: "",
+					GITHUB_CLIENT_ID: "test-client",
+					GITHUB_CLIENT_SECRET: "test-secret",
 					TEST_MIGRATIONS: await readD1Migrations("./migrations"),
 				},
 			},

@@ -103,7 +103,7 @@ final class Cloud {
         }
     }
 
-    func signInOnTheWeb() async {
+    func signInOnTheWeb(with provider: String) async {
         problem = nil
         guard let key else {
             problem = "Pair with one of your machines first: the phone signs in with the key it pairs with."
@@ -112,11 +112,11 @@ final class Cloud {
         working = true
         defer { working = false }
         do {
-            let link = try await call("POST", "/v1/link", ["key": key, "name": name(), "kind": "phone"])
-            guard let code = link["code"] as? String, let page = link["url"] as? String, var parts = URLComponents(string: page) else {
-                throw Refused(code: "failed", message: "Kanna Cloud didn't give the phone a code.")
+            let link = try await call("POST", "/v1/link", ["key": key, "name": name(), "kind": "phone", "app": true])
+            guard let start = link["start"] as? String, let scheme = link["callback"] as? String, var parts = URLComponents(string: start) else {
+                throw Refused(code: "failed", message: "Kanna Cloud didn't give the phone a page to sign in on.")
             }
-            parts.queryItems = [URLQueryItem(name: "code", value: code)]
+            parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "with", value: provider)]
             guard let url = parts.url else { throw Refused(code: "failed", message: "Kanna Cloud's page has no address.") }
             let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
             guard let window = windows.first(where: \.isKeyWindow) ?? windows.first else {
@@ -124,27 +124,31 @@ final class Cloud {
             }
             let anchor = Anchor(window: window)
             self.anchor = anchor
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "kanna-cloud") { [weak self] _, _ in
-                Task { @MainActor in self?.session = nil }
-            }
-            session.presentationContextProvider = anchor
-            session.prefersEphemeralWebBrowserSession = true
-            self.session = session
-            guard session.start() else { throw Refused(code: "failed", message: "The phone couldn't open Kanna Cloud's page.") }
-            while self.session === session {
-                try await Task.sleep(for: .seconds(2))
-                let polled = try await call("POST", "/v1/link/poll", [:])
-                if polled["status"] as? String == "joined" {
-                    session.cancel()
-                    self.session = nil
+            let back: URL? = try await withCheckedThrowingContinuation { done in
+                let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { url, error in
+                    if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                        done.resume(returning: nil)
+                    } else if let error {
+                        done.resume(throwing: error)
+                    } else {
+                        done.resume(returning: url)
+                    }
+                }
+                session.presentationContextProvider = anchor
+                session.prefersEphemeralWebBrowserSession = true
+                self.session = session
+                if !session.start() {
+                    done.resume(throwing: Refused(code: "failed", message: "The phone couldn't open Kanna Cloud's page."))
                 }
             }
+            if let back, let proof = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "proof" })?.value {
+                _ = try await call("POST", "/v1/link/finish", ["proof": proof])
+            }
         } catch let refused as Refused where refused.code == "expired" {
-            problem = "The code expired before it was confirmed. Try again."
+            problem = "The sign-in took too long. Try again."
         } catch {
             problem = Self.said(error)
         }
-        session?.cancel()
         session = nil
         anchor = nil
         await refresh()
@@ -221,6 +225,9 @@ struct CloudCard: View {
         .task { await cloud.refresh() }
     }
 
+    private static let buttonHeight: CGFloat = 46
+    private static let buttonRadius: CGFloat = 12
+
     private var signIn: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Sign in to put this phone on your Kanna Cloud account, beside your machines.").foregroundStyle(K.muted)
@@ -228,12 +235,22 @@ struct CloudCard: View {
                 Task { await cloud.finishApple(result) }
             }
             .signInWithAppleButtonStyle(scheme == .dark ? .white : .black)
-            .frame(height: 46)
+            .frame(height: Self.buttonHeight)
+            .clipShape(RoundedRectangle(cornerRadius: Self.buttonRadius))
             .disabled(cloud.working)
             .accessibilityIdentifier("cloud-apple")
-            PrimaryButton(title: cloud.working ? "Signing in…" : "Sign in with GitHub", off: cloud.working) {
-                Task { await cloud.signInOnTheWeb() }
+            Button { Task { await cloud.signInOnTheWeb(with: "github") } } label: {
+                HStack(spacing: 6) {
+                    Image("GitHubMark").resizable().scaledToFit().frame(width: 17, height: 17)
+                    Text(cloud.working ? "Signing in…" : "Sign in with GitHub").font(.system(size: 19, weight: .medium))
+                }
+                .frame(maxWidth: .infinity, minHeight: Self.buttonHeight)
+                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                .background(scheme == .dark ? Color.white : Color.black, in: RoundedRectangle(cornerRadius: Self.buttonRadius))
+                .opacity(cloud.working ? 0.42 : 1)
             }
+            .buttonStyle(.plain)
+            .disabled(cloud.working)
             .accessibilityIdentifier("cloud-github")
         }
         .padding(16)
