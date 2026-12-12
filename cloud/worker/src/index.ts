@@ -294,7 +294,7 @@ const COOKIE = "kanna_link";
 const APP_CALLBACK = "kanna-cloud";
 const APP_RETURN = "/link/back";
 const APPLE_TEAM = "EA4J68749Z";
-const PHONE_APPS = ["build.kanna.app", "dev.kanna.phone"];
+const APPS = ["build.kanna.app", "dev.kanna.phone", "dev.kanna.app", "dev.kanna.app.staging"];
 
 function cookie(request: Request): string | null {
 	for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
@@ -562,7 +562,7 @@ const worker: { fetch(request: Request, env: unknown, ctx: Ctx): Promise<Respons
 			}
 			if (url.pathname === "/.well-known/apple-app-site-association") {
 				return json({
-					webcredentials: { apps: PHONE_APPS.map((app) => `${APPLE_TEAM}.${app}`) },
+					webcredentials: { apps: APPS.map((app) => `${APPLE_TEAM}.${app}`) },
 				});
 			}
 			if (url.pathname === "/") {

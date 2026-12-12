@@ -204,7 +204,14 @@ describe("signing in from the app", () => {
 		const association = await browse("GET", "/.well-known/apple-app-site-association");
 		expect(association.headers.get("Content-Type")).toBe("application/json");
 		expect(await association.json()).toEqual({
-			webcredentials: { apps: ["EA4J68749Z.build.kanna.app", "EA4J68749Z.dev.kanna.phone"] },
+			webcredentials: {
+				apps: [
+					"EA4J68749Z.build.kanna.app",
+					"EA4J68749Z.dev.kanna.phone",
+					"EA4J68749Z.dev.kanna.app",
+					"EA4J68749Z.dev.kanna.app.staging",
+				],
+			},
 		});
 	});
 
