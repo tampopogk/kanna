@@ -8,9 +8,9 @@ usage: scripts/cloud/deploy-worker.sh staging|production [--dry-run]
 Deploys Kanna Cloud's Worker to a channel: applies the D1 migrations to its database,
 then cf deploy --mode CHANNEL, which makes the database the first time and attaches
 the channel's custom domain (cloud-staging.kanna.build, cloud.kanna.build). It needs
-your Cloudflare login (cf auth login). A new Worker starts with TEST_PROVIDER off, a
-random RELAY_TOKEN that deploy-relay.sh replaces, and no GitHub secret; after that its
-secrets are set apart from this, by deploy-relay.sh and by hand.
+your Cloudflare login (cf auth login). A new Worker starts with TEST_PROVIDER off
+and a random RELAY_TOKEN that deploy-relay.sh replaces; after that its secrets are
+set apart from this, by deploy-relay.sh.
 
   --dry-run  build the Worker and check its config; change nothing on Cloudflare
 EOF2
@@ -55,7 +55,7 @@ if [ -n "$id" ]; then
 else
 	first="$(mktemp -d)"
 	trap 'rm -rf "$first"' EXIT
-	(umask 077 && printf 'TEST_PROVIDER=off\nRELAY_TOKEN=%s\nGITHUB_CLIENT_SECRET=unset\n' "$(openssl rand -hex 32)" >"$first/secrets")
+	(umask 077 && printf 'TEST_PROVIDER=off\nRELAY_TOKEN=%s\n' "$(openssl rand -hex 32)" >"$first/secrets")
 	npx cf deploy --mode "$channel" --provision --secrets-file "$first/secrets"
 	id="$(database_id)"
 	[ -n "$id" ] || { echo "deployed, but can't find the database $database to migrate" >&2; exit 1; }

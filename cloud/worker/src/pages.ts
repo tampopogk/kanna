@@ -34,7 +34,7 @@ export function page(title: string, body: string, status = 200): Response {
 		headers: {
 			"Content-Type": "text/html; charset=utf-8",
 			"Content-Security-Policy":
-				"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com https://appleid.apple.com; frame-ancestors 'none'",
+				"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://appleid.apple.com; frame-ancestors 'none'",
 			"Cache-Control": "no-store",
 		},
 	});
@@ -65,16 +65,13 @@ ${problem ? `<p class="bad">${escape(problem)}</p>` : ""}
 	);
 }
 
-export type Providers = { apple: boolean; github: boolean; test: boolean };
+export type Providers = { apple: boolean; test: boolean };
 
 function signInButtons(link: Link, providers: Providers): string {
 	const state = escape(link.state);
 	return [
 		providers.apple
 			? `<a class="button" href="/link/apple?state=${state}">Sign in with Apple</a>`
-			: "",
-		providers.github
-			? `<a class="button" href="/link/github?state=${state}">Sign in with GitHub</a>`
 			: "",
 		providers.test
 			? `<form method="post" action="/link/test"><input type="hidden" name="state" value="${state}"><input class="name" type="text" name="name" placeholder="test account name" required><button type="submit">Sign in as a test account</button></form>`
