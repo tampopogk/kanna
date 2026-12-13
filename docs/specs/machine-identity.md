@@ -2,7 +2,7 @@
 
 **Status:** built in slice 2 (`crates/kanna-net`, the daemon's `machine` command and `kanna machine`), except the app's own endpoint key (slice 3) · **Part of:** [your machines](machines.md) · **Model:** [fleet-pairing](../../references/prototypes/fleet-pairing/README.md)
 
-How one of your machines knows another is yours, with no account and no server. The rule for the peer log, here and in [Kanna Cloud](kanna-cloud.md): **its trust comes from your devices, never from a server.** Signing in to a Kanna Cloud account is the other way a device becomes yours, trusted on the service's word and kept beside the log, never in it ([signing in pairs your devices](cloud-pairing.md)).
+How one of your machines knows another is yours, with no account and no server. The rule for the peer log, here and in [Kanna Cloud](kanna-cloud.md): **its trust comes from your devices, never from a server.** Signing in to a Kanna Cloud account is the other way a device becomes yours, trusted once each device has checked Apple's proof of its sign-in itself, and kept beside the log, never in it ([signing in pairs your devices](cloud-pairing.md)).
 
 ## Contents
 
