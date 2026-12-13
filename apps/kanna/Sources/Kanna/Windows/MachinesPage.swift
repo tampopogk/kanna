@@ -77,7 +77,7 @@ final class MachinesPage: NSView {
         case .unknown:
             text = "Asking Kanna Cloud…"
         case .signedOut:
-            text = "Sign in with Apple or GitHub to put this Mac on your Kanna Cloud account."
+            text = "Sign in with Apple to put this Mac on your Kanna Cloud account."
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
         case let .signedIn(providers, devices):
             text = "Signed in with \(providers) · \(devices.joined(separator: ", "))"

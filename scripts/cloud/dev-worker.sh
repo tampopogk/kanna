@@ -38,7 +38,7 @@ if [ ! -x node_modules/.bin/cf ]; then
 	npm install --no-audit --no-fund
 fi
 if [ ! -f .dev.vars ]; then
-	printf 'TEST_PROVIDER=on\nRELAY_TOKEN=dev-relay-token\nGITHUB_CLIENT_SECRET=\n' > .dev.vars
+	printf 'TEST_PROVIDER=on\nRELAY_TOKEN=dev-relay-token\n' > .dev.vars
 fi
 state="${state:-$here/.cloudflare/state}"
 if [ "$reset" = 1 ]; then

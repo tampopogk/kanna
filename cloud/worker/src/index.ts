@@ -4,7 +4,6 @@ import { random, same, sha256 } from "./bytes.ts";
 import {
 	appleNonce,
 	fetchAppleKeys,
-	gitHubIdentity,
 	type Identity,
 	Refused,
 	testIdentity,
@@ -140,23 +139,6 @@ async function identify(
 				fetchAppleKeys,
 			);
 		}
-		case "github": {
-			if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
-				throw new Refused(501, "no_provider", "this Kanna Cloud has no GitHub sign-in set up");
-			}
-			if (typeof body.code !== "string" || typeof body.verifier !== "string") {
-				throw new Refused(
-					400,
-					"bad_request",
-					"signing in with GitHub needs its code and the PKCE verifier",
-				);
-			}
-			return gitHubIdentity(
-				{ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET },
-				body.code,
-				{ verifier: body.verifier },
-			);
-		}
 		case "test": {
 			if (!testing(url) || typeof body.token !== "string") {
 				throw new Refused(400, "no_provider", "there's no test sign-in here");
@@ -164,7 +146,7 @@ async function identify(
 			return testIdentity(body.token);
 		}
 		default:
-			throw new Refused(400, "no_provider", "provider is apple or github");
+			throw new Refused(400, "no_provider", "provider is apple");
 	}
 }
 
@@ -378,7 +360,6 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 	const path = url.pathname;
 	const providers = {
 		apple: !!env.APPLE_SERVICES_ID,
-		github: !!env.GITHUB_CLIENT_ID && !!env.GITHUB_CLIENT_SECRET,
 		test: testing(url),
 	};
 	if (path === "/link" && request.method === "GET") {
@@ -429,7 +410,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		await links.bindBrowser(env.DB, link.state, await sha256(secret));
 		const chosen = url.searchParams.get("with");
 		const response =
-			(chosen === "apple" && providers.apple) || (chosen === "github" && providers.github)
+			chosen === "apple" && providers.apple
 				? new Response(null, {
 						status: 302,
 						headers: { Location: `${url.origin}/link/${chosen}?state=${link.state}` },
@@ -456,30 +437,6 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			return link;
 		}
 		return finishSignIn(link, testIdentity(given.get("name") ?? ""), url);
-	}
-	if (path === "/link/github" && request.method === "GET" && providers.github) {
-		const link = await owned(request, url.searchParams.get("state") ?? "");
-		if (link instanceof Response) {
-			return link;
-		}
-		const code = url.searchParams.get("code");
-		const redirect = `${url.origin}/link/github`;
-		if (!code) {
-			const to = new URL("https://github.com/login/oauth/authorize");
-			to.search = new URLSearchParams({
-				client_id: env.GITHUB_CLIENT_ID,
-				redirect_uri: redirect,
-				state: link.state,
-				allow_signup: "true",
-			}).toString();
-			return Response.redirect(to.toString(), 302);
-		}
-		const identity = await gitHubIdentity(
-			{ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET },
-			code,
-			{ redirect },
-		);
-		return finishSignIn(link, identity, url);
 	}
 	if (path === "/link/apple" && request.method === "GET" && providers.apple) {
 		const link = await owned(request, url.searchParams.get("state") ?? "");

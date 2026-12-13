@@ -9,7 +9,6 @@ const channels = {
 		audiences: "dev.kanna.app,build.kanna.app",
 		limits: "1001",
 		appleServicesId: "",
-		githubClientId: "",
 	},
 	staging: {
 		name: "kanna-cloud-staging",
@@ -18,7 +17,6 @@ const channels = {
 		audiences: "dev.kanna.app.staging,build.kanna.app,dev.kanna.phone",
 		limits: "1002",
 		appleServicesId: "build.kanna.cloud.staging",
-		githubClientId: "Ov23liVXds0uiKOzKjdC",
 	},
 } as const;
 
@@ -48,10 +46,8 @@ export default defineConfig(({ mode }) => {
 					channel?.audiences ?? "dev.kanna.app.dev,dev.kanna.phone",
 				),
 				APPLE_SERVICES_ID: bindings.text<string>(channel?.appleServicesId ?? ""),
-				GITHUB_CLIENT_ID: bindings.text<string>(channel?.githubClientId ?? ""),
 				TEST_PROVIDER: bindings.secret(),
 				RELAY_TOKEN: bindings.secret(),
-				GITHUB_CLIENT_SECRET: bindings.secret(),
 			},
 		},
 	};

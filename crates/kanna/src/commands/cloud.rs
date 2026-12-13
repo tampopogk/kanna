@@ -12,7 +12,7 @@ pub const COMMAND: super::Command = super::Command {
     summary: "Your Kanna Cloud account: sign this machine in, see the account, or leave it.",
     usage: "kanna cloud [status]\n       kanna cloud join\n       kanna cloud leave",
     options: &[],
-    notes: "join shows a code and a web address: open it in any browser, your phone's say, type the code, sign in with Apple or GitHub and confirm that this is your machine. join waits until you have, for up to 10 minutes. Every machine signed in to the same account is on it; the account's devices are its machines and phones. leave takes this machine off the account. A dev build talks to the Worker that cloud.service in ~/.kanna-v4/config.json names (scripts/cloud/dev-worker.sh runs one). See docs/specs/cloud-service.md.",
+    notes: "join shows a code and a web address: open it in any browser, your phone's say, type the code, sign in with Apple and confirm that this is your machine. join waits until you have, for up to 10 minutes. Every machine signed in to the same account is on it; the account's devices are its machines and phones. leave takes this machine off the account. A dev build talks to the Worker that cloud.service in ~/.kanna-v4/config.json names (scripts/cloud/dev-worker.sh runs one). See docs/specs/cloud-service.md.",
     examples: &[
         ("kanna cloud join", "Sign this machine in to Kanna Cloud from a browser."),
         ("kanna cloud", "The account, how it signed in, and its devices."),
@@ -137,9 +137,9 @@ mod tests {
     #[test]
     fn the_account_shows_its_devices() {
         let me = "a".repeat(64);
-        let reply = json!({ "joined": true, "me": me, "identities": ["github:octo"], "devices": [{ "key": me, "name": "studio", "kind": "mac" }, { "key": "b".repeat(64), "name": "box", "kind": "linux" }] });
+        let reply = json!({ "joined": true, "me": me, "identities": ["apple:001234.abcd"], "devices": [{ "key": me, "name": "studio", "kind": "mac" }, { "key": "b".repeat(64), "name": "box", "kind": "linux" }] });
         let shown = show(&json!({ "action": "status" }), &reply);
-        assert!(shown.contains("signed in with github:octo") && shown.contains("2 devices") && shown.contains("(this one)") && shown.contains("box"), "{shown}");
+        assert!(shown.contains("signed in with apple:001234.abcd") && shown.contains("2 devices") && shown.contains("(this one)") && shown.contains("box"), "{shown}");
         assert_eq!(show(&json!({ "action": "status" }), &json!({ "joined": false })), "not on Kanna Cloud: kanna cloud join");
         assert!(show(&json!({ "action": "status" }), &json!({ "unreachable": "refused", "service": "http://127.0.0.1:1" })).contains("can't be reached"));
     }
