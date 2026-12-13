@@ -17,6 +17,7 @@ final class Store {
     private static let reviveLimit = Duration.seconds(3)
     private static let slowAfter = Duration.milliseconds(1500)
     @ObservationIgnored let backend: Backend
+    @ObservationIgnored let cloud: Cloud?
     @ObservationIgnored private let keep: Keep
     @ObservationIgnored private var items: [String: [Item]] = [:]
     @ObservationIgnored private var queued: [Queued] = []
@@ -98,6 +99,7 @@ final class Store {
     init(backend: Backend, fixture: Bool) {
         self.backend = backend
         self.fixture = fixture
+        cloud = fixture ? nil : Cloud.configured.map { service in Cloud(service: service) { [weak backend] in backend?.phoneName ?? "iPhone" } }
         keep = Keep(memory: fixture)
         paired = backend.paired != nil
         backend.onNotice = { [weak self] in self?.notice($0) }

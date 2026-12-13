@@ -1,65 +1,50 @@
-use crate::accounts::Secrets;
 use kanna_mux::json::{json, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
-use kanna_net::cloud::Pin;
 use kanna_net::Failure;
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const COMMAND: &str = "cloud";
-const SECRET: &str = "cloud-account";
-pub const ASK_WAIT: Duration = Duration::from_secs(30);
-pub const MAKE_WAIT: Duration = Duration::from_secs(8 * 60);
+const REPORT_EVERY: Duration = Duration::from_secs(60);
+const MAX_ADDRS: usize = 32;
 
 pub type Done = Box<dyn FnOnce(Result<Value, Failure>) + Send>;
-pub type Ask = Box<dyn Fn(Pin, Value, Duration, Done)>;
+pub type Call = Box<dyn Fn(&str, &'static str, String, Option<Value>, Done)>;
+pub type Whereabouts = Box<dyn Fn() -> Option<Value>>;
+pub type Located = Box<dyn Fn() -> Option<String>>;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Signed {
-    pub account: String,
-    pub email: String,
-    pub key: String,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Joined {
+    Unknown,
+    No,
+    Yes,
 }
 
-impl Signed {
-    fn parse(text: &str) -> Option<Signed> {
-        let value: Value = serde_json::from_str(text).ok()?;
-        let field = |name: &str| string(&value, name).filter(|s| !s.is_empty()).map(String::from);
-        Some(Signed { account: field("account")?, email: field("email")?, key: field("key")? })
-    }
-
-    fn text(&self) -> String {
-        json!({ "account": self.account, "email": self.email, "key": self.key }).to_string()
-    }
-}
-
-type Known = Arc<Mutex<Option<Option<Signed>>>>;
-
-pub type Pinned = Box<dyn Fn() -> Option<Pin>>;
-pub type Busy = Box<dyn Fn() -> Vec<String>>;
+type Known = Arc<Mutex<Joined>>;
 
 pub struct Link {
-    pin: Pinned,
-    secrets: Arc<dyn Secrets>,
+    url: Located,
+    call: Call,
+    whereabouts: Whereabouts,
     known: Known,
-    ask: Ask,
-    pub busy: RefCell<Option<Busy>>,
+    reported: Cell<Option<Instant>>,
+    reporting: Arc<Mutex<bool>>,
 }
 
-pub fn pin(built: &str, dev: bool, own_config: &Path) -> Option<Pin> {
+pub fn service_url(built: &str, dev: bool, own_config: &Path) -> Option<String> {
     if dev {
-        let configured = std::fs::read_to_string(own_config).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|config| config["cloud"]["service"].as_str().and_then(Pin::parse));
+        let configured = std::fs::read_to_string(own_config).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|config| config["cloud"]["service"].as_str().and_then(kanna_net::worker::base));
         if configured.is_some() {
             return configured;
         }
     }
-    Pin::parse(built)
+    kanna_net::worker::base(built)
 }
 
-pub fn failed(failure: Failure) -> String {
+fn failed(failure: Failure) -> String {
     format!("{} [{}]", failure.message, failure.code)
 }
 
@@ -69,60 +54,30 @@ fn error(failure: Failure) -> KmuxError {
 
 fn object(value: Value) -> Map {
     match value {
-        Value::Object(mut map) => {
-            map.remove("ok");
-            map
-        }
+        Value::Object(map) => map,
         _ => Map::new(),
     }
 }
 
-fn remember(known: &Known, signed: Option<Signed>) {
-    *known.lock().unwrap_or_else(|p| p.into_inner()) = Some(signed);
+fn set(known: &Known, joined: Joined) {
+    *known.lock().unwrap_or_else(|p| p.into_inner()) = joined;
+}
+
+fn kind() -> &'static str {
+    if cfg!(target_os = "macos") { "mac" } else { "linux" }
 }
 
 impl Link {
-    pub fn new(pin: Pinned, secrets: Arc<dyn Secrets>, ask: Ask) -> Rc<Link> {
-        let link = Rc::new(Link { pin, secrets, known: Arc::default(), ask, busy: RefCell::default() });
-        let (secrets, known) = (link.secrets.clone(), link.known.clone());
-        let _ = std::thread::Builder::new().name("kanna.cloud-account".into()).spawn(move || {
-            if let Ok(found) = secrets.read(SECRET) {
-                let mut slot = known.lock().unwrap_or_else(|p| p.into_inner());
-                if slot.is_none() {
-                    *slot = Some(found.as_deref().and_then(Signed::parse));
-                }
-            }
-        });
-        link
+    pub fn new(url: Located, call: Call, whereabouts: Whereabouts) -> Rc<Link> {
+        Rc::new(Link { url, call, whereabouts, known: Arc::new(Mutex::new(Joined::Unknown)), reported: Cell::new(None), reporting: Arc::default() })
     }
 
-    pub fn service(&self) -> Option<Pin> {
-        (self.pin)()
+    fn joined(&self) -> Joined {
+        *self.known.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn signed(&self) -> Option<Signed> {
-        let cached = self.known.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        if let Some(signed) = cached {
-            return signed;
-        }
-        let read = self.secrets.read(SECRET).ok()?;
-        let signed = read.as_deref().and_then(Signed::parse);
-        remember(&self.known, signed.clone());
-        signed
-    }
-
-    fn pinned(&self) -> Result<Pin, Failure> {
-        self.service().ok_or_else(|| Failure::new("no_cloud", "this build of Kanna names no Kanna Cloud service"))
-    }
-
-    pub fn ask(&self, mut request: Value, wait: Duration, done: Done) {
-        let pin = match self.pinned() {
-            Ok(pin) => pin,
-            Err(failure) => return done(Err(failure)),
-        };
-        let Some(signed) = self.signed() else { return done(Err(Failure::new("no_account", "this Mac hasn't joined Kanna Cloud: kanna cloud join EMAIL"))) };
-        request["key"] = json!(signed.key);
-        (self.ask)(pin, request, wait, done);
+    fn located(&self) -> Result<String, KmuxError> {
+        (self.url)().ok_or_else(|| KmuxError::new("no_cloud", "this build of Kanna names no Kanna Cloud service"))
     }
 
     pub fn install(self: &Rc<Self>, core: &CoreHandle) {
@@ -130,82 +85,110 @@ impl Link {
         core.add_command(COMMAND, Rc::new(move |args, responder| link.local(args, responder)));
     }
 
-    fn local(&self, args: Value, responder: Responder) {
-        let pin = match self.pinned() {
-            Ok(pin) => pin,
-            Err(failure) => return responder.reply(Err(error(failure))),
-        };
-        let action = string(&args, "action").unwrap_or("status");
-        let email = string(&args, "email").map(|e| e.trim().to_lowercase()).unwrap_or_default();
-        match action {
-            "join" => {
-                if email.is_empty() {
-                    return responder.reply(Err(KmuxError::new("bad_request", "cloud join needs an EMAIL")));
-                }
-                (self.ask)(pin, json!({ "action": "join", "email": email }), ASK_WAIT, Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+    pub fn report(&self) {
+        let Some(url) = (self.url)() else { return };
+        if self.joined() == Joined::No || self.reported.get().is_some_and(|at| at.elapsed() < REPORT_EVERY) {
+            return;
+        }
+        let Some(here) = (self.whereabouts)() else { return };
+        {
+            let mut busy = self.reporting.lock().unwrap_or_else(|p| p.into_inner());
+            if *busy {
+                return;
             }
-            "confirm" => {
-                let code = string(&args, "code").unwrap_or_default().trim().to_string();
-                if email.is_empty() || code.is_empty() {
-                    return responder.reply(Err(KmuxError::new("bad_request", "cloud confirm needs the EMAIL and the CODE that was sent to it")));
+            *busy = true;
+        }
+        self.reported.set(Some(Instant::now()));
+        let addrs: Vec<Value> = here["addrs"].as_array().into_iter().flatten().take(MAX_ADDRS).cloned().collect();
+        let relay = here["relay"].as_str().filter(|r| r.starts_with("https://")).map(String::from);
+        let (known, reporting) = (self.known.clone(), self.reporting.clone());
+        (self.call)(&url, "POST", "/v1/where".into(), Some(json!({ "relay": relay, "addrs": addrs })), Box::new(move |reply| {
+            *reporting.lock().unwrap_or_else(|p| p.into_inner()) = false;
+            match reply {
+                Ok(_) => set(&known, Joined::Yes),
+                Err(failure) if failure.code == "signed_out" => set(&known, Joined::No),
+                Err(failure) => log!("kanna-daemon: couldn't tell Kanna Cloud where this machine is: {}", failed(failure)),
+            }
+        }));
+    }
+
+    fn local(&self, args: Value, responder: Responder) {
+        let url = match self.located() {
+            Ok(url) => url,
+            Err(error) => return responder.reply(Err(error)),
+        };
+        let known = self.known.clone();
+        match string(&args, "action").unwrap_or("status") {
+            "join" => {
+                let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
+                let mut body = json!({ "key": here["key"], "name": here["name"], "kind": kind() });
+                if args["app"] == true {
+                    body["app"] = json!(true);
                 }
-                let key = kanna_net::hex(&random_key());
-                let (secrets, known) = (self.secrets.clone(), self.known.clone());
-                let request = json!({ "action": "confirm", "email": email, "code": code, "key": key });
-                (self.ask)(pin, request, ASK_WAIT, Box::new(move |reply| {
-                    let joined = reply.map_err(error).and_then(|joined| {
-                        let signed = Signed { account: string(&joined, "account").unwrap_or_default().to_string(), email: email.clone(), key };
-                        secrets.write(SECRET, &signed.text()).map_err(|why| KmuxError::new("failed", format!("joined, but {why}: kanna cloud join again")))?;
-                        remember(&known, Some(signed.clone()));
-                        Ok(Map::from_iter([("account".to_string(), json!(signed.account)), ("email".to_string(), json!(signed.email))]))
-                    });
-                    responder.reply(joined);
+                (self.call)(&url, "POST", "/v1/link".into(), Some(body), Box::new(move |reply| {
+                    if reply.as_ref().is_err_and(|f| f.code == "joined") {
+                        set(&known, Joined::Yes);
+                    }
+                    responder.reply(reply.map(object).map_err(error));
                 }));
             }
+            "poll" => {
+                (self.call)(&url, "POST", "/v1/link/poll".into(), Some(json!({})), Box::new(move |reply| {
+                    if reply.as_ref().is_ok_and(|r| r["status"] == "joined") {
+                        set(&known, Joined::Yes);
+                    }
+                    responder.reply(reply.map(object).map_err(error));
+                }));
+                self.reported.set(None);
+            }
+            "finish" => {
+                let Some(proof) = string(&args, "proof").map(String::from) else { return responder.reply(Err(KmuxError::new("bad_request", "finish needs the proof the sign-in page gave"))) };
+                (self.call)(&url, "POST", "/v1/link/finish".into(), Some(json!({ "proof": proof })), Box::new(move |reply| {
+                    if reply.as_ref().is_ok_and(|r| r["status"] == "joined") {
+                        set(&known, Joined::Yes);
+                    }
+                    responder.reply(reply.map(object).map_err(error));
+                }));
+                self.reported.set(None);
+            }
             "status" => {
-                let Some(signed) = self.signed() else { return responder.reply(Ok(Map::from_iter([("joined".to_string(), json!(false)), ("service".to_string(), json!(pin.to_string()))]))) };
-                let request = json!({ "action": "account", "key": signed.key });
-                (self.ask)(pin.clone(), request, ASK_WAIT, Box::new(move |reply| {
-                    responder.reply(Ok(match reply {
+                let service = url.clone();
+                (self.call)(&url, "GET", "/v1/account".into(), None, Box::new(move |reply| {
+                    let mut shown = match reply {
                         Ok(account) => {
+                            set(&known, Joined::Yes);
                             let mut shown = object(account);
                             shown.insert("joined".into(), json!(true));
-                            shown.insert("service".into(), json!(pin.to_string()));
                             shown
                         }
-                        Err(failure) => Map::from_iter([("joined".to_string(), json!(true)), ("email".to_string(), json!(signed.email)), ("account".to_string(), json!(signed.account)), ("service".to_string(), json!(pin.to_string())), ("unreachable".to_string(), json!(failure.message))]),
-                    }));
+                        Err(failure) if failure.code == "signed_out" => {
+                            set(&known, Joined::No);
+                            Map::from_iter([("joined".to_string(), json!(false))])
+                        }
+                        Err(failure) => Map::from_iter([("unreachable".to_string(), json!(failure.message))]),
+                    };
+                    shown.insert("service".into(), json!(service));
+                    responder.reply(Ok(shown));
                 }));
             }
             "leave" => {
-                let Some(signed) = self.signed() else { return responder.reply(Err(KmuxError::new("no_account", "this Mac hasn't joined Kanna Cloud"))) };
-                let busy = self.busy.borrow().as_ref().map(|busy| busy()).unwrap_or_default();
-                if !busy.is_empty() {
-                    return responder.reply(Err(KmuxError::new("busy", format!("{} still on the cloud from this Mac: finish {} first", busy.join(", "), if busy.len() == 1 { "it" } else { "them" }))));
-                }
-                let (secrets, known) = (self.secrets.clone(), self.known.clone());
-                (self.ask)(pin, json!({ "action": "leave", "key": signed.key }), ASK_WAIT, Box::new(move |reply| {
+                let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
+                let me = here["key"].as_str().unwrap_or_default().to_string();
+                (self.call)(&url, "DELETE", format!("/v1/devices/{me}"), None, Box::new(move |reply| {
                     let left = match reply {
                         Ok(_) => Ok(()),
                         Err(failure) if failure.code == "signed_out" => Ok(()),
                         Err(failure) => Err(error(failure)),
                     };
-                    responder.reply(left.and_then(|()| {
-                        secrets.delete(SECRET).map_err(|why| KmuxError::new("failed", format!("left, but {why}")))?;
-                        remember(&known, None);
-                        Ok(Map::from_iter([("left".to_string(), json!(true))]))
-                    }));
+                    if left.is_ok() {
+                        set(&known, Joined::No);
+                    }
+                    responder.reply(left.map(|()| Map::from_iter([("left".to_string(), json!(true))])));
                 }));
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, confirm or leave)")))),
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish or leave)")))),
         }
     }
-}
-
-fn random_key() -> [u8; 32] {
-    let mut key = [0u8; 32];
-    getrandom::getrandom(&mut key).expect("no random numbers");
-    key
 }
 
 #[cfg(test)]
@@ -214,25 +197,16 @@ mod tests {
 
     #[test]
     fn only_a_dev_build_takes_the_service_from_your_own_config() {
-        let dir = std::env::temp_dir().join(format!("kanna-cloud-pin-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kanna-cloud-url-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.json");
-        let (built, mine) = (kanna_net::SecretKey::generate().public().to_string(), kanna_net::SecretKey::generate().public().to_string());
-        std::fs::write(&config, json!({ "cloud": { "service": format!("{mine}@127.0.0.1:7480") } }).to_string()).unwrap();
-        let pinned = format!("{built}@cloud.example:7480");
-        assert_eq!(pin(&pinned, true, &config).unwrap().key, mine);
-        assert_eq!(pin(&pinned, false, &config).unwrap().key, built, "staging and production keep their pin");
-        assert_eq!(pin("", false, &config), None);
-        std::fs::write(&config, "{}").unwrap();
-        assert_eq!(pin(&pinned, true, &config).unwrap().key, built);
+        std::fs::write(&config, json!({ "cloud": { "service": "http://127.0.0.1:8790" } }).to_string()).unwrap();
+        let built = "https://cloud-staging.kanna.build";
+        assert_eq!(service_url(built, true, &config).as_deref(), Some("http://127.0.0.1:8790"));
+        assert_eq!(service_url(built, false, &config).as_deref(), Some(built), "staging and production keep their URL");
+        assert_eq!(service_url("", false, &config), None);
+        std::fs::write(&config, json!({ "cloud": { "service": "http://cloud.example" } }).to_string()).unwrap();
+        assert_eq!(service_url(built, true, &config).as_deref(), Some(built), "plain HTTP only to a Worker on this machine");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_account_is_kept_whole_or_not_at_all() {
-        let signed = Signed { account: "acct-1".into(), email: "a@b.co".into(), key: "ab".repeat(32) };
-        assert_eq!(Signed::parse(&signed.text()), Some(signed));
-        assert_eq!(Signed::parse(r#"{"account": "acct-1", "email": "a@b.co"}"#), None);
-        assert_eq!(Signed::parse("not json"), None);
     }
 }

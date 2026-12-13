@@ -23,6 +23,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var places: [String: JSON] = [:]
     var identities: [String: String] = [:]
     var lastSeen: [String: Date] = [:]
+    var cloudSummary = CloudSummary.none
+    var cloudSignIn: CloudSignIn?
     private var server: SocketServer?
     private var signalSources: [DispatchSourceSignal] = []
     private var ownerSource: DispatchSourceProcess?
@@ -716,6 +718,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.headerText = docked.map(headerText) ?? leadHeader(window, controller.projectRoot)
             controller.machines = rows
             controller.phones = phoneNames
+            controller.cloud = cloudSummary
             controller.stale = staleText(docked ?? lead)
             controller.headerTip = (docked ?? lead).map(placeText)
             draw(controller, window)
@@ -758,6 +761,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.onDeskTab = { [weak self] page, tab in self?.physical.setDeskTab(id, page: page, tab: tab) }
         controller.machinesPage.pair = { [weak self, weak controller] in self?.pairPhone(over: controller?.window) }
         controller.machinesPage.revoke = { [weak self, weak controller] name in self?.revokePhone(name, over: controller?.window) }
+        controller.machinesPage.signIn = { [weak self, weak controller] in self?.signInToCloud(over: controller?.window) }
+        controller.machinesPage.signOut = { [weak self, weak controller] in self?.signOutOfCloud(over: controller?.window) }
         controller.onFrameChange = { [weak self] in
             self?.recordFrame(id)
         }
@@ -790,7 +795,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.tabBar.onPage = { [weak self, weak controller] page in
             guard let self, let controller else { return }
             controller.page = page
-            if page == WindowController.pages[1] { links?.refresh() }
+            if page == WindowController.pages[1] {
+                links?.refresh()
+                loadCloud()
+            }
             if page == WindowController.pages[2] { loadBuilds() }
             if page == WindowController.pages[3] { loadStats(controller) }
             if page == WindowController.pages[4] { loadSchedules(controller) }
