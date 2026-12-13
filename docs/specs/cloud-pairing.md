@@ -47,7 +47,7 @@ The [mockup](../../references/mockups/cloud-pairing.html) shows each: the Mac's 
 
 - **`exp` isn't checked after the sign-in:** Apple's tokens last ten minutes, and a device may first see another's months later. Age doesn't weaken what the token says (Apple signed in this person, for this key, at `iat`); the Worker checks `exp` when the device signs in, as now.
 - **Its own account:** a device checks its own proof when it joins and keeps `apple:SUB` as its account. The Worker can't move it to another account, or show it another account's devices, without a token Apple signed for that account and this key.
-- **The link page's nonce** is made from the device's key too: `random` is the link's browser value, so the nonce is `SHA-256(K + "." + browser)` and a headless machine's sign-in carries the same proof as the phone's native one. This is a change to `cloud-sign-in`'s `/link/apple`, built here unless "Cloud V2: from anywhere" lands it first.
+- **The link page's nonce** is made from the device's key too: `random` is the link's browser value, so the nonce is `SHA-256(K + "." + browser)` and a headless machine's sign-in carries the same proof as the phone's native one. This is a change to `cloud-sign-in`'s `/link/apple` (whose nonce is the browser's value alone), built here, as is keeping each device's token on the Worker.
 - **The phone checks too:** it dials only machines whose proof it has checked, so a Worker can't point it at a machine of someone else's to hand its chat and agent instructions to.
 - **Passkeys, later:** a passkey's assertion over a challenge holding K, checked against the account's passkeys, which a trusted device registered and signed. Same rule: a proof the Worker can't make.
 
