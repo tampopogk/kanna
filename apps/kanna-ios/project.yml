@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
+configs:
+  Debug: debug
+  Staging: release
+  Release: release
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -56,6 +60,11 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: dev.kanna.phone
           KANNA_DISPLAY_NAME: Kanna Dev
           KANNA_CLOUD: https://cloud-staging.kanna.build
+        Staging:
+          PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app.staging
+          KANNA_DISPLAY_NAME: Kanna Staging
+          KANNA_CLOUD: https://cloud-staging.kanna.build
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIconStaging
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app
           KANNA_DISPLAY_NAME: Kanna

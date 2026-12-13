@@ -15,6 +15,8 @@ Channels and instances are for developing and testing Kanna, not a user feature:
 | `scripts/build.sh` in the main checkout | Kanna Dev | `dev.kanna.app.dev` | `default` | `kanna-dev` | `open -a <checkout>/target/Kanna.app` |
 | `scripts/build.sh` in `.kanna-worktrees/task-3f9a1c2e` | Kanna Dev task-3f9a1c2e | `dev.kanna.app.dev.task-3f9a1c2e` | `task-3f9a1c2e` | `kanna-dev-task-3f9a1c2e` | `open -a <worktree>/target/Kanna.app` |
 
+The iPhone app has the same three channels as three apps, *Kanna*, *Kanna Staging* and *Kanna Dev* ([iPhone release §1](ios-release.md#1-decisions)).
+
 The dev build in the main checkout is the Kanna that came before channels: same bundle ID, same `kanna-dev` folder, same terminals and layout.
 
 What each one is for (decided with the user, 2026-11-08):

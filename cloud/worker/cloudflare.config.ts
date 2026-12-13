@@ -14,7 +14,7 @@ const channels = {
 		name: "kanna-cloud-staging",
 		domain: "cloud-staging.kanna.build",
 		database: "kanna-cloud-staging",
-		audiences: "dev.kanna.app.staging,build.kanna.app,dev.kanna.phone",
+		audiences: "dev.kanna.app.staging,build.kanna.app.staging,dev.kanna.phone",
 		limits: "1002",
 		appleServicesId: "build.kanna.cloud.staging",
 	},

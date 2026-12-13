@@ -276,7 +276,7 @@ const COOKIE = "kanna_link";
 const APP_CALLBACK = "kanna-cloud";
 const APP_RETURN = "/link/back";
 const APPLE_TEAM = "EA4J68749Z";
-const PHONE_APPS = ["build.kanna.app", "dev.kanna.phone"];
+const PHONE_APPS = ["build.kanna.app", "build.kanna.app.staging", "dev.kanna.phone"];
 
 function cookie(request: Request): string | null {
 	for (const part of (request.headers.get("Cookie") ?? "").split(";")) {

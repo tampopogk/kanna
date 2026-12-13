@@ -3,14 +3,12 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 release_env="$HOME/.kanna/.env.release.local"
-bundle_id="build.kanna.app"
-display_name="Kanna"
 min_ios="26.0"
 
 usage() {
   cat >&2 <<'EOF'
-usage: scripts/release-ios.sh [--dry-run [--at REF]] [vX.Y.Z-staging.N | vX.Y.Z]
-       scripts/release-ios.sh --upload DIR
+usage: scripts/release-ios.sh [--dry-run [--at REF]] [--yes] [vX.Y.Z-staging.N | vX.Y.Z]
+       scripts/release-ios.sh --upload DIR [--yes]
        scripts/release-ios.sh --submitted X.Y.Z
        scripts/release-ios.sh --status
 EOF
@@ -23,6 +21,7 @@ warn() { echo "    warning: $*" >&2; }
 
 mode=build
 dry_run=false
+yes=false
 at=""
 words=()
 set_mode() { [[ "$mode" == build ]] || usage; mode="$1"; }
@@ -30,6 +29,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --upload|--submitted|--status) set_mode "${1#--}" ;;
     --dry-run) dry_run=true ;;
+    --yes) yes=true ;;
     --at) [[ $# -ge 2 ]] || usage; at="$2"; shift ;;
     -h|--help) usage ;;
     -*) usage ;;
@@ -38,6 +38,8 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 [[ "$mode" == build ]] || ! $dry_run || usage
+[[ "$mode" == build || "$mode" == upload ]] || ! $yes || usage
+! $dry_run || ! $yes || usage
 [[ -z "$at" ]] || $dry_run || fail "--at builds a commit that isn't a Mac tag's, so it goes only with --dry-run"
 
 main_checkout="$(kanna_main_checkout "$repo_root" || true)"
@@ -65,6 +67,15 @@ production_stream() {
   [[ -n "$last" ]] && stream_at "$(tag_commit "$last")"
 }
 uploads() { git tag -l 'ios/v*' | sort -V; }
+submissions() { git tag -l 'ios/submitted/v*' | sort -V; }
+app_of() {
+  if [[ "$1" =~ $candidate_pattern ]]; then
+    app=staging bundle_id="build.kanna.app.staging" display_name="Kanna Staging" configuration=Staging icon=AppIconStaging internal=true
+  else
+    app=production bundle_id="build.kanna.app" display_name="Kanna" configuration=Release icon=AppIcon internal=false
+  fi
+}
+same_app() { if [[ "$app" == staging ]]; then grep -E -- '-staging\.[0-9]+$'; else grep -vE -- '-staging\.[0-9]+$'; fi; }
 env_value() { [[ -f "$release_env" ]] && sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}[[:space:]]*$/\1/p" "$release_env" | tail -1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 
@@ -130,6 +141,7 @@ check_app() {
   check "build $build_number" is "$(plist "$info" CFBundleVersion)" "$build_number" CFBundleVersion
   check "build number above the last upload's" above_last_upload
   check "bundle ID $bundle_id" is "$(plist "$info" CFBundleIdentifier)" "$bundle_id" CFBundleIdentifier
+  check "Kanna Cloud ${cloud:-none}" is "$(plist "$info" KannaCloud)" "$cloud" KannaCloud
   check "name $display_name" is "$(plist "$info" CFBundleDisplayName)" "$display_name" CFBundleDisplayName
   check "iPhone only" is "$(plist "$info" UIDeviceFamily | tr -d ' \n')" "Array{1}" UIDeviceFamily
   check "iOS $min_ios" is "$(plist "$info" MinimumOSVersion)" "$min_ios" MinimumOSVersion
@@ -149,14 +161,14 @@ check_app() {
   check "arm64 only" is "$(lipo -archs "$binary")" arm64 "lipo -archs"
   check "no simulator build" no_simulator "$binary"
   check "no private datapath API" no_private_api "$binary"
-  check "app icon" grep -q '"Name" : "AppIcon"' <<<"$(xcrun assetutil --info "$app/Assets.car" 2>/dev/null)"
+  check "app icon $icon" grep -q "\"Name\" : \"$icon\"" <<<"$(xcrun assetutil --info "$app/Assets.car" 2>/dev/null)"
   check "phone stream $stream" test -n "$stream"
 }
 
 above_last_upload() {
   local last
-  last="$(for t in $(uploads); do tag_line "$t" Build; done | sort -n | tail -1)"
-  [[ -z "$last" || "$build_number" -gt "$last" ]] || { echo "      the last upload was build $last" >&2; return 1; }
+  last="$(for t in $(uploads | same_app); do tag_line "$t" Build; done | sort -n | tail -1)"
+  [[ -z "$last" || "$build_number" -gt "$last" ]] || { echo "      $display_name's last upload was build $last" >&2; return 1; }
 }
 not() { ! "$@"; }
 entitled() { grep -A1 "<key>$1</key>" <<<"$2" | grep -q '<true/>'; }
@@ -172,6 +184,7 @@ check_signed() {
   check "beta-reports-active" entitled beta-reports-active "$entitlements"
   profile="$(security cms -D -i "$app/embedded.mobileprovision" 2>/dev/null)"
   check "a store profile (no ProvisionedDevices)" not grep -q ProvisionedDevices <<<"$profile"
+  check "the profile is $bundle_id's" grep -q "<string>$team\.$bundle_id</string>" <<<"$profile"
 }
 
 write_export_options() {
@@ -186,6 +199,7 @@ write_export_options() {
   <key>teamID</key><string>$team</string>
   <key>uploadSymbols</key><true/>
   <key>manageAppVersionAndBuildNumber</key><false/>
+  <key>testFlightInternalTestingOnly</key><$internal/>
 </dict>
 </plist>
 EOF
@@ -202,7 +216,7 @@ choose_tag() {
     tag="$(candidates | grep "^v$open-staging\." | sort -V | tail -1)"
   fi
   [[ "$tag" =~ $candidate_pattern || "$tag" =~ $production_pattern ]] || fail "$tag is neither a Mac candidate (vX.Y.Z-staging.N) nor a release (vX.Y.Z)"
-  has_tag "$tag" || fail "there is no tag $tag: the phone is built only from a Mac release's tag"
+  [[ -n "$at" ]] || has_tag "$tag" || fail "there is no tag $tag: the phone is built only from a Mac release's tag"
   git rev-parse --verify --quiet "refs/tags/failed/$tag" >/dev/null && warn "$tag failed its soak"
   return 0
 }
@@ -212,8 +226,10 @@ run_build() {
   step "Preflight"
   fetch_origin
   choose_tag
-  commit="$(tag_commit "$tag")"
-  if [[ -n "$at" ]]; then
+  app_of "$tag"
+  if [[ -z "$at" ]]; then
+    commit="$(tag_commit "$tag")"
+  else
     commit="$(git rev-parse --verify "$at^{commit}")" || fail "$at isn't a commit"
     warn "building $(short "$commit") as $tag would be: a rehearsal, never uploaded"
   fi
@@ -223,8 +239,10 @@ run_build() {
   stream="$(stream_at "$commit")"
   prod_stream="$(production_stream || true)"
   team="$(sed -n 's/^ *DEVELOPMENT_TEAM: *//p' "$repo_root/apps/kanna-ios/project.yml" | head -1)"
-  dist="$repo_root/target/release-ios/$version-$build_number"
-  echo "    $tag at $(short "$commit"): Kanna $version ($build_number), phone stream $stream, team $team"
+  dist="$repo_root/target/release-ios/$full-$build_number"
+  echo "    $tag at $(short "$commit"): $display_name ($bundle_id) $version ($build_number), phone stream $stream, team $team"
+  if $internal; then echo "    for TestFlight's internal testers only: the build can't go to external testers or the App Store"
+  else echo "    for TestFlight, and the App Store once you submit it"; fi
   [[ -z "$prod_stream" || "$stream" -le "$prod_stream" ]] ||
     warn "phone stream $stream is above production's $prod_stream: TestFlight only, until a Mac release serves it"
   command -v xcodegen >/dev/null || fail "xcodegen isn't installed: brew install xcodegen"
@@ -251,9 +269,9 @@ run_build() {
   mkdir -p "$dist"
   (cd "$src" && KANNA_VERSION="$full" scripts/build-ios-ffi.sh release) >"$dist/ffi.log" 2>&1 || fail "the Rust library didn't build: $dist/ffi.log"
   (cd "$src/apps/kanna-ios" && xcodegen generate --quiet) || fail "xcodegen failed"
-  cloud="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("production", ""))' "$src/crates/kanna-build/cloud.json")" || fail "crates/kanna-build/cloud.json isn't JSON"
+  cloud="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$src/crates/kanna-build/cloud.json" "$app")" || fail "crates/kanna-build/cloud.json isn't JSON"
   echo "    Kanna Cloud: ${cloud:-none}"
-  (cd "$src/apps/kanna-ios" && KANNA_VERSION="$full" xcodebuild archive -project Kanna.xcodeproj -scheme Kanna -configuration Release KANNA_CLOUD="$cloud" \
+  (cd "$src/apps/kanna-ios" && KANNA_VERSION="$full" xcodebuild archive -project Kanna.xcodeproj -scheme Kanna -configuration "$configuration" KANNA_CLOUD="$cloud" \
     -destination 'generic/platform=iOS' -archivePath "$dist/Kanna.xcarchive" -allowProvisioningUpdates ${flags[@]+"${flags[@]}"}) >"$dist/archive.log" 2>&1 ||
     fail "the archive failed: $dist/archive.log"
 
@@ -270,11 +288,11 @@ run_build() {
   check_app "$dist/Kanna.xcarchive/Products/Applications/Kanna.app"
   if $export_ok; then check_signed "$dist/ipa/Payload/Kanna.app"; else checks+=("skip  signing: no export"); fi
   {
-    echo "Kanna $version ($build_number) from $tag, $(git rev-parse "$commit"), phone stream $stream"
+    echo "$display_name $version ($build_number) from $tag, $(git rev-parse "$commit"), phone stream $stream"
     printf '%s\n' "${checks[@]}"
   } | tee "$dist/verification.txt"
   [[ -z "$at" ]] || : >"$dist/rehearsal"
-  printf 'tag=%s\ncommit=%s\nversion=%s\nbuild=%s\nstream=%s\n' "$tag" "$commit" "$version" "$build_number" "$stream" >"$dist/release.env"
+  printf 'tag=%s\ncommit=%s\nversion=%s\nbuild=%s\nstream=%s\nbundle=%s\n' "$tag" "$commit" "$version" "$build_number" "$stream" "$bundle_id" >"$dist/release.env"
   [[ ${#failures[@]} -eq 0 ]] || fail "${#failures[@]} checks failed: ${failures[*]}"
 
   if $dry_run || ! $export_ok; then
@@ -286,7 +304,7 @@ run_build() {
 }
 
 upload() {
-  local dir="$1" answer
+  local dir="$1" answer where
   [[ -f "$dir/release.env" && -f "$dir/export/Kanna.ipa" ]] || fail "$dir has no checked build: run scripts/release-ios.sh first"
   [[ ! -e "$dir/rehearsal" ]] || fail "$dir was built with --at, from a commit that isn't its tag's"
   grep -q '^FAIL' "$dir/verification.txt" && fail "$dir/verification.txt has failed checks"
@@ -295,33 +313,39 @@ upload() {
   version="$(sed -n 's/^version=//p' "$dir/release.env")"
   build_number="$(sed -n 's/^build=//p' "$dir/release.env")"
   stream="$(sed -n 's/^stream=//p' "$dir/release.env")"
+  app_of "$tag"
+  [[ "$(sed -n 's/^bundle=//p' "$dir/release.env")" == "$bundle_id" ]] || fail "$dir isn't a build of $bundle_id, which $tag uploads: build it again (scripts/release-ios.sh $tag)"
+  if $internal; then where="for TestFlight's internal testers only"; else where="for TestFlight"; fi
   ! has_tag "ios/$tag" || fail "ios/$tag is already uploaded"
   api_key || fail "$key_problem"
-  [[ -t 0 ]] || fail "uploading asks first and this isn't a terminal"
-  read -r -p "Upload Kanna $version ($build_number) to App Store Connect, for TestFlight? [y/N] " answer
-  [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || fail "not uploaded"
+  if ! $yes; then
+    [[ -t 0 ]] || fail "uploading asks first and this isn't a terminal: pass --yes to upload without the question"
+    read -r -p "Upload $display_name ($bundle_id) $version ($build_number) to App Store Connect, $where? [y/N] " answer
+    [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || fail "not uploaded"
+  fi
   step "Upload"
   xcrun altool --upload-app -f "$dir/export/Kanna.ipa" -t ios --apiKey "$key_id" --apiIssuer "$issuer" || fail "the upload failed"
-  git tag -a "ios/$tag" "$commit" -m "Kanna for iPhone $version ($build_number), from $tag" -m "Build: $build_number
-Phone: $stream"
+  git tag -a "ios/$tag" "$commit" -m "$display_name for iPhone $version ($build_number), from $tag" -m "Build: $build_number
+Phone: $stream
+App: $bundle_id"
   git push --quiet origin "refs/tags/ios/$tag"
-  echo "    uploaded; it shows in TestFlight once Apple has processed it"
+  echo "    uploaded $display_name; it shows in TestFlight once Apple has processed it"
 }
 
 run_submitted() {
   local wanted="${words[0]:-}" last prod
   [[ ${#words[@]} -eq 1 && "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
   fetch_origin
-  ! has_tag "ios/v$wanted" || fail "ios/v$wanted is already recorded"
-  last="$(uploads | grep -E "^ios/v$wanted(-staging\.[0-9]+)?$" | sort -V | tail -1)"
-  [[ -n "$last" ]] || fail "no build of $wanted was uploaded"
+  ! has_tag "ios/submitted/v$wanted" || fail "ios/submitted/v$wanted is already recorded"
+  last="ios/v$wanted"
+  has_tag "$last" || fail "no build of Kanna $wanted was uploaded: only build.kanna.app, built from the release's tag v$wanted, goes to the App Store (scripts/release-ios.sh v$wanted)"
   stream="$(tag_line "$last" Phone)"
   prod="$(production_stream || true)"
   [[ -z "$prod" || "$stream" -le "$prod" ]] || fail "the build speaks phone stream $stream and production Kanna serves $prod: release the Mac first"
-  git tag -a "ios/v$wanted" "$(tag_commit "$last")" -m "Kanna for iPhone $wanted submitted to the App Store, the build of $last" -m "Build: $(tag_line "$last" Build)
+  git tag -a "ios/submitted/v$wanted" "$(tag_commit "$last")" -m "Kanna for iPhone $wanted submitted to the App Store, the build of $last" -m "Build: $(tag_line "$last" Build)
 Phone: $stream"
-  git push --quiet origin "refs/tags/ios/v$wanted"
-  echo "    recorded ios/v$wanted"
+  git push --quiet origin "refs/tags/ios/submitted/v$wanted"
+  echo "    recorded ios/submitted/v$wanted"
 }
 
 run_status() {
@@ -329,8 +353,10 @@ run_status() {
   git fetch --quiet --tags origin 2>/dev/null || warn "can't fetch origin: showing local tags"
   echo "Production Kanna serves phone stream $(production_stream || echo '?') ($(production_tags | tail -1))"
   for t in $(uploads); do
-    printf '%-28s build %-6s phone %s\n' "$t" "$(tag_line "$t" Build)" "$(tag_line "$t" Phone)"
+    app_of "${t#ios/}"
+    printf '%-28s %-14s build %-6s phone %s\n' "$t" "$display_name" "$(tag_line "$t" Build)" "$(tag_line "$t" Phone)"
   done
+  for t in $(submissions); do echo "$t: submitted to the App Store"; done
   [[ -n "$(uploads)" ]] || echo "no uploads yet"
   for t in "$repo_root"/target/release-ios/*/verification.txt; do
     [[ -f "$t" ]] && echo "built: $(head -1 "$t") in $(dirname "$t")"
