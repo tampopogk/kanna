@@ -1,6 +1,6 @@
 # Kanna Cloud: Signing In Pairs Your Devices
 
-**Status:** **proposed** (13 Dec 2026, reworked the same day for the proof each device checks), for the user's review before it's built, on branch `cloud-pairs-devices`, stacked on `cloud-sign-in` · **Part of:** [Kanna Cloud](kanna-cloud.md#prototype-stage), its first incarnation · **Builds on:** [the service](cloud-service.md) (sign-in, the account's devices, §11 item 7), [relays](cloud-relays.md), [identity and pairing](machine-identity.md), [the phone's link](mobile-link.md) · **Mockup:** [`cloud-pairing.html`](../../references/mockups/cloud-pairing.html) · **Order:** [build order](machines-build-order.md#kanna-cloud)
+**Status:** **approved** (14 Dec 2026; proposed 13 Dec, reworked the same day for the proof each device checks), being built on branch `cloud-pairs-devices`, stacked on `cloud-sign-in` · **Part of:** [Kanna Cloud](kanna-cloud.md#prototype-stage), its first incarnation · **Builds on:** [the service](cloud-service.md) (sign-in, the account's devices, §11 item 7), [relays](cloud-relays.md), [identity and pairing](machine-identity.md), [the phone's link](mobile-link.md) · **Mockup:** [`cloud-pairing.html`](../../references/mockups/cloud-pairing.html) · **Order:** [build order](machines-build-order.md#kanna-cloud)
 
 Sign in to Kanna Cloud on a Mac, a Linux machine and the phone with one account, from any network, and they are each other's machines: listed in Machines and on the phone, linked directly or through Kanna's relay, with no code typed. Sign one out, or remove it from another device, and it's no longer paired. Pairing by code keeps working for people with no account, and beside an account.
 
@@ -173,7 +173,7 @@ Integration first ([reference-driven design](../../.claude/skills/reference-driv
 ## 11. Decisions for the user
 
 1. **A removed device can sign in again** (§5), like any new one, and is announced on every device. **Decided** (14 Dec 2026): a stolen laptop is Find My's to lock or erase, not Kanna Cloud's; keeping removed devices out until allowed cost a Removed list and an Allow again for little.
-2. **The phone checks proofs too** (§2): it costs the phone an Apple key fetch and the same Rust check as the daemon; without it a Worker under someone else's control could point the phone at a machine of theirs and receive what you type to the planner. **Recommended:** yes. **Open.**
+2. **The phone checks proofs too** (§2): it costs the phone an Apple key fetch and the same Rust check as the daemon; without it a Worker under someone else's control could point the phone at a machine of theirs and receive what you type to the planner. **Decided** (14 Dec 2026): yes.
 
 ## 12. Rejected
 
