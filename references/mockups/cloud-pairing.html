@@ -156,8 +156,8 @@ const caps = [
   ["Signed in: studio and box were already on the account, so they appear with no code. studio is both paired and on the account.", "Not signed in yet."],
   ["The phone's join is announced on the Mac with Remove.", "Signed in: the phone dialed studio (seen most recently) and is on the Machines tab as after pairing. box answers through Kanna's relay."],
   ["A MacBook Air joined: every other device says so, with Remove: the user's check on the Worker and on a stolen login.", "The phone shows the same notice."],
-  ["Remove asks once. Removing keeps the key out until a device here allows it again (decision 1).", ""],
-  ["air is off the account: every daemon has dropped its links, the relay refuses it, and it can't sign back in until Allow again.", "Gone from the phone's machines at its next hello."],
+  ["Remove asks once. Signing in again brings it back, announced like any new device (decision 1); a stolen Mac is Find My's to lock or erase.", ""],
+  ["air is off the account: every daemon has dropped its links and the relay refuses it. Its old proof no longer counts; a fresh sign-in would show the join notice again.", "Gone from the phone's machines at its next hello."],
   ["The same on a machine with no app.", ""],
   ["The Worker lists a device whose proof is Apple's token for another key (or another account, or a forged signature). This Mac checked it and doesn't let it in; Remove takes it off the list.", "The phone doesn't dial it either."],
 ];
@@ -177,9 +177,8 @@ function cloudCard(){
     return `<div class="card"><p><b>Kanna Cloud</b></p><p class="muted">Sign in on each of your Macs, Linux machines and your phone with the same account, and they're each other's machines, from any network, with no code. Each one checks Apple's proof of the others' sign-ins itself.</p><button class="primary" ${act("macSignIn")}>Sign in…</button></div>`;
   }
   const devs = S.joined.map(k => `<div class="row"><span class="mono muted" style="width:18px">${all[k].kind==="phone"?"▯":all[k].kind==="linux"?"▤":"▭"}</span><div class="main"><div class="name">${all[k].label}${k==="mbp"?' <span class="badge">this Mac</span>':""}</div><div class="meta">${all[k].name} · joined ${k==="air"?"just now, Osaka, JP":k==="phone"?"2 minutes ago, Tokyo, JP":"11 Dec"}</div></div>${k==="mbp"?"":`<button class="danger" ${act("confirm:"+k)}>Remove…</button>`}</div>`).join("");
-  const removed = S.removed.length ? `<div class="grouphead" style="margin-top:14px"><span><b>Removed</b> · can't sign in again until allowed</span></div>` + S.removed.map(k => `<div class="row"><div class="main"><div class="name">${all[k].label}</div><div class="meta">removed by mbp, just now</div></div><button ${act("allow:"+k)}>Allow again</button></div>`).join("") : "";
   const bad = S.bad ? `<div class="row" style="border-color:var(--bad)"><span class="mono" style="width:18px;color:var(--bad)">!</span><div class="main"><div class="name">build-box <span class="badge" style="color:var(--bad);border-color:var(--bad)">can't be checked</span></div><div class="meta">Apple's sign-in was for another device's key · not let in</div></div><button class="danger" ${act("dismissBad")}>Remove…</button></div>` : "";
-  return `<div class="card"><div class="grouphead" style="margin-bottom:10px"><span><b>Kanna Cloud</b> · signed in with Apple</span><button ${act("macSignOut")}>Sign Out…</button></div>${devs}${bad}${removed}</div>`;
+  return `<div class="card"><div class="grouphead" style="margin-bottom:10px"><span><b>Kanna Cloud</b> · signed in with Apple</span><button ${act("macSignOut")}>Sign Out…</button></div>${devs}${bad}</div>`;
 }
 function renderMac(){
   const el = document.getElementById("mac");
@@ -191,8 +190,6 @@ signed in with Apple (apple:001234.8f…), account acct-1f3e
   Mac Studio    studio       mac    seen now
   Linux box     box          linux  seen now   (this one)
   iPhone        iphone-7e21  phone  seen 1 min ago
-removed:
-  MacBook Air   air          removed by mbp, today 10:42   kanna cloud allow air
 
 $ kanna machine list
 box  c90d44f1…  udp 7470  home relay https://relay.kanna.build:8446/ (connected)
@@ -202,7 +199,7 @@ phones:
   iphone-7e21  account</pre>
 <pre class="cli">$ kanna cloud remove air
 air is off your Kanna Cloud account; your machines drop it now.
-It can't sign in again until a device on the account allows it (kanna cloud allow air).</pre>`;
+If it signs in again, your devices will show it joining.</pre>`;
     return;
   }
   let top = "";
@@ -212,7 +209,7 @@ It can't sign in again until a device on the account allows it (kanna cloud allo
   }
   if (S.confirm) {
     const d = all[S.confirm];
-    top += `<div class="sheet"><h3>Remove ${d.label} from your account?</h3><div class="muted">Your machines drop it now, and Kanna's relay refuses it. It can't sign in again until you allow it from a device on the account.</div><div class="acts"><button ${act("cancel")}>Cancel</button><button class="primary" style="background:var(--bad);border-color:var(--bad)" ${act("remove:"+S.confirm)}>Remove</button></div></div>`;
+    top += `<div class="sheet"><h3>Remove ${d.label} from your account?</h3><div class="muted">Your machines drop it now, and Kanna's relay refuses it. If it signs in again, your devices show it joining, with Remove.</div><div class="acts"><button ${act("cancel")}>Cancel</button><button class="primary" style="background:var(--bad);border-color:var(--bad)" ${act("remove:"+S.confirm)}>Remove</button></div></div>`;
   }
   el.innerHTML = `${top}<h2>Machines</h2><p class="sub">Your machines · this Mac is <b>mbp</b></p>
 <div class="group"><div class="grouphead"><b>Machines</b><span>Pair a machine… · Pair a phone…</span></div>${macRows() || '<div class="muted">None yet.</div>'}</div>
@@ -233,10 +230,9 @@ function renderPhone(){
   const machines = ["studio","mbp","box"].filter(k => S.joined.includes(k) || S.paired.includes(k));
   const rows = machines.map(k => `<div class="prow"><span class="dot ${k==="box"?"relay":""}"></span><div class="main"><div>${all[k].name}${k==="studio"?' <span class="muted" style="font-size:13px">· planner</span>':""}</div><div class="meta">${k==="box"?"through Kanna's relay · 148 ms":k==="studio"?"connected · 4 ms":"direct · 9 ms"}</div></div></div>`).join("");
   const devs = S.joined.map(k => `<div class="prow"><span class="icon">${all[k].kind==="phone"?"▯":all[k].kind==="linux"?"▤":"▭"}</span><div class="main"><div>${all[k].label}</div><div class="meta">${k==="phone"?"this phone":all[k].name}</div></div></div>`).join("");
-  const removed = S.removed.length ? `<div class="pgroup">Removed</div><div class="pcard">${S.removed.map(k => `<div class="prow"><div class="main"><div>${all[k].label}</div><div class="meta">can't sign in again until allowed</div></div><button class="link" ${act("allow:"+k)}>Allow</button></div>`).join("")}</div>` : "";
   const notice = S.notice === "air" ? `<div class="pnotice"><b>MacBook Air</b> joined your account · Osaka, JP · just now<div class="acts"><button class="link" style="color:var(--bad)" ${act("confirm:air")}>Remove</button><button class="link" ${act("dismiss")}>OK</button></div></div>` : "";
   el.innerHTML = `<h1>Machines</h1><div class="pgroup">repo · kanna</div><div class="pcard">${rows}</div>
-<div class="pgroup">Kanna Cloud · Apple</div>${notice}<div class="pcard" style="margin-top:${notice?"10px":"0"}">${devs}</div>${removed}
+<div class="pgroup">Kanna Cloud · Apple</div>${notice}<div class="pcard" style="margin-top:${notice?"10px":"0"}">${devs}</div>
 <button class="pbtn plain" style="margin-top:12px;color:var(--bad)" ${act("phoneSignOut")}>Sign this phone out</button>`;
 }
 function render(){
@@ -255,7 +251,6 @@ const actions = {
   cancel(){ S.confirm = null; },
   confirm(k){ S.confirm = k; S.notice = null; },
   remove(k){ S.joined = S.joined.filter(x => x!==k); if (!S.removed.includes(k)) S.removed.push(k); S.confirm = null; },
-  allow(k){ S.removed = S.removed.filter(x => x!==k); },
 };
 document.addEventListener("click", e => {
   const t = e.target.closest("[data-act]"); if (!t) return;
