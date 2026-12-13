@@ -1,98 +1,89 @@
 use super::{usage, Flow, Invocation};
 use crate::args::Argv;
 use crate::target::Session;
-use kanna_client::{exit, fail, Failure};
+use kanna_client::Failure;
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::Write;
+use std::time::Duration;
 
 pub const COMMAND: super::Command = super::Command {
     name: "cloud",
     group: "Information",
-    summary: "Your Kanna Cloud account: join it by email, see it, or leave it from this Mac.",
-    usage: "kanna cloud [status]\n       kanna cloud join EMAIL [--code CODE]\n       kanna cloud leave",
-    options: &[("--code CODE", "join: the code that was emailed, instead of typing it when asked.")],
-    notes: "join sends a code to EMAIL and asks for it; the account key this Mac makes is kept in its Keychain, and works only from this Mac's daemon. Another Mac joins the same account the same way. Then kanna task new … --cloud runs a task on a VM of Kanna Cloud's, which every Mac on the account can reach. leave takes this Mac off the account once none of its tasks is on the cloud. See docs/specs/cloud-service.md.",
+    summary: "Your Kanna Cloud account: sign this machine in, see the account, or leave it.",
+    usage: "kanna cloud [status]\n       kanna cloud join\n       kanna cloud leave",
+    options: &[],
+    notes: "join shows a code and a web address: open it in any browser, your phone's say, type the code, sign in with Apple and confirm that this is your machine. join waits until you have, for up to 10 minutes. Every machine signed in to the same account is on it; the account's devices are its machines and phones. leave takes this machine off the account. A dev build talks to the Worker that cloud.service in ~/.kanna-v4/config.json names (scripts/cloud/dev-worker.sh runs one). See docs/specs/cloud-service.md.",
     examples: &[
-        ("kanna cloud join you@example.com", "Join Kanna Cloud: a code arrives by email, and you type it."),
-        ("kanna cloud", "The account, its Macs and its Cloud tasks."),
-        ("kanna cloud leave", "Take this Mac off the account."),
+        ("kanna cloud join", "Sign this machine in to Kanna Cloud from a browser."),
+        ("kanna cloud", "The account, how it signed in, and its devices."),
+        ("kanna cloud leave", "Take this machine off the account."),
     ],
     parse,
     show,
     flow: Flow { offline: Some(offline), ..Flow::PLAIN },
 };
 
+const POLL_EVERY: Duration = Duration::from_secs(2);
+
 fn offline(request: &Value, invocation: &Invocation) -> Option<Result<(), Failure>> {
     (request["action"] == "join").then(|| {
         let mut mux = Session::connect(invocation.target, invocation.env)?;
         mux.host = invocation.host.clone();
-        join(request, &mut |cmd, args| mux.call(cmd, args), &mut || read_code(request["email"].as_str().unwrap_or_default()), invocation.json_output)
+        join(&mut |cmd, args| mux.call(cmd, args), &mut || std::thread::sleep(POLL_EVERY), invocation.json_output)
     })
 }
 
 fn parse(args: &mut Argv) -> Result<Value, Failure> {
-    let code = args.option("--code")?;
-    let request = match args.positional().as_deref() {
+    Ok(match args.positional().as_deref() {
         None | Some("status") => json!({ "action": "status" }),
-        Some("join") => json!({ "action": "join", "email": args.positional().ok_or_else(|| usage("cloud", "cloud join needs your EMAIL"))?, "code": code }),
+        Some("join") => json!({ "action": "join" }),
         Some("leave") => json!({ "action": "leave" }),
         Some(other) => return Err(usage("cloud", &format!("unknown action \"{other}\" (status, join or leave)"))),
-    };
-    if code.is_some() && request["action"] != "join" {
-        return Err(usage("cloud", "--code goes with join"));
-    }
-    Ok(request)
+    })
 }
 
-fn read_code(email: &str) -> Result<String, Failure> {
-    print!("A code is on its way to {email}. Type it here: ");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line).map_err(|e| fail(exit::FAILED, format!("can't read the code: {e}")))?;
-    Ok(line.trim().to_string())
-}
-
-pub fn join(request: &Value, call: &mut dyn FnMut(&str, Value) -> Result<Value, Failure>, code: &mut dyn FnMut() -> Result<String, Failure>, json_output: bool) -> Result<(), Failure> {
-    let email = request["email"].as_str().unwrap_or_default();
-    call("cloud", json!({ "action": "join", "email": email }))?;
-    let code = match request["code"].as_str() {
-        Some(given) => given.to_string(),
-        None => code()?,
-    };
-    if code.is_empty() {
-        return Err(fail(exit::FAILED, "no code: nothing was joined"));
-    }
-    let reply = call("cloud", json!({ "action": "confirm", "email": email, "code": code }))?;
+pub fn join(call: &mut dyn FnMut(&str, Value) -> Result<Value, Failure>, wait: &mut dyn FnMut(), json_output: bool) -> Result<(), Failure> {
+    let link = call("cloud", json!({ "action": "join" }))?;
+    let (code, url) = (link["code"].as_str().unwrap_or("?"), link["url"].as_str().unwrap_or("?"));
     match json_output {
-        true => println!("{reply}"),
-        false => println!("{}", show(&json!({ "action": "confirm" }), &reply)),
+        true => println!("{link}"),
+        false => println!("Open {url} in a browser, type {code}, and sign in.\nWaiting for you to confirm this machine there…"),
     }
-    Ok(())
+    let _ = std::io::stdout().flush();
+    loop {
+        wait();
+        let polled = call("cloud", json!({ "action": "poll" }))?;
+        if polled["status"] == "joined" {
+            match json_output {
+                true => println!("{polled}"),
+                false => println!("{}", show(&json!({ "action": "joined" }), &polled)),
+            }
+            return Ok(());
+        }
+    }
+}
+
+fn short(key: &str) -> String {
+    key.chars().take(10).collect()
 }
 
 pub fn show(request: &Value, reply: &Value) -> String {
     match request["action"].as_str() {
-        Some("confirm") => format!("joined Kanna Cloud as {}: kanna task new … --cloud runs a task there", reply["email"].as_str().unwrap_or("?")),
-        Some("leave") => "this Mac has left Kanna Cloud".to_string(),
-        _ if reply["joined"] != true => "not on Kanna Cloud: kanna cloud join EMAIL".to_string(),
+        Some("joined") => "this machine is on Kanna Cloud: kanna cloud shows the account".to_string(),
+        Some("leave") => "this machine has left Kanna Cloud".to_string(),
+        _ if reply["unreachable"].is_string() => format!("Kanna Cloud at {} can't be reached: {}", reply["service"].as_str().unwrap_or("?"), reply["unreachable"].as_str().unwrap_or_default()),
+        _ if reply["joined"] != true => "not on Kanna Cloud: kanna cloud join".to_string(),
         _ => {
-            let mut out = vec![format!("{} on Kanna Cloud", reply["email"].as_str().unwrap_or("?"))];
-            if let Some(why) = reply["unreachable"].as_str() {
-                out.push(format!("the service can't be reached: {why}"));
-                return out.join("\n");
-            }
+            let me = reply["me"].as_str().unwrap_or_default();
+            let names: Vec<&str> = reply["identities"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let mut out = vec![format!("on Kanna Cloud{}", if names.is_empty() { String::new() } else { format!(", signed in with {}", names.join(", ")) })];
             let devices = reply["devices"].as_array().cloned().unwrap_or_default();
-            out.push(format!("{} Mac{}:", devices.len(), if devices.len() == 1 { "" } else { "s" }));
+            out.push(format!("{} device{}:", devices.len(), if devices.len() == 1 { "" } else { "s" }));
             for device in &devices {
                 let key = device["key"].as_str().unwrap_or("?");
-                let short: String = key.chars().take(10).collect();
-                out.push(format!("  {short}{}", if device["me"] == true { "  (this one)" } else { "" }));
+                let this = if key == me { "  (this one)" } else { "" };
+                out.push(format!("  {:<20} {:<6} {}{this}", device["name"].as_str().unwrap_or("?"), device["kind"].as_str().unwrap_or("?"), short(key)));
             }
-            let tasks: Vec<String> = reply["tasks"].as_array().into_iter().flatten().chain(reply["starting"].as_array().into_iter().flatten()).filter_map(Value::as_str).map(String::from).collect();
-            out.push(match tasks.is_empty() {
-                true => "no tasks on the cloud".to_string(),
-                false => format!("on the cloud: {}", tasks.join(", ")),
-            });
             out.join("\n")
         }
     }
@@ -108,32 +99,48 @@ mod tests {
     }
 
     #[test]
-    fn join_takes_an_email_and_maybe_the_code() {
+    fn join_and_leave_take_nothing_more() {
         assert_eq!(parsed(&[]).ok().unwrap()["action"], "status");
-        let join = parsed(&["join", "a@b.co", "--code", "123456"]).ok().unwrap();
-        assert_eq!((join["email"].as_str(), join["code"].as_str()), (Some("a@b.co"), Some("123456")));
-        assert!(parsed(&["join"]).is_err());
-        assert!(parsed(&["leave", "--code", "1"]).is_err());
+        assert_eq!(parsed(&["join"]).ok().unwrap()["action"], "join");
+        assert_eq!(parsed(&["leave"]).ok().unwrap()["action"], "leave");
         assert!(parsed(&["pay"]).is_err());
     }
 
     #[test]
-    fn joining_asks_for_a_code_then_confirms_it() {
+    fn joining_shows_the_code_then_waits_for_the_browser() {
         let mut calls = vec![];
-        let request = json!({ "action": "join", "email": "a@b.co", "code": null });
-        join(&request, &mut |cmd, args| {
+        let mut polls = 0;
+        join(&mut |cmd, args| {
             calls.push((cmd.to_string(), args.clone()));
-            Ok(json!({ "email": "a@b.co", "account": "acct-1" }))
-        }, &mut || Ok("654321".into()), true).ok().unwrap();
-        assert_eq!(calls[0].1, json!({ "action": "join", "email": "a@b.co" }));
-        assert_eq!(calls[1].1, json!({ "action": "confirm", "email": "a@b.co", "code": "654321" }));
+            Ok(match args["action"].as_str() {
+                Some("join") => json!({ "code": "BCDF-GHJK", "url": "http://127.0.0.1:8790/link", "expires": 1 }),
+                _ => {
+                    polls += 1;
+                    json!({ "status": if polls < 3 { "pending" } else { "joined" } })
+                }
+            })
+        }, &mut || {}, true).ok().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0].1, json!({ "action": "join" }));
+        assert!(calls[1..].iter().all(|(_, args)| *args == json!({ "action": "poll" })));
     }
 
     #[test]
-    fn the_account_shows_its_macs_and_tasks() {
-        let reply = json!({ "joined": true, "email": "a@b.co", "devices": [{ "key": "aaaaaaaaaaaaaa", "me": true }, { "key": "bbbbbbbbbbbbbb" }], "tasks": ["task-0000beef"], "starting": [] });
+    fn a_lapsed_code_ends_the_wait() {
+        let failed = join(&mut |_, args| match args["action"].as_str() {
+            Some("join") => Ok(json!({ "code": "BCDF-GHJK", "url": "u" })),
+            _ => Err(kanna_client::fail(kanna_client::exit::FAILED, "the code has expired: kanna cloud join again")),
+        }, &mut || {}, true);
+        assert!(failed.is_err());
+    }
+
+    #[test]
+    fn the_account_shows_its_devices() {
+        let me = "a".repeat(64);
+        let reply = json!({ "joined": true, "me": me, "identities": ["apple:001234.abcd"], "devices": [{ "key": me, "name": "studio", "kind": "mac" }, { "key": "b".repeat(64), "name": "box", "kind": "linux" }] });
         let shown = show(&json!({ "action": "status" }), &reply);
-        assert!(shown.contains("a@b.co on Kanna Cloud") && shown.contains("aaaaaaaaaa  (this one)") && shown.contains("on the cloud: task-0000beef"), "{shown}");
-        assert_eq!(show(&json!({ "action": "status" }), &json!({ "joined": false })), "not on Kanna Cloud: kanna cloud join EMAIL");
+        assert!(shown.contains("signed in with apple:001234.abcd") && shown.contains("2 devices") && shown.contains("(this one)") && shown.contains("box"), "{shown}");
+        assert_eq!(show(&json!({ "action": "status" }), &json!({ "joined": false })), "not on Kanna Cloud: kanna cloud join");
+        assert!(show(&json!({ "action": "status" }), &json!({ "unreachable": "refused", "service": "http://127.0.0.1:1" })).contains("can't be reached"));
     }
 }

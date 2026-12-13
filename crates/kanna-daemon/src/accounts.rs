@@ -708,16 +708,6 @@ fn peers(status: &Value) -> Peers {
             _ => {}
         }
     }
-    for vm in status["cloud"].as_array().into_iter().flatten() {
-        if let (Some(key), Some(name)) = (string(vm, "key"), string(vm, "name")) {
-            found.names.insert(key.to_string(), name.to_string());
-            found.trusted.insert(key.to_string());
-        }
-    }
-    for device in status["tenant"]["devices"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        found.names.insert(device.to_string(), "owner".to_string());
-        found.trusted.insert(device.to_string());
-    }
     found
 }
 
@@ -770,19 +760,6 @@ impl Service {
     pub fn install(self: &Arc<Self>, core: &CoreHandle) {
         let service = self.clone();
         core.add_command(COMMAND, std::rc::Rc::new(move |args, responder| service.local(args, responder)));
-    }
-
-    pub fn supply_now(&self, peer: &str) -> Result<(), String> {
-        let caller = self.caller.as_ref().ok_or("this daemon has no endpoint")?;
-        if self.accounts.version() == 0 {
-            return Ok(());
-        }
-        let mut payload = self.accounts.payload()?;
-        let version = payload["version"].as_u64().unwrap_or(0);
-        payload["action"] = json!("supply");
-        caller.call(peer, COMMAND, payload).map_err(|error| error.message)?;
-        self.accounts.delivered(peer, version);
-        Ok(())
     }
 
     pub fn withdraw(&self, host: &str) -> Option<bool> {
