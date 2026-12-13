@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud pairing · Kanna reference model</title>
+<style>
+:root {
+  --bg:#14161a; --panel:#1b1e24; --panel2:#22262d; --line:#2c313a; --text:#e6e8eb; --muted:#8b93a0;
+  --accent:#7aa2ff; --ok:#5fcf93; --warn:#f0b35a; --bad:#ef6b6b; --cloud:#5cc8e6;
+  --tint:rgba(122,162,255,.18); --page:#0d0e10; --shadow:0 20px 50px rgba(0,0,0,.5);
+  --mono:"SF Mono",ui-monospace,Menlo,monospace; --sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+  --phone:#000; --phonecard:#1c1c1e; --ink:#fff; --onink:#000;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg:#fff; --panel:#f4f5f7; --panel2:#eaecf0; --line:#d8dce2; --text:#1d2026; --muted:#6b7280;
+    --accent:#2f63d8; --ok:#1f9d5c; --warn:#b7791f; --bad:#cf3f3f; --cloud:#1688a8;
+    --tint:rgba(47,99,216,.14); --page:#dfe2e7; --shadow:0 20px 50px rgba(0,0,0,.18);
+    --phone:#f2f2f7; --phonecard:#fff; --ink:#000; --onink:#fff;
+  }
+}
+:root[data-theme="light"] {
+  --bg:#fff; --panel:#f4f5f7; --panel2:#eaecf0; --line:#d8dce2; --text:#1d2026; --muted:#6b7280;
+  --accent:#2f63d8; --ok:#1f9d5c; --warn:#b7791f; --bad:#cf3f3f; --cloud:#1688a8;
+  --tint:rgba(47,99,216,.14); --page:#dfe2e7; --shadow:0 20px 50px rgba(0,0,0,.18);
+  --phone:#f2f2f7; --phonecard:#fff; --ink:#000; --onink:#fff;
+}
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--page); color:var(--text); font:13px/1.45 var(--sans); }
+main { padding:20px 16px; max-width:1400px; margin:auto; }
+.intro h1 { font-size:15px; margin:0 0 4px; }
+.intro p { color:var(--muted); margin:0 0 12px; max-width:1000px; }
+.controls { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; align-items:center; }
+.controls .label { color:var(--muted); font-size:12px; margin-right:4px; }
+button { font:12px var(--sans); color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:6px; padding:4px 10px; cursor:pointer; }
+button:hover { border-color:var(--accent); }
+button.on { border-color:var(--accent); background:var(--tint); }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button.danger { color:var(--bad); }
+button.link { background:none; border:0; color:var(--accent); padding:0; }
+.muted { color:var(--muted); }
+.mono { font-family:var(--mono); }
+.stage { display:flex; gap:28px; align-items:flex-start; flex-wrap:wrap; }
+.window { flex:1 1 640px; min-width:0; height:700px; display:flex; flex-direction:column; background:var(--bg); border:1px solid #000; border-radius:10px; box-shadow:var(--shadow); overflow:hidden; }
+.bar { min-height:38px; display:flex; align-items:center; gap:14px; padding:0 12px; border-bottom:1px solid var(--line); }
+.lights { display:flex; gap:8px; }
+.lights i { width:12px; height:12px; border-radius:50%; background:var(--line); }
+.where { color:var(--muted); font-size:12px; }
+.where b { color:var(--text); }
+.page { flex:1; overflow:auto; padding:26px 30px; }
+h2 { margin:0 0 4px; font-size:22px; font-weight:600; }
+.sub { color:var(--muted); margin:0 0 20px; }
+.group { margin-bottom:24px; }
+.grouphead { display:flex; justify-content:space-between; align-items:center; color:var(--muted); font-size:12px; margin-bottom:8px; }
+.grouphead b { color:var(--text); }
+.row { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:8px; padding:11px 14px; margin-bottom:7px; }
+.row .main { flex:1; min-width:0; }
+.row .name { font-weight:600; }
+.row .meta { color:var(--muted); font-size:12px; }
+.badge { display:inline-block; font-size:11px; border-radius:4px; padding:0 5px; margin-left:6px; border:1px solid var(--line); color:var(--muted); font-weight:400; }
+.badge.cloud { color:var(--cloud); border-color:var(--cloud); }
+.dot { display:inline-block; flex:none; width:8px; height:8px; border-radius:50%; background:var(--ok); }
+.dot.relay { background:var(--warn); }
+.dot.off { background:transparent; border:1px solid var(--bad); }
+.card { border:1px solid var(--line); border-radius:10px; padding:16px; background:var(--panel); }
+.card p { margin:0 0 10px; }
+.notice { display:flex; gap:12px; align-items:center; border:1px solid var(--cloud); background:color-mix(in srgb, var(--cloud) 12%, transparent); border-radius:8px; padding:10px 14px; margin-bottom:16px; }
+.notice .main { flex:1; }
+.sheet { border:1px solid var(--line); border-radius:10px; background:var(--panel2); padding:16px; margin-bottom:16px; box-shadow:var(--shadow); }
+.sheet h3 { margin:0 0 6px; font-size:14px; }
+.sheet .acts { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+.phonewrap { flex:0 0 340px; }
+.phone { width:340px; height:700px; border-radius:44px; border:10px solid #000; background:var(--phone); color:var(--ink); overflow:hidden; display:flex; flex-direction:column; box-shadow:var(--shadow); font:15px/1.35 var(--sans); }
+.phone .status { height:40px; display:flex; justify-content:space-between; align-items:center; padding:0 26px; font-size:13px; font-weight:600; }
+.phone .body { flex:1; overflow:auto; padding:8px 16px 16px; }
+.phone h1 { font-size:30px; margin:6px 0 4px; }
+.phone .lead { color:var(--muted); margin:0 0 22px; font-size:15px; }
+.pbtn { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; height:46px; border-radius:12px; border:0; font:500 18px var(--sans); background:var(--ink); color:var(--onink); margin-bottom:10px; cursor:pointer; }
+.pbtn.plain { background:transparent; color:var(--accent); font-size:16px; height:40px; }
+.pgroup { color:var(--muted); font-size:13px; text-transform:uppercase; letter-spacing:.02em; margin:18px 4px 6px; }
+.pcard { background:var(--phonecard); border-radius:12px; overflow:hidden; }
+.prow { display:flex; align-items:center; gap:12px; padding:11px 14px; border-bottom:1px solid var(--line); }
+.prow:last-child { border-bottom:0; }
+.prow .main { flex:1; min-width:0; }
+.prow .meta { color:var(--muted); font-size:13px; }
+.prow .icon { width:22px; text-align:center; color:var(--muted); }
+.pnotice { background:color-mix(in srgb, var(--cloud) 16%, var(--phonecard)); border-radius:12px; padding:12px 14px; margin-top:10px; font-size:14px; }
+.pnotice .acts { display:flex; gap:16px; margin-top:8px; }
+.tabbar { height:62px; border-top:1px solid var(--line); display:flex; justify-content:space-around; align-items:center; font-size:11px; color:var(--muted); }
+.tabbar b { color:var(--accent); font-weight:500; }
+.caption { color:var(--muted); font-size:12px; margin:10px 2px 0; max-width:340px; }
+.wcaption { color:var(--muted); font-size:12px; margin:10px 2px 0; }
+pre.cli { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; font:12px/1.6 var(--mono); overflow:auto; margin:0 0 14px; }
+@media (max-width: 720px) { .phonewrap, .phone { flex-basis:auto; width:100%; } .window { flex-basis:100%; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>Signing in to Kanna Cloud pairs your devices</h1>
+    <p>Reference model for <span class="mono">docs/specs/cloud-pairing.md</span>. A Mac's Machines page beside the phone. Step through the story, or press the buttons inside each screen. Simulated: no Worker, no daemons.</p>
+  </div>
+  <div class="controls" id="scenes">
+    <span class="label">Story</span>
+  </div>
+  <div class="controls">
+    <span class="label">Theme</span>
+    <button data-theme-set="">System</button><button data-theme-set="dark">Dark</button><button data-theme-set="light">Light</button>
+  </div>
+  <div class="stage">
+    <div style="flex:1 1 640px;min-width:0">
+      <div class="window">
+        <div class="bar"><div class="lights"><i></i><i></i><i></i></div><div class="where"><b>Kanna</b> · Machines · on <b>mbp</b></div></div>
+        <div class="page" id="mac"></div>
+      </div>
+      <p class="wcaption" id="maccap"></p>
+    </div>
+    <div class="phonewrap">
+      <div class="phone">
+        <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+        <div class="body" id="phone"></div>
+        <div class="tabbar" id="tabbar"></div>
+      </div>
+      <p class="caption" id="phonecap"></p>
+    </div>
+  </div>
+</main>
+<script>
+const KEYS = { mbp:"3f9a51c0", studio:"b71e02aa", box:"c90d44f1", phone:"7e21aa90", air:"d4c8f013" };
+const S = {
+  mac:"signedOut", phone:"first", joined:[], removed:[], notice:null, confirm:null, paired:["studio"],
+};
+const all = {
+  mbp:{ name:"mbp", kind:"mac", label:"MacBook Pro" },
+  studio:{ name:"studio", kind:"mac", label:"Mac Studio" },
+  box:{ name:"box", kind:"linux", label:"Linux box" },
+  phone:{ name:"iphone-7e21", kind:"phone", label:"iPhone" },
+  air:{ name:"air", kind:"mac", label:"MacBook Air" },
+};
+const path = { studio:["direct","LAN · 2 ms"], box:["relay","Kanna's relay · 148 ms"], air:["direct","direct · 31 ms"] };
+const scenes = [
+  ["1 · Signed out", () => Object.assign(S, { mac:"signedOut", phone:"first", joined:[], removed:[], notice:null, confirm:null })],
+  ["2 · Mac signs in", () => Object.assign(S, { mac:"signedIn", phone:"first", joined:["mbp","studio","box"], removed:[], notice:null, confirm:null })],
+  ["3 · Phone signs in", () => Object.assign(S, { mac:"signedIn", phone:"machines", joined:["mbp","studio","box","phone"], removed:[], notice:"phone", confirm:null })],
+  ["4 · A device joins", () => Object.assign(S, { mac:"signedIn", phone:"machines", joined:["mbp","studio","box","phone","air"], removed:[], notice:"air", confirm:null })],
+  ["5 · Remove it", () => Object.assign(S, { mac:"signedIn", phone:"machines", joined:["mbp","studio","box","phone","air"], removed:[], notice:null, confirm:"air" })],
+  ["6 · Removed", () => Object.assign(S, { mac:"signedIn", phone:"machines", joined:["mbp","studio","box","phone"], removed:["air"], notice:null, confirm:null })],
+  ["7 · Linux: kanna cloud", () => Object.assign(S, { mac:"cli", phone:"machines", joined:["mbp","studio","box","phone"], removed:["air"], notice:null, confirm:null })],
+];
+let scene = 0;
+const caps = [
+  ["Signed out: the machines you paired by code (studio) are still yours. Sign in is one button; the page is the Worker's, in ASWebAuthenticationSession.", "First launch: sign in leads, pairing by code is the fallback. The phone makes its key here."],
+  ["Signed in: studio and box were already on the account, so they appear with no code. studio is both paired and on the account.", "Not signed in yet."],
+  ["The phone's join is announced on the Mac with Remove.", "Signed in: the phone dialed studio (seen most recently) and is on the Machines tab as after pairing. box answers through Kanna's relay."],
+  ["A MacBook Air joined: every other device says so, with Remove: the user's check on the Worker and on a stolen login.", "The phone shows the same notice."],
+  ["Remove asks once. Removing keeps the key out until a device here allows it again (decision 1).", ""],
+  ["air is off the account: every daemon has dropped its links, the relay refuses it, and it can't sign back in until Allow again.", "Gone from the phone's machines at its next hello."],
+  ["The same on a machine with no app.", ""],
+];
+function esc(s){ return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function act(fn){ return `data-act="${fn}"`; }
+function macRows(){
+  return ["studio","box","air"].filter(k => S.paired.includes(k) || (S.mac==="signedIn" && S.joined.includes(k))).map(k => {
+    const d = all[k], p = path[k] || ["direct","direct"];
+    const paired = S.paired.includes(k), cloud = S.mac==="signedIn" && S.joined.includes(k);
+    const how = [paired ? `<span class="badge">Paired</span>` : "", cloud ? `<span class="badge cloud">Kanna Cloud</span>` : ""].join("");
+    const btn = cloud && !paired ? `<button class="danger" ${act("confirm:"+k)}>Remove…</button>` : paired ? `<button class="danger">Revoke…</button>` : "";
+    return `<div class="row"><span class="dot ${p[0]==="relay"?"relay":""}"></span><div class="main"><div class="name">${d.name}${how}</div><div class="meta">${d.label} · ${p[1]}</div></div>${btn}</div>`;
+  }).join("");
+}
+function cloudCard(){
+  if (S.mac === "signedOut") {
+    return `<div class="card"><p><b>Kanna Cloud</b></p><p class="muted">Sign in on each of your Macs, Linux machines and your phone with the same account, and they're each other's machines, from any network, with no code.</p><button class="primary" ${act("macSignIn")}>Sign in…</button></div>`;
+  }
+  const devs = S.joined.map(k => `<div class="row"><span class="mono muted" style="width:18px">${all[k].kind==="phone"?"▯":all[k].kind==="linux"?"▤":"▭"}</span><div class="main"><div class="name">${all[k].label}${k==="mbp"?' <span class="badge">this Mac</span>':""}</div><div class="meta">${all[k].name} · joined ${k==="air"?"just now, Osaka, JP":k==="phone"?"2 minutes ago, Tokyo, JP":"11 Dec"}</div></div>${k==="mbp"?"":`<button class="danger" ${act("confirm:"+k)}>Remove…</button>`}</div>`).join("");
+  const removed = S.removed.length ? `<div class="grouphead" style="margin-top:14px"><span><b>Removed</b> · can't sign in again until allowed</span></div>` + S.removed.map(k => `<div class="row"><div class="main"><div class="name">${all[k].label}</div><div class="meta">removed by mbp, just now</div></div><button ${act("allow:"+k)}>Allow again</button></div>`).join("") : "";
+  return `<div class="card"><div class="grouphead" style="margin-bottom:10px"><span><b>Kanna Cloud</b> · signed in with GitHub</span><button ${act("macSignOut")}>Sign Out…</button></div>${devs}${removed}</div>`;
+}
+function renderMac(){
+  const el = document.getElementById("mac");
+  if (S.mac === "cli") {
+    el.innerHTML = `<h2>On the Linux box</h2><p class="sub">kanna cloud · kanna machine list</p>
+<pre class="cli">$ kanna cloud
+signed in with github:5823 (account acct-1f3e)
+  MacBook Pro   mbp          mac    seen now
+  Mac Studio    studio       mac    seen now
+  Linux box     box          linux  seen now   (this one)
+  iPhone        iphone-7e21  phone  seen 1 min ago
+removed:
+  MacBook Air   air          removed by mbp, today 10:42   kanna cloud allow air
+
+$ kanna machine list
+box  c90d44f1…  udp 7470  home relay https://relay.kanna.build:8446/ (connected)
+  mbp     account          relay   148 ms
+  studio  paired, account  direct  2 ms
+phones:
+  iphone-7e21  account</pre>
+<pre class="cli">$ kanna cloud remove air
+air is off your Kanna Cloud account; your machines drop it now.
+It can't sign in again until a device on the account allows it (kanna cloud allow air).</pre>`;
+    return;
+  }
+  let top = "";
+  if (S.notice) {
+    const d = all[S.notice];
+    top = `<div class="notice"><span>☁︎</span><div class="main"><b>${d.label}</b> joined your Kanna Cloud account<div class="muted" style="font-size:12px">${d.name} · ${S.notice==="air"?"Osaka, JP":"Tokyo, JP"} · just now · signed in with GitHub</div></div><button class="danger" ${act("confirm:"+S.notice)}>Remove…</button><button ${act("dismiss")}>OK</button></div>`;
+  }
+  if (S.confirm) {
+    const d = all[S.confirm];
+    top += `<div class="sheet"><h3>Remove ${d.label} from your account?</h3><div class="muted">Your machines drop it now, and Kanna's relay refuses it. It can't sign in again until you allow it from a device on the account.</div><div class="acts"><button ${act("cancel")}>Cancel</button><button class="primary" style="background:var(--bad);border-color:var(--bad)" ${act("remove:"+S.confirm)}>Remove</button></div></div>`;
+  }
+  el.innerHTML = `${top}<h2>Machines</h2><p class="sub">Your machines · this Mac is <b>mbp</b></p>
+<div class="group"><div class="grouphead"><b>Machines</b><span>Pair a machine… · Pair a phone…</span></div>${macRows() || '<div class="muted">None yet.</div>'}</div>
+<div class="group">${cloudCard()}</div>`;
+}
+function renderPhone(){
+  const el = document.getElementById("phone"), tb = document.getElementById("tabbar");
+  if (S.phone === "first") {
+    tb.hidden = true;
+    el.innerHTML = `<h1 style="margin-top:60px">Kanna</h1><p class="lead">Sign in with the account you use on your Mac, and your machines are here, wherever you are.</p>
+<button class="pbtn" ${act("phoneSignIn")}> Sign in with Apple</button>
+<button class="pbtn" ${act("phoneSignIn")}>⌥ Sign in with GitHub</button>
+<button class="pbtn plain">Pair with a code instead</button>
+<p class="muted" style="font-size:13px;margin-top:30px">No account? Pair with any one of your Macs: Machines, Pair a phone, then scan its code.</p>`;
+    return;
+  }
+  tb.hidden = false;
+  tb.innerHTML = `<span>Chat</span><span>Tasks</span><b>Machines</b><span>Stats</span>`;
+  const machines = ["studio","mbp","box"].filter(k => S.joined.includes(k) || S.paired.includes(k));
+  const rows = machines.map(k => `<div class="prow"><span class="dot ${k==="box"?"relay":""}"></span><div class="main"><div>${all[k].name}${k==="studio"?' <span class="muted" style="font-size:13px">· planner</span>':""}</div><div class="meta">${k==="box"?"through Kanna's relay · 148 ms":k==="studio"?"connected · 4 ms":"direct · 9 ms"}</div></div></div>`).join("");
+  const devs = S.joined.map(k => `<div class="prow"><span class="icon">${all[k].kind==="phone"?"▯":all[k].kind==="linux"?"▤":"▭"}</span><div class="main"><div>${all[k].label}</div><div class="meta">${k==="phone"?"this phone":all[k].name}</div></div></div>`).join("");
+  const removed = S.removed.length ? `<div class="pgroup">Removed</div><div class="pcard">${S.removed.map(k => `<div class="prow"><div class="main"><div>${all[k].label}</div><div class="meta">can't sign in again until allowed</div></div><button class="link" ${act("allow:"+k)}>Allow</button></div>`).join("")}</div>` : "";
+  const notice = S.notice === "air" ? `<div class="pnotice"><b>MacBook Air</b> joined your account · Osaka, JP · just now<div class="acts"><button class="link" style="color:var(--bad)" ${act("confirm:air")}>Remove</button><button class="link" ${act("dismiss")}>OK</button></div></div>` : "";
+  el.innerHTML = `<h1>Machines</h1><div class="pgroup">repo · kanna</div><div class="pcard">${rows}</div>
+<div class="pgroup">Kanna Cloud · GitHub</div>${notice}<div class="pcard" style="margin-top:${notice?"10px":"0"}">${devs}</div>${removed}
+<button class="pbtn plain" style="margin-top:12px;color:var(--bad)" ${act("phoneSignOut")}>Sign this phone out</button>`;
+}
+function render(){
+  renderMac(); renderPhone();
+  document.getElementById("maccap").textContent = (caps[scene]||[])[0] || "";
+  document.getElementById("phonecap").textContent = (caps[scene]||[])[1] || "";
+  document.querySelectorAll("#scenes button").forEach((b,i) => b.classList.toggle("on", i===scene));
+}
+const actions = {
+  macSignIn(){ scene = 1; scenes[1][1](); },
+  macSignOut(){ S.mac = "signedOut"; S.joined = S.joined.filter(k => k!=="mbp"); },
+  phoneSignIn(){ scene = 2; if (S.mac!=="signedIn") { scenes[1][1](); } S.phone = "machines"; if (!S.joined.includes("phone")) S.joined.push("phone"); S.notice = "phone"; },
+  phoneSignOut(){ S.phone = "first"; S.joined = S.joined.filter(k => k!=="phone"); S.notice = null; },
+  dismiss(){ S.notice = null; },
+  cancel(){ S.confirm = null; },
+  confirm(k){ S.confirm = k; S.notice = null; },
+  remove(k){ S.joined = S.joined.filter(x => x!==k); if (!S.removed.includes(k)) S.removed.push(k); S.confirm = null; },
+  allow(k){ S.removed = S.removed.filter(x => x!==k); },
+};
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-act]"); if (!t) return;
+  const [name, arg] = t.dataset.act.split(":"); actions[name](arg); render();
+});
+const bar = document.getElementById("scenes");
+scenes.forEach(([label, set], i) => { const b = document.createElement("button"); b.textContent = label; b.onclick = () => { scene = i; set(); render(); }; bar.appendChild(b); });
+document.querySelectorAll("[data-theme-set]").forEach(b => b.onclick = () => { const t = b.dataset.themeSet; if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; });
+scenes[0][1](); render();
+</script>
+</body>
+</html>

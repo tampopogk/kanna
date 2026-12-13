@@ -88,6 +88,7 @@ In short ([detail](machine-identity.md)):
 - **The daemon has `device.key`**, an Ed25519 key that is its iroh endpoint and signs for the device. The app has its own endpoint key, certified by `device.key`. The CLI goes through the local daemon.
 - **Pairing** is a PAKE over a one-time code, run directly between your two devices. You are the only party: no server takes part.
 - **The peers form a signed log**, replicated to every peer. A revocation beats any later add, and a name that comes back with another key is refused. Signing a peer takes a gesture in the app.
+- **Or sign in:** devices signed in to one [Kanna Cloud](kanna-cloud.md) account are each other's machines too, from the service's list of the account's devices, kept beside the log and never written into it; signing out or removing a device takes it away, and the log's revocations still win ([signing in pairs your devices](cloud-pairing.md), proposed).
 
 ## 5. The app link over the network
 

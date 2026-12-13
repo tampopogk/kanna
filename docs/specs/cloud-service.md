@@ -1,6 +1,6 @@
 # Kanna Cloud: The Service
 
-**Status:** **approved** (11 Dec 2026), being built on branch `cloud-sign-in`: the service moves to Cloudflare Workers. Built today: [Cloud V1](cloud-service-v1.md), `kanna-cloud serve` on r720-1, reached over iroh on the home LAN, which this replaces · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Beside:** [relays](cloud-relays.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Trust and device approval:** the task "Signing in to Kanna Cloud pairs your machines and your phone"
+**Status:** **approved** (11 Dec 2026), being built on branch `cloud-sign-in`: the service moves to Cloudflare Workers. Built today: [Cloud V1](cloud-service-v1.md), `kanna-cloud serve` on r720-1, reached over iroh on the home LAN, which this replaces · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Beside:** [relays](cloud-relays.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Trust and pairing:** [signing in pairs your devices](cloud-pairing.md)
 
 Kanna Cloud's service is its control plane: accounts you sign in to with Apple or GitHub, each account's devices, where they are, and which keys Kanna's relay admits. It holds no traffic and no secret of yours: your machines talk to each other directly or through [a relay](cloud-relays.md), end to end encrypted. Its first use is signing in on several machines and the phone so they pair themselves; making VMs for tasks comes later (§9).
 
@@ -70,7 +70,7 @@ Tailscale and iroh divide it the same way: a small control plane that only intro
 | `DELETE /v1/devices/KEY` | a device leaves, or another device of the account removes it |
 | `POST /v1/relay/admit` | the relay's check (§3); `200 true` or `403` |
 
-How the account's device list becomes pairings on each daemon is the design of "Signing in to Kanna Cloud pairs your machines and your phone" (task-3f28): a daemon trusts the devices the Worker lists for its account (§11, item 7), so the Worker, and whoever controls it or Kanna's Cloudflare account, can add a device. Each join is announced on your other devices (§3).
+How the account's device list becomes pairings on each daemon is [signing in pairs your devices](cloud-pairing.md): a daemon trusts the devices the Worker lists for its account (§11, item 7), so the Worker, and whoever controls it or Kanna's Cloudflare account, can add a device. Each join is announced on your other devices (§3). That spec adds `relay` to `/v1/where` and `/v1/account`, a Removed list, and `POST /v1/devices/KEY/allow` ([its §9](cloud-pairing.md#9-interfaces)).
 
 ## 3. Accounts and devices
 
