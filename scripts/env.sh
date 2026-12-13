@@ -452,7 +452,7 @@ kanna_mac_profile_check() {
   /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.associated-domains" "$1" >/dev/null 2>&1 ||
     { echo "$profile_file doesn't allow Associated Domains: scripts/mac-profiles.sh makes it again" >&2; return 1; }
   profile_expires="$(plutil -extract ExpirationDate raw -o - "$1" 2>/dev/null)"
-  [ "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \< "$profile_expires" ] || { echo "$profile_file expired on $profile_expires: scripts/mac-profiles.sh makes it again" >&2; return 1; }
+  [ "$(date -u +%Y%m%d%H%M%S)" -lt "$(printf '%s' "$profile_expires" | tr -cd 0-9 | cut -c1-14)" ] 2>/dev/null || { echo "$profile_file expired on $profile_expires: scripts/mac-profiles.sh makes it again" >&2; return 1; }
   profile_index=0
   while profile_cert="$(plutil -extract "DeveloperCertificates.$profile_index" raw -o - "$1" 2>/dev/null)" && [ -n "$profile_cert" ]; do
     if [ "$(printf '%s' "$profile_cert" | base64 -D | shasum -a 1 | cut -d' ' -f1 | tr a-f A-F)" = "$(printf '%s' "$profile_hash" | tr a-f A-F)" ]; then
