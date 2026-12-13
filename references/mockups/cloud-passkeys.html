@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud passkeys · Kanna reference model</title>
+<style>
+:root {
+  --bg:#14161a; --panel:#1b1e24; --panel2:#22262d; --line:#2c313a; --text:#e6e8eb; --muted:#8b93a0;
+  --accent:#7aa2ff; --ok:#5fcf93; --warn:#f0b35a; --bad:#ef6b6b; --cloud:#5cc8e6;
+  --tint:rgba(122,162,255,.18); --page:#0d0e10; --shadow:0 20px 50px rgba(0,0,0,.5);
+  --mono:"SF Mono",ui-monospace,Menlo,monospace; --sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+  --phone:#000; --phonecard:#1c1c1e; --ink:#fff; --onink:#000;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg:#fff; --panel:#f4f5f7; --panel2:#eaecf0; --line:#d8dce2; --text:#1d2026; --muted:#6b7280;
+    --accent:#2f63d8; --ok:#1f9d5c; --warn:#b7791f; --bad:#cf3f3f; --cloud:#1688a8;
+    --tint:rgba(47,99,216,.14); --page:#dfe2e7; --shadow:0 20px 50px rgba(0,0,0,.18);
+    --phone:#f2f2f7; --phonecard:#fff; --ink:#000; --onink:#fff;
+  }
+}
+:root[data-theme="light"] {
+  --bg:#fff; --panel:#f4f5f7; --panel2:#eaecf0; --line:#d8dce2; --text:#1d2026; --muted:#6b7280;
+  --accent:#2f63d8; --ok:#1f9d5c; --warn:#b7791f; --bad:#cf3f3f; --cloud:#1688a8;
+  --tint:rgba(47,99,216,.14); --page:#dfe2e7; --shadow:0 20px 50px rgba(0,0,0,.18);
+  --phone:#f2f2f7; --phonecard:#fff; --ink:#000; --onink:#fff;
+}
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--page); color:var(--text); font:13px/1.45 var(--sans); }
+main { padding:20px 16px; max-width:1400px; margin:auto; }
+.intro h1 { font-size:15px; margin:0 0 4px; }
+.intro p { color:var(--muted); margin:0 0 12px; max-width:1000px; }
+.controls { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; align-items:center; }
+.controls .label { color:var(--muted); font-size:12px; margin-right:4px; }
+button { font:12px var(--sans); color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:6px; padding:4px 10px; cursor:pointer; }
+button:hover { border-color:var(--accent); }
+button.on { border-color:var(--accent); background:var(--tint); }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button.danger { color:var(--bad); }
+button.link { background:none; border:0; color:var(--accent); padding:0; }
+.muted { color:var(--muted); }
+.mono { font-family:var(--mono); }
+.stage { display:flex; gap:28px; align-items:flex-start; flex-wrap:wrap; }
+.window { flex:1 1 640px; min-width:0; height:700px; display:flex; flex-direction:column; background:var(--bg); border:1px solid #000; border-radius:10px; box-shadow:var(--shadow); overflow:hidden; }
+.bar { min-height:38px; display:flex; align-items:center; gap:14px; padding:0 12px; border-bottom:1px solid var(--line); }
+.lights { display:flex; gap:8px; }
+.lights i { width:12px; height:12px; border-radius:50%; background:var(--line); }
+.where { color:var(--muted); font-size:12px; }
+.where b { color:var(--text); }
+.page { flex:1; overflow:auto; padding:26px 30px; }
+h2 { margin:0 0 4px; font-size:22px; font-weight:600; }
+.sub { color:var(--muted); margin:0 0 20px; }
+.group { margin-bottom:24px; }
+.grouphead { display:flex; justify-content:space-between; align-items:center; color:var(--muted); font-size:12px; margin-bottom:8px; }
+.grouphead b { color:var(--text); }
+.row { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:8px; padding:11px 14px; margin-bottom:7px; }
+.row .main { flex:1; min-width:0; }
+.row .name { font-weight:600; }
+.row .meta { color:var(--muted); font-size:12px; }
+.badge { display:inline-block; font-size:11px; border-radius:4px; padding:0 5px; margin-left:6px; border:1px solid var(--line); color:var(--muted); font-weight:400; }
+.badge.cloud { color:var(--cloud); border-color:var(--cloud); }
+.dot { display:inline-block; flex:none; width:8px; height:8px; border-radius:50%; background:var(--ok); }
+.dot.relay { background:var(--warn); }
+.dot.off { background:transparent; border:1px solid var(--bad); }
+.card { border:1px solid var(--line); border-radius:10px; padding:16px; background:var(--panel); }
+.card p { margin:0 0 10px; }
+.notice { display:flex; gap:12px; align-items:center; border:1px solid var(--cloud); background:color-mix(in srgb, var(--cloud) 12%, transparent); border-radius:8px; padding:10px 14px; margin-bottom:16px; }
+.notice .main { flex:1; }
+.sheet { border:1px solid var(--line); border-radius:10px; background:var(--panel2); padding:16px; margin-bottom:16px; box-shadow:var(--shadow); }
+.sheet h3 { margin:0 0 6px; font-size:14px; }
+.sheet .acts { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+.phonewrap { flex:0 0 340px; }
+.phone { width:340px; height:700px; border-radius:44px; border:10px solid #000; background:var(--phone); color:var(--ink); overflow:hidden; display:flex; flex-direction:column; box-shadow:var(--shadow); font:15px/1.35 var(--sans); }
+.phone .status { height:40px; display:flex; justify-content:space-between; align-items:center; padding:0 26px; font-size:13px; font-weight:600; }
+.phone .body { flex:1; overflow:auto; padding:8px 16px 16px; }
+.phone h1 { font-size:30px; margin:6px 0 4px; }
+.phone .lead { color:var(--muted); margin:0 0 22px; font-size:15px; }
+.pbtn { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; height:46px; border-radius:12px; border:0; font:500 18px var(--sans); background:var(--ink); color:var(--onink); margin-bottom:10px; cursor:pointer; }
+.pbtn.plain { background:transparent; color:var(--accent); font-size:16px; height:40px; }
+.pgroup { color:var(--muted); font-size:13px; text-transform:uppercase; letter-spacing:.02em; margin:18px 4px 6px; }
+.pcard { background:var(--phonecard); border-radius:12px; overflow:hidden; }
+.prow { display:flex; align-items:center; gap:12px; padding:11px 14px; border-bottom:1px solid var(--line); }
+.prow:last-child { border-bottom:0; }
+.prow .main { flex:1; min-width:0; }
+.prow .meta { color:var(--muted); font-size:13px; }
+.prow .icon { width:22px; text-align:center; color:var(--muted); }
+.pnotice { background:color-mix(in srgb, var(--cloud) 16%, var(--phonecard)); border-radius:12px; padding:12px 14px; margin-top:10px; font-size:14px; }
+.pnotice .acts { display:flex; gap:16px; margin-top:8px; }
+.tabbar { height:62px; border-top:1px solid var(--line); display:flex; justify-content:space-around; align-items:center; font-size:11px; color:var(--muted); }
+.tabbar b { color:var(--accent); font-weight:500; }
+.caption { color:var(--muted); font-size:12px; margin:10px 2px 0; max-width:340px; }
+.wcaption { color:var(--muted); font-size:12px; margin:10px 2px 0; }
+pre.cli { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; font:12px/1.6 var(--mono); overflow:auto; margin:0 0 14px; }
+@media (max-width: 720px) { .phonewrap, .phone { flex-basis:auto; width:100%; } .window { flex-basis:100%; } }
+</style>
+<style>
+.web { max-width:420px; margin:10px auto; font:15px/1.45 var(--sans); }
+.web h3 { font-size:20px; margin:0 0 6px; }
+.web .wb { display:block; width:100%; margin:8px 0; padding:10px; border-radius:10px; font:600 14px var(--sans); text-align:center; border:1px solid var(--line); background:var(--bg); color:var(--text); cursor:pointer; }
+.web .wb.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.osheet { position:relative; margin-top:14px; background:var(--phonecard); border-radius:16px; padding:14px; box-shadow:var(--shadow); border:1px solid var(--line); }
+.osheet h4 { margin:0 0 6px; font-size:15px; text-align:center; }
+.osheet .meta { color:var(--muted); font-size:13px; text-align:center; margin-bottom:10px; }
+.key { display:inline-block; width:22px; text-align:center; }
+.unverified { color:var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>Kanna Cloud: passkeys</h1>
+    <p>Reference model for <span class="mono">docs/specs/cloud-passkeys.md</span>. The Mac's Machines page (its sign-in sheet shows the link page), the phone's Kanna Cloud card, and what a daemon makes of each device's proof. Simulated: no Worker, no authenticator.</p>
+  </div>
+  <div class="controls" id="scenes"><span class="label">Story</span></div>
+  <div class="controls">
+    <span class="label">Theme</span>
+    <button data-theme-set="">System</button><button data-theme-set="dark">Dark</button><button data-theme-set="light">Light</button>
+  </div>
+  <div class="stage">
+    <div style="flex:1 1 640px;min-width:0">
+      <div class="window">
+        <div class="bar"><div class="lights"><i></i><i></i><i></i></div><div class="where"><b>Kanna</b> · Machines · on <b>mbp</b></div></div>
+        <div class="page" id="mac"></div>
+      </div>
+      <p class="wcaption" id="maccap"></p>
+    </div>
+    <div class="phonewrap">
+      <div class="phone">
+        <div class="status"><span>9:41</span><span>●●● ▮</span></div>
+        <div class="body" id="phone"></div>
+        <div class="tabbar"><span>Desk</span><span>Chat</span><b>Machines</b></div>
+      </div>
+      <p class="caption" id="phonecap"></p>
+    </div>
+  </div>
+</main>
+<script>
+const S = {
+  phone:"out", phoneSheet:null, mac:"out", macSheet:null,
+  ways:[], devices:[], forged:false,
+};
+function esc(s){ return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+const A = {
+  phoneApple(){ S.phone="in"; addWay("apple","Apple","Apple ID"); addDev("iphone-7e21","phone","Apple"); },
+  phonePasskey(){ S.phoneSheet = S.ways.some(w=>w.kind==="passkey") ? "pick" : "create"; },
+  phonePick(){ S.phoneSheet=null; S.phone="in"; addDev("iphone-7e21","phone","passkey “iPhone, 13 Dec”"); },
+  phoneCreate(){ S.phoneSheet=null; S.phone="in"; addWay("passkey","iPhone, 13 Dec","made on iphone-7e21 · account's first way in"); addDev("iphone-7e21","phone","passkey “iPhone, 13 Dec”"); },
+  phoneAdd(){ S.phoneSheet="add"; },
+  phoneAddDone(){ S.phoneSheet=null; addWay("passkey","iPhone, 13 Dec","added by iphone-7e21"); },
+  cancel(){ S.phoneSheet=null; S.macSheet=null; },
+  removeWay(i){ S.ways[i].removed = true; },
+  macSignIn(){ S.macSheet="page"; },
+  macPasskey(){ S.macSheet="pick"; },
+  macPick(){ S.macSheet=null; S.mac="in"; addDev("mbp","mac","passkey “iPhone, 13 Dec”"); },
+  macAdd(){ S.macSheet="add"; },
+  macAddDone(){ S.macSheet=null; addWay("passkey","mbp, 13 Dec","added by mbp"); },
+  forge(){ S.forged=true; addDev("evil","linux",null); },
+};
+function addWay(kind,name,how){ if (!S.ways.some(w=>w.name===name && !w.removed)) S.ways.push({kind,name,how}); }
+function addDev(name,kind,proof){ if (!S.devices.some(d=>d.name===name)) S.devices.push({name,kind,proof}); }
+function act(fn,arg){ return `data-act="${fn}"${arg!==undefined?` data-arg="${arg}"`:""}`; }
+function wayRows(btn){
+  return S.ways.map((w,i)=>`<div class="row"><span class="key">${w.kind==="apple"?"":"🔑"}</span><div class="main"><div class="name">${esc(w.name)}${w.removed?'<span class="badge">removed</span>':""}</div><div class="meta">${esc(w.how)}</div></div>${w.removed?"":`<button class="danger" ${act("removeWay",i)}>Remove</button>`}</div>`).join("") +
+    `<button ${act(btn)}>Add a passkey…</button>`;
+}
+function devRows(){
+  return S.devices.map(d=>{
+    const ok = d.proof !== null;
+    return `<div class="row"><span class="dot${ok?"":" off"}"></span><div class="main"><div class="name">${esc(d.name)}<span class="badge cloud">Kanna Cloud</span></div><div class="meta">${d.kind} · ${ok?`signed in with ${esc(d.proof)} · checked by this Mac`:`<span class="unverified">unverified: the Worker lists it with no proof signed by a way in this Mac trusts · let in nowhere</span>`}</div></div></div>`;
+  }).join("");
+}
+function linkPage(){
+  if (S.macSheet==="pick") return `<div class="web"><h3>Sign in to Kanna Cloud</h3><div class="osheet"><h4>Sign in with your passkey?</h4><div class="meta">cloud.kanna.build · “iPhone, 13 Dec” from iCloud Keychain</div><button class="wb primary" ${act("macPick")}>Continue with Touch ID</button><button class="wb" ${act("cancel")}>Cancel</button></div></div>`;
+  return `<div class="web"><h3>Sign in to Kanna Cloud</h3><p class="muted">Adds <b>mbp</b> (Mac) to your account.</p><button class="wb primary">Sign in with Apple</button><button class="wb" ${act("macPasskey")}>Sign in with a passkey</button></div>`;
+}
+function renderMac(){
+  const m = document.getElementById("mac");
+  let h = `<h2>Machines</h2><p class="sub">Your machines and phones.</p><div class="group"><div class="grouphead"><b>Kanna Cloud</b></div>`;
+  if (S.mac==="out" && !S.macSheet) h += `<div class="card"><p>Sign in to pair this Mac with your other devices, from anywhere.</p><button class="primary" ${act("macSignIn")}>Sign in…</button></div>`;
+  if (S.macSheet==="page" || S.macSheet==="pick") h += `<div class="sheet"><h3>ASWebAuthenticationSession · cloud.kanna.build/link</h3>${linkPage()}</div>`;
+  if (S.mac==="in") {
+    h += `<div class="card"><p>Signed in · <span class="muted">account 4f1c…</span></p></div></div><div class="group"><div class="grouphead"><b>Devices</b></div>${devRows()}</div><div class="group"><div class="grouphead"><b>Ways in</b><span>a device you trust adds one; each daemon checks the device's signature</span></div>${wayRows("macAdd")}`;
+    if (S.macSheet==="add") h += `<div class="sheet"><h3>Add a passkey</h3><p class="muted">Safari's sheet on cloud.kanna.build: save a passkey for Kanna Cloud in iCloud Keychain. mbp signs the new passkey with its device key, so your other devices accept it.</p><div class="acts"><button ${act("cancel")}>Cancel</button><button class="primary" ${act("macAddDone")}>Continue with Touch ID</button></div></div>`;
+  }
+  h += `</div>`;
+  m.innerHTML = h;
+}
+function renderPhone(){
+  const p = document.getElementById("phone");
+  let h = `<h1>Machines</h1><div class="pgroup">Kanna Cloud</div>`;
+  if (S.phone==="out") {
+    h += `<div class="pcard" style="padding:14px"><p class="lead" style="margin-bottom:12px">Sign in to reach your machines from anywhere.</p><button class="pbtn"> Sign in with Apple</button><button class="pbtn" ${act("phonePasskey")}>🔑 Sign in with a passkey</button></div>`;
+    h += `<p class="caption" style="margin-top:8px"><button class="link" ${act("phoneApple")}>(story: sign in with Apple instead)</button></p>`;
+  } else {
+    h += `<div class="pcard">${S.devices.map(d=>`<div class="prow"><span class="icon">${d.kind==="phone"?"📱":"💻"}</span><div class="main">${esc(d.name)}<div class="meta">${d.proof?esc("with "+d.proof):'<span class="unverified">unverified</span>'}</div></div></div>`).join("")}</div>`;
+    h += `<div class="pgroup">Ways in</div><div class="pcard">${S.ways.map(w=>`<div class="prow"><span class="icon">${w.kind==="apple"?"":"🔑"}</span><div class="main">${esc(w.name)}${w.removed?' <span class="meta">removed</span>':""}<div class="meta">${esc(w.how)}</div></div></div>`).join("")}<div class="prow"><button class="pbtn plain" ${act("phoneAdd")}>Add a passkey</button></div></div>`;
+  }
+  if (S.phoneSheet==="create") h += `<div class="osheet"><h4>Create a passkey for Kanna Cloud?</h4><div class="meta">cloud.kanna.build · saved in iCloud Keychain. You have no Kanna passkey yet, so this makes a new account.</div><button class="pbtn" ${act("phoneCreate")}>Continue</button><button class="pbtn plain" ${act("cancel")}>Other options</button></div>`;
+  if (S.phoneSheet==="pick") h += `<div class="osheet"><h4>Sign in with your passkey?</h4><div class="meta">cloud.kanna.build · “iPhone, 13 Dec”</div><button class="pbtn" ${act("phonePick")}>Continue with Face ID</button><button class="pbtn plain" ${act("cancel")}>Use a passkey from another device</button></div>`;
+  if (S.phoneSheet==="add") h += `<div class="osheet"><h4>Save a passkey for Kanna Cloud?</h4><div class="meta">cloud.kanna.build · this phone signs it with its own key, so your other devices accept it.</div><button class="pbtn" ${act("phoneAddDone")}>Continue with Face ID</button><button class="pbtn plain" ${act("cancel")}>Cancel</button></div>`;
+  p.innerHTML = h;
+}
+const SCENES = [
+  ["Phone, signed out", () => {}, "The Kanna Cloud card offers Apple and a passkey. The passkey button opens iOS's own sheet, natively, for the channel's Worker as relying party.", "Not signed in."],
+  ["New account by passkey", () => { A.phonePasskey(); }, "No Kanna passkey yet: iOS offers to create one, which makes an account whose only way in is this passkey (decision 1).", ""],
+  ["Phone signed in", () => { A.phonePasskey(); A.phoneCreate(); }, "The phone's key joined with the passkey's signature over a challenge holding that key. Ways in lists the passkey.", ""],
+  ["Mac signs in on the link page", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); }, "", "The Mac app opens the link page in a web sheet: Sign in with a passkey sits below Apple. The page builds the challenge from the Mac's device key."],
+  ["Mac: Safari's passkey sheet", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); }, "", "The synced passkey from iCloud Keychain signs the Mac's challenge."],
+  ["Mac signed in", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); A.macPick(); }, "", "Each device listed with how it joined, checked by this Mac itself: the passkey is a way in it trusts, and each proof's challenge holds that device's key."],
+  ["Recovery: add a passkey", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); A.macPick(); A.removeWay(0); A.macAdd(); }, "", "The old passkey is gone. A device on the account adds a new one and signs it with its device key: every daemon that trusts mbp accepts it."],
+  ["A device the Worker forged", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); A.macPick(); A.forge(); }, "The phone shows it unverified too.", "A Worker under someone else's control lists a device with no proof by a way in. The Mac shows it unverified and lets it in nowhere."],
+];
+let scene = 0;
+function reset(){ Object.assign(S,{phone:"out",phoneSheet:null,mac:"out",macSheet:null,ways:[],devices:[],forged:false}); }
+function render(){
+  renderMac(); renderPhone();
+  document.getElementById("phonecap").textContent = SCENES[scene][2];
+  document.getElementById("maccap").textContent = SCENES[scene][3];
+  document.querySelectorAll("#scenes button").forEach((b,i)=>b.classList.toggle("on", i===scene));
+}
+SCENES.forEach(([name,fn],i)=>{ const b=document.createElement("button"); b.textContent=name; b.onclick=()=>{ scene=i; reset(); fn(); render(); }; document.getElementById("scenes").appendChild(b); });
+document.addEventListener("click", e => { const t = e.target.closest("[data-act]"); if (!t) return; const f = A[t.dataset.act]; if (f) { f(t.dataset.arg!==undefined?Number(t.dataset.arg):undefined); render(); } });
+document.querySelectorAll("[data-theme-set]").forEach(b => b.onclick = () => { const t = b.dataset.themeSet; if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; });
+render();
+</script>
+</body>
+</html>
