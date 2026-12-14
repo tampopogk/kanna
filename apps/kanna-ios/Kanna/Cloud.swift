@@ -9,10 +9,17 @@ struct CloudDevice: Identifiable, Equatable {
     var id: String { key }
 }
 
+struct CloudPasskey: Identifiable, Equatable {
+    let credential: String
+    let name: String
+    let removed: Bool
+    var id: String { credential }
+}
+
 enum CloudState: Equatable {
     case unknown
     case signedOut
-    case signedIn(identities: [String], devices: [CloudDevice])
+    case signedIn(account: String, identities: [String], passkeys: [CloudPasskey], devices: [CloudDevice])
     case unreachable(String)
 }
 
@@ -25,6 +32,7 @@ final class Cloud {
     @ObservationIgnored let service: String
     @ObservationIgnored private let name: () -> String
     @ObservationIgnored private var appleRandom: String?
+    @ObservationIgnored private let sheet = PasskeySheet()
 
     static var configured: String? {
         (Bundle.main.object(forInfoDictionaryKey: "KannaCloud") as? String).flatMap { $0.hasPrefix("https://") ? $0 : nil }
@@ -37,12 +45,13 @@ final class Cloud {
 
     var key: String? { Keychain.read().flatMap(Rust.key) }
 
-    private func call(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
+    private func call(_ method: String, _ path: String, _ body: [String: Any]? = nil, sign: [String: Any]? = nil) async throws -> [String: Any] {
         guard let secret = Keychain.read() else {
             throw Refused(code: "no_key", message: "Pair with one of your machines first: the phone signs in with the key it pairs with.")
         }
         var request: [String: Any] = ["secret": secret, "service": service, "method": method, "path": path]
         if let body { request["body"] = body }
+        if let sign { request["sign"] = sign }
         let text = Rust.text(request)
         return try await Task.detached { try Rust.cloud(text) }.value
     }
@@ -59,7 +68,11 @@ final class Cloud {
                 guard let key = device["key"] as? String else { return nil }
                 return CloudDevice(key: key, name: device["name"] as? String ?? "", kind: device["kind"] as? String ?? "")
             }
-            state = .signedIn(identities: identities, devices: devices)
+            let passkeys = (account["passkeys"] as? [[String: Any]] ?? []).compactMap { passkey -> CloudPasskey? in
+                guard let credential = passkey["credential"] as? String else { return nil }
+                return CloudPasskey(credential: credential, name: passkey["name"] as? String ?? "Passkey", removed: !(passkey["removed"] is NSNull || passkey["removed"] == nil))
+            }
+            state = .signedIn(account: account["account"] as? String ?? "", identities: identities, passkeys: passkeys, devices: devices)
         } catch let refused as Refused where refused.code == "signed_out" {
             state = .signedOut
         } catch {
@@ -97,6 +110,107 @@ final class Cloud {
             } catch {
                 problem = Self.said(error)
             }
+        }
+    }
+
+    private func passkeyFailed(_ error: Error) {
+        if let auth = error as? ASAuthorizationError, auth.code == .canceled { return }
+        problem = Self.said(error)
+    }
+
+    private func signInWithPasskey(_ key: String) async throws {
+        let begun = try await call("POST", "/v1/passkey/begin", ["key": key, "name": name(), "kind": "phone"])
+        guard let rpId = begun["rpId"] as? String, let r = begun["r"] as? String,
+              let challenge = (begun["challenge"] as? String).flatMap(Base64URL.decode) else {
+            throw Refused(code: "bad_reply", message: "Kanna Cloud didn't give a passkey challenge.")
+        }
+        let authorization = try await sheet.perform(PasskeySheet.assertion(rpId: rpId, challenge: challenge))
+        guard let assertion = authorization.credential as? ASAuthorizationPublicKeyCredentialAssertion else {
+            throw Refused(code: "bad_passkey", message: "The passkey didn't sign in.")
+        }
+        _ = try await call("POST", "/v1/passkey/finish", [
+            "key": key, "name": name(), "kind": "phone", "r": r,
+            "credential": Base64URL.encode(assertion.credentialID),
+            "clientDataJSON": Base64URL.encode(assertion.rawClientDataJSON),
+            "authenticatorData": Base64URL.encode(assertion.rawAuthenticatorData),
+            "signature": Base64URL.encode(assertion.signature),
+            "userHandle": Base64URL.encode(assertion.userID),
+        ])
+    }
+
+    private func makePasskey(_ key: String) async throws -> Bool {
+        let begun = try await call("POST", "/v1/passkey/new", ["key": key])
+        guard let rpId = begun["rpId"] as? String, let r = begun["r"] as? String, let account = begun["account"] as? String,
+              let challenge = (begun["challenge"] as? String).flatMap(Base64URL.decode),
+              let handle = (begun["handle"] as? String).flatMap(Base64URL.decode) else {
+            throw Refused(code: "bad_reply", message: "Kanna Cloud didn't give a passkey challenge.")
+        }
+        let exclude = (begun["exclude"] as? [String] ?? []).compactMap(Base64URL.decode)
+        let made = begun["made"] as? Bool ?? false
+        let authorization = try await sheet.perform(PasskeySheet.registration(rpId: rpId, challenge: challenge, handle: handle, exclude: exclude))
+        guard let registration = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration,
+              let attestation = registration.rawAttestationObject else {
+            throw Refused(code: "bad_passkey", message: "The passkey wasn't made.")
+        }
+        let body: [String: Any] = [
+            "r": r, "name": "\(name()), \(Date.now.formatted(.dateTime.day().month()))",
+            "clientDataJSON": Base64URL.encode(registration.rawClientDataJSON),
+            "attestationObject": Base64URL.encode(attestation),
+        ]
+        _ = try await call("POST", "/v1/passkey/add", body, sign: made ? nil : ["account": account])
+        return made
+    }
+
+    func passkeySignIn() async {
+        guard let key else { return }
+        problem = nil
+        working = true
+        defer { working = false }
+        do {
+            try await signInWithPasskey(key)
+            await refresh()
+        } catch {
+            passkeyFailed(error)
+        }
+    }
+
+    func passkeyNewAccount() async {
+        guard let key else { return }
+        problem = nil
+        working = true
+        defer { working = false }
+        do {
+            _ = try await makePasskey(key)
+            try await signInWithPasskey(key)
+            await refresh()
+        } catch {
+            passkeyFailed(error)
+        }
+    }
+
+    func addPasskey() async {
+        guard let key else { return }
+        problem = nil
+        working = true
+        defer { working = false }
+        do {
+            _ = try await makePasskey(key)
+            await refresh()
+        } catch {
+            passkeyFailed(error)
+        }
+    }
+
+    func removePasskey(_ passkey: CloudPasskey) async {
+        guard case let .signedIn(account, _, _, _) = state else { return }
+        problem = nil
+        working = true
+        defer { working = false }
+        do {
+            _ = try await call("POST", "/v1/passkey/remove", ["credential": passkey.credential], sign: ["account": account, "removed": passkey.credential])
+            await refresh()
+        } catch {
+            problem = Self.said(error)
         }
     }
 
@@ -144,8 +258,8 @@ struct CloudCard: View {
                 Working(text: "Asking Kanna Cloud").padding(16)
             case .signedOut:
                 signIn
-            case let .signedIn(identities, devices):
-                signedIn(identities, devices)
+            case let .signedIn(_, identities, passkeys, devices):
+                signedIn(identities, passkeys, devices)
             case let .unreachable(why):
                 VStack(alignment: .leading, spacing: 10) {
                     Text(why).foregroundStyle(K.muted)
@@ -171,13 +285,23 @@ struct CloudCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .disabled(cloud.working)
             .accessibilityIdentifier("cloud-apple")
+            PrimaryButton(title: "Sign in with a passkey", off: cloud.working) {
+                Task { await cloud.passkeySignIn() }
+            }
+            .accessibilityIdentifier("cloud-passkey")
+            Button("No Kanna passkey yet? Make one for a new account") {
+                Task { await cloud.passkeyNewAccount() }
+            }
+            .font(.footnote)
+            .disabled(cloud.working)
+            .accessibilityIdentifier("cloud-passkey-new")
         }
         .padding(16)
     }
 
-    private func signedIn(_ identities: [String], _ devices: [CloudDevice]) -> some View {
+    private func signedIn(_ identities: [String], _ passkeys: [CloudPasskey], _ devices: [CloudDevice]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Signed in with \(identities.map(Self.provider).joined(separator: " and "))")
+            Text("Signed in to Kanna Cloud")
                 .foregroundStyle(K.muted)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -186,6 +310,25 @@ struct CloudCard: View {
                     Image(systemName: Self.kind(device.kind)).foregroundStyle(K.muted).frame(width: 22)
                 } trail: { EmptyView() }
             }
+            GroupHead(title: "Ways in")
+            ForEach(identities, id: \.self) { identity in
+                Row(title: Self.provider(identity), sub: nil) {
+                    Image(systemName: "apple.logo").foregroundStyle(K.muted).frame(width: 22)
+                } trail: { EmptyView() }
+            }
+            ForEach(passkeys.filter { !$0.removed }) { passkey in
+                Row(title: passkey.name, sub: "passkey") {
+                    Image(systemName: "person.badge.key").foregroundStyle(K.muted).frame(width: 22)
+                } trail: {
+                    Button("Remove", role: .destructive) { Task { await cloud.removePasskey(passkey) } }
+                        .disabled(cloud.working)
+                }
+            }
+            Button("Add a passkey") { Task { await cloud.addPasskey() } }
+                .disabled(cloud.working)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .accessibilityIdentifier("cloud-passkey-add")
             PrimaryButton(title: cloud.working ? "Signing out…" : "Sign this phone out", off: cloud.working) {
                 Task { await cloud.signOut() }
             }
