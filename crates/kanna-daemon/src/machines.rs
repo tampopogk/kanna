@@ -135,10 +135,10 @@ impl Caller {
 
 pub fn refuse_remote(request: &Value) -> Option<Value> {
     let action = request.pointer("/args/action").and_then(Value::as_str).unwrap_or_default();
-    let machine = request.get("cmd").and_then(Value::as_str) == Some("machine");
     let refused = |message: &str| Some(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "local_only", "message": message } }));
-    match (machine, action) {
-        (true, "certify") => refused("only this machine's own Kanna.app can have its endpoint certified"),
+    match (request.get("cmd").and_then(Value::as_str), action) {
+        (Some("machine"), "certify") => refused("only this machine's own Kanna.app can have its endpoint certified"),
+        (Some(crate::cloud::COMMAND), "app") => refused("only this machine's own Kanna.app can have its key reported to Kanna Cloud"),
         _ => None,
     }
 }

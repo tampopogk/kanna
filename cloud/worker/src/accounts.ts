@@ -1,9 +1,9 @@
 import { random } from "./bytes.ts";
+import { APP_DAYS } from "./apps.ts";
 import { type Identity, Refused } from "./identity.ts";
 
 export const KINDS = ["mac", "linux", "phone"] as const;
 export type Kind = (typeof KINDS)[number];
-export const APP_DAYS = 30;
 
 export type NewDevice = { key: string; name: string; kind: Kind };
 
@@ -114,10 +114,10 @@ export async function identities(db: D1Database, account: string): Promise<strin
 	return rows.results.map(label);
 }
 
-export type Where = { relay: string | null; addrs: string[]; apps: string[] };
+export type Where = { relay: string | null; addrs: string[] };
 
 export function where(body: unknown): Where {
-	const given = (body ?? {}) as { relay?: unknown; addrs?: unknown; apps?: unknown };
+	const given = (body ?? {}) as { relay?: unknown; addrs?: unknown };
 	const strings = (value: unknown, max: number, what: string): string[] => {
 		if (value === undefined || value === null) {
 			return [];
@@ -138,29 +138,14 @@ export function where(body: unknown): Where {
 	if (relay !== null && (relay.length > 200 || !relay.startsWith("https://"))) {
 		throw new Refused(400, "bad_request", "relay is an https URL");
 	}
-	const apps = strings(given.apps, 64, "apps");
-	if (!apps.every((k) => /^[0-9a-f]{64}$/.test(k))) {
-		throw new Refused(400, "bad_request", "an app key is 64 hex digits");
-	}
-	return { relay, addrs: strings(given.addrs, 32, "addrs"), apps };
+	return { relay, addrs: strings(given.addrs, 32, "addrs") };
 }
 
 export async function report(db: D1Database, key: string, at: Where, now: number): Promise<void> {
-	const statements = [
-		db
-			.prepare("UPDATE devices SET last_seen = ?, relay = ?, addrs = ? WHERE key = ?")
-			.bind(now, at.relay, JSON.stringify(at.addrs), key),
-	];
-	for (const app of at.apps) {
-		statements.push(
-			db
-				.prepare(
-					"INSERT INTO apps (key, device, seen) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET seen = excluded.seen WHERE apps.device = excluded.device",
-				)
-				.bind(app, key, now),
-		);
-	}
-	await db.batch(statements);
+	await db
+		.prepare("UPDATE devices SET last_seen = ?, relay = ?, addrs = ? WHERE key = ?")
+		.bind(now, at.relay, JSON.stringify(at.addrs), key)
+		.run();
 }
 
 export async function remove(db: D1Database, account: string, key: string): Promise<boolean> {
