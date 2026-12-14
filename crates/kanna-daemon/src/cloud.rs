@@ -122,6 +122,12 @@ impl Link {
         Rc::new(Link { url, call, whereabouts, known: Arc::new(Mutex::new(Joined::Unknown)), reported: Cell::new(None), reporting: Arc::default(), machines, dev, apps: RefCell::default(), refused: Arc::default() })
     }
 
+    fn vouched(&self, url: &str, sign: Value, mut body: Value) -> Result<Value, Failure> {
+        let machines = self.machines().ok_or_else(|| Failure::new("unavailable", "this daemon has no endpoint"))?;
+        machines.cloud_vouch(url, &sign, &mut body)?;
+        Ok(body)
+    }
+
     fn machines(&self) -> Option<Rc<crate::machines::Machines>> {
         self.machines.as_ref().and_then(Weak::upgrade)
     }
@@ -326,7 +332,41 @@ impl Link {
                     responder.reply(left.map(|()| Map::from_iter([("left".to_string(), json!(true))])));
                 }));
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, app, remove or leave)")))),
+            "passkey_new" => {
+                let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
+                let mut body = json!({ "key": here["key"], "app": true });
+                if args["callback"] == "https" {
+                    body["callback"] = json!("https");
+                }
+                (self.call)(&url, "POST", "/v1/passkey/new".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+            }
+            "passkey_add" => {
+                let (Some(r), Some(client), Some(attestation)) = (string(&args, "r"), string(&args, "clientDataJSON"), string(&args, "attestationObject")) else {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the passkey the page made")));
+                };
+                if !args["link"].is_object() {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the new passkey's signature over this machine's key")));
+                }
+                let name = string(&args, "name").unwrap_or("Passkey");
+                let at = args["at"].as_u64().or_else(|| string(&args, "at").and_then(|a| a.parse().ok()));
+                let body = json!({ "r": r, "clientDataJSON": client, "attestationObject": attestation, "link": args["link"], "name": name });
+                let body = match self.vouched(&url, json!({ "at": at, "phone": false }), body) {
+                    Ok(body) => body,
+                    Err(failure) => return responder.reply(Err(error(failure))),
+                };
+                (self.call)(&url, "POST", "/v1/passkey/add".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+            }
+            "passkey_remove" => {
+                let (Some(account), Some(credential)) = (string(&args, "account"), string(&args, "credential")) else {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_remove needs the account and the passkey")));
+                };
+                let body = match self.vouched(&url, json!({ "account": account, "removed": credential }), json!({ "credential": credential })) {
+                    Ok(body) => body,
+                    Err(failure) => return responder.reply(Err(error(failure))),
+                };
+                (self.call)(&url, "POST", "/v1/passkey/remove".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+            }
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, app, remove, leave, passkey_new, passkey_add or passkey_remove)")))),
         }
     }
 }

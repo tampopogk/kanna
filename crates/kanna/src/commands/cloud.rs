@@ -1,7 +1,7 @@
 use super::{usage, Flow, Invocation};
 use crate::args::Argv;
 use crate::target::Session;
-use kanna_client::Failure;
+use kanna_client::{exit, fail, Failure};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::time::Duration;
@@ -9,15 +9,16 @@ use std::time::Duration;
 pub const COMMAND: super::Command = super::Command {
     name: "cloud",
     group: "Information",
-    summary: "Your Kanna Cloud account: sign this machine in, see the account, remove a device from it, or leave it.",
-    usage: "kanna cloud [status]\n       kanna cloud join\n       kanna cloud remove NAME\n       kanna cloud leave",
+    summary: "Your Kanna Cloud account: sign this machine in, see the account, remove a device or a passkey from it, or leave it.",
+    usage: "kanna cloud [status]\n       kanna cloud join\n       kanna cloud remove NAME\n       kanna cloud leave\n       kanna cloud passkey remove NAME",
     options: &[],
-    notes: "join shows a code and a web address: open it in any browser, your phone's say, type the code, sign in with Apple and confirm that this is your machine. join waits until you have, for up to 10 minutes. Every machine signed in to the same account is on it, and they are each other's machines with no pairing: each one checks Apple's proof of the others' sign-ins itself. remove signs a removal of another device on the account: your machines drop it now, and its sign-in no longer counts (signing in again on it brings it back, and every device shows it joining). leave takes this machine off the account. A dev build talks to the Worker that cloud.service in ~/.kanna-v4/config.json names (scripts/cloud/dev-worker.sh runs one). See docs/specs/cloud-service.md.",
+    notes: "join shows a code and a web address: open it in any browser, your phone's say, type the code, sign in with Apple or a passkey and confirm that this is your machine. join waits until you have, for up to 10 minutes. Every machine signed in to the same account is on it, and they are each other's machines with no pairing: each one checks Apple's proof of the others' sign-ins itself. remove signs a removal of another device on the account: your machines drop it now, and its sign-in no longer counts (signing in again on it brings it back, and every device shows it joining). leave takes this machine off the account. kanna cloud lists the account's passkeys; passkey remove takes one off, signed by this machine, by its name or the start of its ID. Add a passkey from the phone or the Mac app. A dev build talks to the Worker that cloud.service in ~/.kanna-v4/config.json names (scripts/cloud/dev-worker.sh runs one). See docs/specs/cloud-service.md.",
     examples: &[
         ("kanna cloud join", "Sign this machine in to Kanna Cloud from a browser."),
         ("kanna cloud", "The account, how it signed in, and its devices."),
         ("kanna cloud remove air", "Take the device air off the account; your machines drop it now."),
         ("kanna cloud leave", "Take this machine off the account."),
+        ("kanna cloud passkey remove \"iPhone, 13 Dec\"", "Take a passkey off the account."),
     ],
     parse,
     show,
@@ -27,11 +28,35 @@ pub const COMMAND: super::Command = super::Command {
 const POLL_EVERY: Duration = Duration::from_secs(2);
 
 fn offline(request: &Value, invocation: &Invocation) -> Option<Result<(), Failure>> {
-    (request["action"] == "join").then(|| {
+    let action = request["action"].as_str()?;
+    (action == "join" || action == "passkey_remove").then(|| {
         let mut mux = Session::connect(invocation.target, invocation.env)?;
         mux.host = invocation.host.clone();
-        join(&mut |cmd, args| mux.call(cmd, args), &mut || std::thread::sleep(POLL_EVERY), invocation.json_output)
+        if action == "join" {
+            return join(&mut |cmd, args| mux.call(cmd, args), &mut || std::thread::sleep(POLL_EVERY), invocation.json_output);
+        }
+        let removed = remove_passkey(&mut |cmd, args| mux.call(cmd, args), request["passkey"].as_str().unwrap_or_default())?;
+        match invocation.json_output {
+            true => println!("{removed}"),
+            false => println!("the passkey is off the account"),
+        }
+        Ok(())
     })
+}
+
+pub fn remove_passkey(call: &mut dyn FnMut(&str, Value) -> Result<Value, Failure>, which: &str) -> Result<Value, Failure> {
+    let account = call("cloud", json!({ "action": "status" }))?;
+    if account["joined"] != true {
+        return Err(fail(exit::FAILED, "this machine isn't on Kanna Cloud: kanna cloud join"));
+    }
+    let live: Vec<&Value> = account["passkeys"].as_array().into_iter().flatten().filter(|p| p["removed"].is_null()).collect();
+    let named: Vec<&&Value> = live.iter().filter(|p| p["name"] == which || p["credential"].as_str().is_some_and(|c| !which.is_empty() && c.starts_with(which))).collect();
+    let passkey = match named.as_slice() {
+        [one] => one,
+        [] => return Err(fail(exit::NOT_FOUND, format!("the account has no passkey \"{which}\": kanna cloud lists them"))),
+        _ => return Err(fail(exit::USAGE, format!("more than one passkey is \"{which}\": give more of its ID"))),
+    };
+    call("cloud", json!({ "action": "passkey_remove", "account": account["account"], "credential": passkey["credential"] }))
 }
 
 fn parse(args: &mut Argv) -> Result<Value, Failure> {
@@ -43,7 +68,11 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
             Some(host) => json!({ "action": "remove", "host": host }),
             None => return Err(usage("cloud", "remove needs the device's name")),
         },
-        Some(other) => return Err(usage("cloud", &format!("unknown action \"{other}\" (status, join, remove or leave)"))),
+        Some("passkey") => match (args.positional().as_deref(), args.positional()) {
+            (Some("remove"), Some(which)) => json!({ "action": "passkey_remove", "passkey": which }),
+            _ => return Err(usage("cloud", "kanna cloud passkey remove NAME")),
+        },
+        Some(other) => return Err(usage("cloud", &format!("unknown action \"{other}\" (status, join, remove, leave or passkey)"))),
     })
 }
 
@@ -101,6 +130,13 @@ pub fn show(request: &Value, reply: &Value) -> String {
             for app in reply["apps_refused"].as_array().into_iter().flatten() {
                 out.push(format!("Kanna's relay won't take this machine's app {}: {}", short(app["key"].as_str().unwrap_or("?")), app["message"].as_str().unwrap_or("refused")));
             }
+            let passkeys: Vec<&Value> = reply["passkeys"].as_array().into_iter().flatten().filter(|p| p["removed"].is_null()).collect();
+            if !passkeys.is_empty() {
+                out.push(format!("{} passkey{}:", passkeys.len(), if passkeys.len() == 1 { "" } else { "s" }));
+                for passkey in passkeys {
+                    out.push(format!("  {:<27} {}", passkey["name"].as_str().unwrap_or("?"), short(passkey["credential"].as_str().unwrap_or("?"))));
+                }
+            }
             out.join("\n")
         }
     }
@@ -151,6 +187,26 @@ mod tests {
             _ => Err(kanna_client::fail(kanna_client::exit::FAILED, "the code has expired: kanna cloud join again")),
         }, &mut || {}, true);
         assert!(failed.is_err());
+    }
+
+    #[test]
+    fn removes_a_passkey_by_name_with_the_account_it_is_on() {
+        let account = json!({ "joined": true, "account": "acct-1", "passkeys": [
+            { "credential": "AAAA1", "name": "iPhone, 13 Dec", "removed": null },
+            { "credential": "BBBB2", "name": "Mac", "removed": null },
+            { "credential": "CCCC3", "name": "iPhone, 13 Dec", "removed": 5 },
+        ] });
+        let mut asked = Vec::new();
+        let mut call = |_cmd: &str, args: Value| -> Result<Value, Failure> {
+            asked.push(args.clone());
+            Ok(if args["action"] == "status" { account.clone() } else { json!({ "removed": args["credential"] }) })
+        };
+        assert_eq!(remove_passkey(&mut call, "iPhone, 13 Dec").unwrap()["removed"], "AAAA1");
+        assert_eq!(remove_passkey(&mut call, "BB").unwrap()["removed"], "BBBB2");
+        assert_eq!(remove_passkey(&mut call, "nope").unwrap_err().code, exit::NOT_FOUND);
+        assert_eq!(asked[1], json!({ "action": "passkey_remove", "account": "acct-1", "credential": "AAAA1" }));
+        assert_eq!(parsed(&["passkey", "remove", "Mac"]).ok().unwrap(), json!({ "action": "passkey_remove", "passkey": "Mac" }));
+        assert!(parsed(&["passkey"]).is_err());
     }
 
     #[test]

@@ -23,11 +23,12 @@ final class MachinesPage: NSView {
     private var shown: [MachineRow]?
     private var phones: [String] = []
     private var cloud = CloudSummary.none
-    private(set) var cloudShown: (text: String, button: String?)?
+    private(set) var cloudShown: (text: String, button: String?, second: String?)?
     var pair: (() -> Void)?
     var revoke: ((String) -> Void)?
     var signIn: (() -> Void)?
     var signOut: (() -> Void)?
+    var addPasskey: (() -> Void)?
     var remove: ((CloudDevice) -> Void)?
     var dismiss: (() -> Void)?
     private var cloudDevices: [CloudDevice] = []
@@ -71,6 +72,8 @@ final class MachinesPage: NSView {
     @objc private func signInPressed() { signIn?() }
 
     @objc private func signOutPressed() { signOut?() }
+
+    @objc private func addPasskeyPressed() { addPasskey?() }
 
     @objc private func removePressed(_ sender: NSButton) {
         guard cloudDevices.indices.contains(sender.tag) else { return }
@@ -142,6 +145,7 @@ final class MachinesPage: NSView {
     private func cloudSection(at top: CGFloat, left: CGFloat, width: CGFloat) -> CGFloat {
         let text: String
         var button: NSButton?
+        var second: NSButton?
         cloudShown = nil
         switch cloud {
         case .none:
@@ -149,18 +153,19 @@ final class MachinesPage: NSView {
         case .unknown:
             text = "Asking Kanna Cloud…"
         case .signedOut:
-            text = "Sign in with Apple to put this Mac on your Kanna Cloud account."
+            text = "Sign in with Apple or a passkey to put this Mac on your Kanna Cloud account."
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
         case let .signedIn(providers, devices, _):
             text = "Signed in with \(providers) · \(devices.map(\.label).joined(separator: ", "))"
             button = NSButton(title: "Sign Out…", target: self, action: #selector(signOutPressed))
+            second = NSButton(title: "Add a Passkey…", target: self, action: #selector(addPasskeyPressed))
         case let .unreachable(why):
             text = why
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
         case let .working(what):
             text = what
         }
-        cloudShown = (text, button?.title)
+        cloudShown = (text, button?.title, second?.title)
         var y = top + 24
         let head = label("KANNA CLOUD", size: 11, weight: .medium, color: .secondaryLabelColor)
         head.frame.origin = NSPoint(x: left, y: y)
@@ -173,6 +178,12 @@ final class MachinesPage: NSView {
             button.frame.origin = NSPoint(x: left + width - button.frame.width, y: y)
             document.addSubview(button)
             room -= button.frame.width + 16
+        }
+        if let second {
+            second.sizeToFit()
+            second.frame.origin = NSPoint(x: left + room - second.frame.width, y: y)
+            document.addSubview(second)
+            room -= second.frame.width + 16
         }
         if case let .signedIn(providers, devices, joined) = cloud {
             let line = label("Signed in with \(providers)", size: 13, color: .secondaryLabelColor)

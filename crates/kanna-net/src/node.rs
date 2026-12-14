@@ -464,6 +464,7 @@ impl Node {
             self.set_cloud_keys(keys.clone());
         }
         let mut reply = reply.clone();
+        reply["service"] = Value::String(service.to_string());
         let mut removals = reply["removals"].as_array().cloned().unwrap_or_default();
         for kept in self.account().map(|a| a.removals).unwrap_or_default() {
             if !removals.contains(&kept) {

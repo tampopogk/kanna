@@ -768,6 +768,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.machinesPage.signOut = { [weak self, weak controller] in self?.signOutOfCloud(over: controller?.window) }
         controller.machinesPage.remove = { [weak self, weak controller] device in self?.removeFromCloud(device, over: controller?.window) }
         controller.machinesPage.dismiss = { [weak self] in self?.dismissCloudNotice() }
+        controller.machinesPage.addPasskey = { [weak self, weak controller] in self?.addCloudPasskey(over: controller?.window) }
         controller.onFrameChange = { [weak self] in
             self?.recordFrame(id)
         }

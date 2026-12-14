@@ -1,10 +1,14 @@
-import { random } from "./bytes.ts";
+import { base64url, random } from "./bytes.ts";
 import { APP_DAYS } from "./apps.ts";
 import { type Identity, Refused } from "./identity.ts";
 import { parse, type Proof, type Removal } from "./proofs.ts";
 
 export const KINDS = ["mac", "linux", "phone"] as const;
 export type Kind = (typeof KINDS)[number];
+
+export function newHandle(): string {
+	return base64url(crypto.getRandomValues(new Uint8Array(16)));
+}
 
 export type NewDevice = { key: string; name: string; kind: Kind };
 
@@ -54,10 +58,19 @@ export async function join(
 	now: number,
 	proof: Proof | null = null,
 ): Promise<string> {
-	const found = await db
-		.prepare("SELECT account FROM identities WHERE provider = ? AND subject = ?")
-		.bind(identity.provider, identity.subject)
-		.first<{ account: string }>();
+	const passkey = identity.provider === "passkey";
+	const found = passkey
+		? await db
+				.prepare("SELECT account FROM passkeys WHERE credential = ? AND removed IS NULL")
+				.bind(identity.subject)
+				.first<{ account: string }>()
+		: await db
+				.prepare("SELECT account FROM identities WHERE provider = ? AND subject = ?")
+				.bind(identity.provider, identity.subject)
+				.first<{ account: string }>();
+	if (passkey && !found) {
+		throw new Refused(403, "no_passkey", "that passkey isn't on a Kanna Cloud account");
+	}
 	const current = await accountOf(db, device.key);
 	const account = found?.account ?? `acct-${random(8)}`;
 	if (current && current !== account) {
@@ -69,7 +82,11 @@ export async function join(
 	}
 	const statements: D1PreparedStatement[] = [];
 	if (!found) {
-		statements.push(db.prepare("INSERT INTO accounts (id, made) VALUES (?, ?)").bind(account, now));
+		statements.push(
+			db
+				.prepare("INSERT INTO accounts (id, made, handle) VALUES (?, ?, ?)")
+				.bind(account, now, newHandle()),
+		);
 		statements.push(
 			db
 				.prepare("INSERT INTO identities (provider, subject, account, email) VALUES (?, ?, ?, ?)")
@@ -207,4 +224,131 @@ export async function admitted(db: D1Database, key: string, now: number): Promis
 		.bind(key, now - APP_DAYS * 86400)
 		.first<{ ok: number }>();
 	return row !== null;
+}
+
+export type Passkey = {
+	credential: string;
+	public_key: string;
+	alg: number;
+	name: string;
+	added_by: string | null;
+	added: number;
+	link: Proof | null;
+	statement: string | null;
+	way: string | null;
+	removed: number | null;
+	removed_by: string | null;
+	removed_statement: string | null;
+};
+
+type PasskeyRow = Omit<Passkey, "link"> & { link: string | null };
+
+function passkeyOf<T extends PasskeyRow>(row: T): Omit<T, "link"> & { link: Proof | null } {
+	return { ...row, link: parse(row.link) };
+}
+
+const PASSKEY_COLUMNS =
+	"credential, public_key, alg, name, added_by, added, link, statement, way, removed, removed_by, removed_statement";
+
+export async function passkeys(db: D1Database, account: string): Promise<Passkey[]> {
+	const rows = await db
+		.prepare(`SELECT ${PASSKEY_COLUMNS} FROM passkeys WHERE account = ? ORDER BY added`)
+		.bind(account)
+		.all<PasskeyRow>();
+	return rows.results.map(passkeyOf);
+}
+
+export async function passkey(
+	db: D1Database,
+	credential: string,
+): Promise<(Passkey & { account: string }) | null> {
+	const row = await db
+		.prepare(`SELECT account, ${PASSKEY_COLUMNS} FROM passkeys WHERE credential = ?`)
+		.bind(credential)
+		.first<PasskeyRow & { account: string }>();
+	return row && passkeyOf(row);
+}
+
+export async function handleOf(db: D1Database, account: string): Promise<string> {
+	const row = await db
+		.prepare("SELECT handle FROM accounts WHERE id = ?")
+		.bind(account)
+		.first<{ handle: string | null }>();
+	if (row?.handle) {
+		return row.handle;
+	}
+	const handle = newHandle();
+	await db
+		.prepare("UPDATE accounts SET handle = ? WHERE id = ? AND handle IS NULL")
+		.bind(handle, account)
+		.run();
+	return handleOf(db, account);
+}
+
+export type NewPasskey = {
+	credential: string;
+	publicKey: string;
+	alg: number;
+	name: string;
+	addedBy: string | null;
+	link: Proof | null;
+	statement: string | null;
+	way: string | null;
+};
+
+export async function addPasskey(
+	db: D1Database,
+	account: string,
+	made: { handle: string } | null,
+	key: NewPasskey,
+	now: number,
+): Promise<void> {
+	const statements: D1PreparedStatement[] = [];
+	if (made) {
+		statements.push(
+			db
+				.prepare("INSERT INTO accounts (id, made, handle) VALUES (?, ?, ?)")
+				.bind(account, now, made.handle),
+		);
+	}
+	statements.push(
+		db
+			.prepare(
+				"INSERT INTO passkeys (credential, account, public_key, alg, name, added_by, added, link, statement, way) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			)
+			.bind(
+				key.credential,
+				account,
+				key.publicKey,
+				key.alg,
+				key.name,
+				key.addedBy,
+				now,
+				key.link && JSON.stringify(key.link),
+				key.statement,
+				key.way,
+			),
+	);
+	try {
+		await db.batch(statements);
+	} catch {
+		throw new Refused(409, "passkey_taken", "that passkey is already on a Kanna Cloud account");
+	}
+}
+
+export async function removePasskey(
+	db: D1Database,
+	account: string,
+	credential: string,
+	by: string,
+	statement: string,
+	now: number,
+): Promise<boolean> {
+	const result = await db
+		.prepare(
+			"UPDATE passkeys SET removed = ?, removed_by = ?, removed_statement = ? WHERE credential = ? AND account = ? AND removed IS NULL",
+		)
+		.bind(now, by, statement, credential, account)
+		.run();
+	return result.meta.changes === 1;
 }

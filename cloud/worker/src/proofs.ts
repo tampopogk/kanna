@@ -6,7 +6,18 @@ export const TEST_AUDIENCE = "kanna.test";
 export const TEST_PHONE_AUDIENCE = "kanna.test.phone";
 export const DOMAIN = "kanna/cloud-devices/1";
 
-export type Proof = { provider: "apple" | "test"; token: string; random: string };
+export type Proof =
+	| { provider: "apple" | "test"; token: string; random: string }
+	| {
+			provider: "passkey";
+			r: string;
+			phone: boolean;
+			at: number;
+			credential: string;
+			clientDataJSON: string;
+			authenticatorData: string;
+			signature: string;
+	  };
 
 type Jwk = JsonWebKey & { kid?: string };
 const RSA = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;

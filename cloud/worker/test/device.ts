@@ -64,6 +64,10 @@ export class Device {
 		return { status: response.status, body: await response.json() };
 	}
 
+	async signText(text: string): Promise<string> {
+		return hex(await crypto.subtle.sign("Ed25519", this.secret, new TextEncoder().encode(text)));
+	}
+
 	async removal(key: string, until: number): Promise<unknown> {
 		const body = {
 			at: now(),

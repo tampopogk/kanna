@@ -297,3 +297,49 @@ cloud_pairs_page() {
   check wait_for 20 eval '[[ "$(desk cloud.notice "$d")" == box ]]' || { echo "cloud_pairs_page: no notice of box joining: $(desk cloud "$d")"; return 1; }
   sleep 0.5; snap "$d" cloud_pairs_page >/dev/null
 }
+
+
+cloud_stand_in() {
+  ( . "$repo_root/scripts/cloud/node.sh" && node "$repo_root/cloud/worker/test/stand-in.ts" "$@" )
+}
+
+scenario cloud_passkey M4
+cloud_passkey() {
+  local worker passkey="$KANNA_STATE_DIR/passkey.json"
+  start_daemon || return 1
+  cloud_worker || return 1
+  kanna cloud join --json >"$out/join.out" 2>&1 &
+  local joining=$!
+  check wait_for 20 grep -q '"code"' "$out/join.out" || { echo "cloud_passkey: no code: $(cat "$out/join.out")"; return 1; }
+  check cloud_browser me "$(head -1 "$out/join.out" | field code)" dana || return 1
+  check wait_for 20 eval "! kill -0 $joining" || { echo "cloud_passkey: join didn't finish: $(cat "$out/join.out")"; return 1; }
+  local begun start made added
+  begun="$(raw '{"id":1,"cmd":"cloud","args":{"action":"passkey_new"}}')"
+  start="$(echo "$begun" | field start)" || { echo "cloud_passkey: passkey_new: $begun"; return 1; }
+  [[ "$(echo "$begun" | field callback)" == kanna-cloud ]] || { echo "cloud_passkey: passkey_new: $begun"; return 1; }
+  made="$(cloud_stand_in make "$passkey" "$start")" || { echo "cloud_passkey: the stand-in browser couldn't make a passkey: $made"; return 1; }
+  added="$(python3 - "$made" <<'PY'
+import json, sys
+made = json.loads(sys.argv[1])
+link = {k[5:]: v for k, v in made.items() if k.startswith("link_")}
+print(json.dumps({"id": 1, "cmd": "cloud", "args": {"action": "passkey_add", "name": "e2e", "r": made["r"], "clientDataJSON": made["clientDataJSON"], "attestationObject": made["attestationObject"], "at": made["at"], "link": link}}))
+PY
+)"
+  added="$(raw "$added")"
+  [[ "$(echo "$added" | field ok)" == True ]] || { echo "cloud_passkey: passkey_add: $added"; return 1; }
+  kanna cloud | grep -q "^1 passkey:" || { echo "cloud_passkey: kanna cloud doesn't list the passkey: $(kanna cloud)"; return 1; }
+
+  local box; box="$(cloud_stand_in signin "$passkey" "$worker" box)" || { echo "cloud_passkey: the second device couldn't sign in: $box"; return 1; }
+  [[ "$(echo "$box" | field account)" == "$(kanna cloud --json | field account)" ]] || { echo "cloud_passkey: the passkey signed into another account: $box"; return 1; }
+  checked() { kanna cloud --json | python3 -c 'import json, sys
+account, key = json.load(sys.stdin), sys.argv[1]
+device = next(d for d in account["devices"] if d["key"] == key)
+sys.exit(0 if device.get("checked") == (sys.argv[2] == "yes") else 1)' "$1" "$2"; }
+  local boxkey; boxkey="$(echo "$box" | field key)"
+  check wait_for 20 checked "$boxkey" yes || { echo "cloud_passkey: this machine didn't check the device that signed in with the passkey: $(kanna cloud --json)"; return 1; }
+  kanna cloud passkey remove e2e >/dev/null || { echo "cloud_passkey: passkey remove failed: $(kanna cloud passkey remove e2e 2>&1)"; return 1; }
+  kanna cloud | grep -q "^[0-9]* passkeys*:" && { echo "cloud_passkey: the removed passkey is still listed: $(kanna cloud)"; return 1; }
+  check wait_for 20 checked "$boxkey" no || { echo "cloud_passkey: a device whose passkey was removed is still checked: $(kanna cloud --json)"; return 1; }
+  local late; late="$(cloud_stand_in signin "$passkey" "$worker" late)"
+  [[ "$(echo "$late" | field error)" == no_passkey ]] || { echo "cloud_passkey: a removed passkey still signs in: $late"; return 1; }
+}

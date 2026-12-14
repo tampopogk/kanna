@@ -338,6 +338,16 @@ impl Machines {
         self.runtime.spawn(async move { done(service.call(method, &path, body.as_ref()).await) });
     }
 
+    pub fn cloud_vouch(&self, url: &str, sign: &Value, body: &mut Value) -> Result<(), kanna_net::Failure> {
+        let Ok(node) = &self.node else { return Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint")) };
+        let mut sign = sign.clone();
+        if sign["removed"].is_null() {
+            let way = node.account().map(|a| a.id).ok_or_else(|| kanna_net::Failure::new("unchecked", "this machine hasn't checked its own sign-in yet: try again in a moment"))?;
+            sign["way"] = Value::String(way);
+        }
+        node.worker(url)?.vouch(&sign, body)
+    }
+
     pub fn cloud_ask(&self, url: String, method: &'static str, path: String, body: Option<Value>, test: bool, done: crate::cloud::Done) {
         let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
         let service = match node.worker(&url) {
