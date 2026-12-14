@@ -119,6 +119,20 @@ final class LiveBackend: Backend {
         return result
     }
 
+    func adopt(_ machine: Paired) {
+        close()
+        if secret == nil { secret = Keychain.read() }
+        paired = machine
+        save()
+    }
+
+    func leave() {
+        close()
+        paired = nil
+        pairing = nil
+        try? FileManager.default.removeItem(at: Self.file)
+    }
+
     private func open(_ key: String, _ addrs: [String], relayed: Bool) async throws -> UInt64 {
         var request: [String: Any] = ["key": key, "addrs": addrs, "header": ["kind": "phone", "phone": 1]]
         if relayed, let relay = paired?.relay {
