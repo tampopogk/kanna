@@ -5,7 +5,7 @@ enum CloudSummary: Equatable {
     case none
     case unknown
     case signedOut
-    case signedIn(providers: String, devices: [String])
+    case signedIn(account: String, providers: String, devices: [String])
     case unreachable(String)
     case working(String)
 
@@ -23,24 +23,28 @@ enum CloudSummary: Equatable {
             default: return identity
             }
         }
+        let passkeys = (reply["passkeys"]?.array ?? []).filter { $0["removed"]?.number == nil }.count
+        let ways = providers + (passkeys == 0 ? [] : [passkeys == 1 ? "a passkey" : "\(passkeys) passkeys"])
         let devices = (reply["devices"]?.array ?? []).compactMap { device -> String? in
             guard let name = device["name"]?.string else { return nil }
             return device["key"]?.string == me ? "\(name) (this Mac)" : name
         }
-        return .signedIn(providers: providers.joined(separator: " and "), devices: devices)
+        return .signedIn(account: reply["account"]?.string ?? "", providers: ways.joined(separator: " and "), devices: devices)
     }
 }
 
 @MainActor
 final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
     private let window: NSWindow?
-    private let finishWith: (String, @escaping (JSON) -> Void) -> Void
+    private let finishWith: ([String: String], @escaping (JSON) -> Void) -> Void
+    private let needs: String
     private let done: (String?) -> Void
     private var session: ASWebAuthenticationSession?
     private var finished = false
 
-    init(window: NSWindow?, finishWith: @escaping (String, @escaping (JSON) -> Void) -> Void, done: @escaping (String?) -> Void) {
+    init(window: NSWindow?, needs: String = "proof", finishWith: @escaping ([String: String], @escaping (JSON) -> Void) -> Void, done: @escaping (String?) -> Void) {
         self.window = window
+        self.needs = needs
         self.finishWith = finishWith
         self.done = done
     }
@@ -63,14 +67,16 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         session = nil
         if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin { return finish(nil) }
         if let error { return finish(error.localizedDescription) }
-        guard let url, let proof = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "proof" })?.value else {
-            return finish("Kanna Cloud's page didn't say the sign-in finished.")
+        let items = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        let given = Dictionary(items.compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { first, _ in first })
+        guard given[needs] != nil else {
+            return finish("Kanna Cloud's page didn't say it finished.")
         }
-        finishWith(proof) { [weak self] reply in
+        finishWith(given) { [weak self] reply in
             if reply["ok"]?.bool == true {
                 self?.finish(nil)
             } else if reply["error"]?["code"]?.string == "expired" {
-                self?.finish("The sign-in took too long. Try again.")
+                self?.finish("That took too long. Try again.")
             } else {
                 self?.finish(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.")
             }
@@ -109,8 +115,8 @@ extension AppController {
             }
             cloudSummary = .working("Sign in on Kanna Cloud's page.")
             refresh()
-            let signIn = CloudSignIn(window: window, finishWith: { [weak self] proof, answer in
-                self?.request("cloud", ["action": "finish", "proof": .string(proof)]) { answer($0) }
+            let signIn = CloudSignIn(window: window, finishWith: { [weak self] given, answer in
+                self?.request("cloud", ["action": "finish", "proof": .string(given["proof"] ?? "")]) { answer($0) }
             }, done: { [weak self] problem in
                 guard let self else { return }
                 cloudSignIn = nil
@@ -119,6 +125,33 @@ extension AppController {
             })
             cloudSignIn = signIn
             signIn.start(page: url, scheme: scheme)
+        }
+    }
+
+    func addCloudPasskey(over window: NSWindow?) {
+        guard cloudSignIn == nil, case let .signedIn(account, _, _) = cloudSummary else { return }
+        request("cloud", ["action": "passkey_new"]) { [weak self] reply in
+            guard let self else { return }
+            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let scheme = reply["callback"]?.string,
+                  let url = URL(string: start) else {
+                cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a page to add a passkey on.", over: window)
+                return loadCloud()
+            }
+            let name = "\(Host.current().localizedName ?? "Mac"), \(Date.now.formatted(.dateTime.day().month()))"
+            let adding = CloudSignIn(window: window, needs: "attestationObject", finishWith: { [weak self] given, answer in
+                self?.request("cloud", [
+                    "action": "passkey_add", "account": .string(account), "name": .string(name),
+                    "r": .string(given["r"] ?? ""), "clientDataJSON": .string(given["clientDataJSON"] ?? ""),
+                    "attestationObject": .string(given["attestationObject"] ?? ""),
+                ]) { answer($0) }
+            }, done: { [weak self] problem in
+                guard let self else { return }
+                cloudSignIn = nil
+                if let problem { cloudProblem(problem, over: window) }
+                loadCloud()
+            })
+            cloudSignIn = adding
+            adding.start(page: url, scheme: scheme)
         }
     }
 

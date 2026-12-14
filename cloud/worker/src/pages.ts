@@ -65,6 +65,7 @@ async function passkeyScriptHash(): Promise<string> {
 
 export type PasskeyStep = {
 	mode: "get" | "create";
+	action?: string;
 	state: string;
 	rp: string;
 	challenge: string;
@@ -83,10 +84,17 @@ export async function passkey(step: PasskeyStep, deviceName: string): Promise<Re
 	]
 		.map((f) => `<input type="hidden" name="${f}">`)
 		.join("");
-	const action = step.mode === "get" ? "/link/passkey" : "/link/passkey/made";
-	const title = step.mode === "get" ? "Sign in with a passkey" : "Make a Kanna passkey";
-	const lead =
+	const action = step.action ?? (step.mode === "get" ? "/link/passkey" : "/link/passkey/made");
+	const adding = step.action === "/link/passkey/add";
+	const title =
 		step.mode === "get"
+			? "Sign in with a passkey"
+			: adding
+				? "Add a passkey"
+				: "Make a Kanna passkey";
+	const lead = adding
+		? "This makes another passkey for your Kanna Cloud account, saved by your browser or password manager. Kanna then signs it with this machine's key, so your other devices accept it."
+		: step.mode === "get"
 			? `Your passkey signs in <strong>${escape(deviceName)}</strong>. Your browser shows the passkeys it has for Kanna Cloud, or a QR code for one on another device.`
 			: `This makes a passkey for a new Kanna Cloud account, saved by your browser or password manager. Then you sign in with it to add <strong>${escape(deviceName)}</strong>.`;
 	const response = page(
@@ -95,8 +103,8 @@ export async function passkey(step: PasskeyStep, deviceName: string): Promise<Re
 <p>${lead}</p>
 <p class="bad" id="problem"></p>
 <button class="primary" id="passkey" type="button" data-mode="${step.mode}" data-rp="${escape(step.rp)}" data-challenge="${escape(step.challenge)}" data-handle="${escape(step.handle ?? "")}">${step.mode === "get" ? "Use my passkey" : "Make a passkey"}</button>
-<form id="result" method="post" action="${action}"><input type="hidden" name="state" value="${escape(step.state)}"><input type="hidden" name="r" value="${escape(step.r)}">${fields}</form>
-${step.mode === "get" ? `<a class="button" href="/link/passkey/new?state=${escape(step.state)}">I have no Kanna passkey: make one</a>` : ""}
+<form id="result" method="post" action="${action}">${step.state ? `<input type="hidden" name="state" value="${escape(step.state)}">` : ""}<input type="hidden" name="r" value="${escape(step.r)}">${fields}</form>
+${step.mode === "get" && step.state ? `<a class="button" href="/link/passkey/new?state=${escape(step.state)}">I have no Kanna passkey: make one</a>` : ""}
 <script>${PASSKEY_SCRIPT}</script>`,
 	);
 	response.headers.set(

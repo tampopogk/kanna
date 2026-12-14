@@ -132,35 +132,14 @@ fn cloud(request: *const c_char) -> Result<Value, Value> {
     let request: Value = text(request).and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| failure("bad_request", "the request isn't JSON"))?;
     let secret = request["secret"].as_str().ok_or_else(|| failure("bad_request", "a Kanna Cloud request needs the device key"))?;
     let secret = secret_of(Some(secret.to_string()))?;
-    let service = kanna_net::worker::Service::new(request["service"].as_str().unwrap_or_default(), secret.clone()).map_err(|f| failure(&f.code, f.message))?;
+    let service = kanna_net::worker::Service::new(request["service"].as_str().unwrap_or_default(), secret).map_err(|f| failure(&f.code, f.message))?;
     let method = request["method"].as_str().unwrap_or("GET");
     let path = request["path"].as_str().filter(|p| p.starts_with("/v1/")).ok_or_else(|| failure("bad_request", "a Kanna Cloud path starts with /v1/"))?;
     let mut body = request.get("body").filter(|b| !b.is_null()).cloned();
     if let (Some(sign), Some(body)) = (request.get("sign"), body.as_mut()) {
-        body["signature"] = Value::String(statement_signature(&secret, request["service"].as_str().unwrap_or_default(), sign, body)?);
+        service.vouch(sign, body).map_err(|f| failure(&f.code, f.message))?;
     }
     runtime.block_on(service.call(method, path, body.as_ref())).map_err(|f| failure(&f.code, f.message))
-}
-
-fn statement_signature(secret: &SecretKey, service: &str, sign: &Value, body: &Value) -> Result<String, Value> {
-    use kanna_net::cloud_proof;
-    let account = sign["account"].as_str().ok_or_else(|| failure("bad_request", "a statement names its account"))?;
-    let statement = if let Some(credential) = sign["removed"].as_str() {
-        cloud_proof::way_removed_statement(account, credential)
-    } else {
-        let relying = cloud_proof::Relying::of(service).ok_or_else(|| failure("no_cloud", "no Kanna Cloud service"))?;
-        let r = body["r"].as_str().and_then(unhex).ok_or_else(|| failure("bad_request", "the passkey's challenge is missing"))?;
-        let made = cloud_proof::read_registration(
-            body["clientDataJSON"].as_str().unwrap_or_default(),
-            body["attestationObject"].as_str().unwrap_or_default(),
-            secret.public().as_bytes(),
-            &r,
-            &relying,
-        )
-        .map_err(|code| failure(code, "the passkey this phone made isn't one it can vouch for"))?;
-        cloud_proof::way_statement(account, &made.credential, &made.public_key)
-    };
-    Ok(hex(&secret.sign(statement.as_bytes()).to_bytes()))
 }
 
 fn answer(result: Result<Value, Value>) -> *mut c_char {
@@ -295,14 +274,5 @@ mod tests {
         assert_eq!(asked(json!({ "secret": secret, "service": "http://cloud.example", "path": "/v1/account" }))["error"]["code"], "no_cloud");
         assert_eq!(asked(json!({ "secret": secret, "service": "", "path": "/v1/account" }))["error"]["code"], "no_cloud");
         assert_eq!(asked(json!({ "secret": secret, "service": "https://cloud.example", "path": "/link" }))["error"]["code"], "bad_request");
-    }
-
-    #[test]
-    fn signs_only_a_passkey_made_for_its_own_key() {
-        let secret = SecretKey::generate();
-        let removal = statement_signature(&secret, "https://cloud.example", &json!({ "account": "acct-1", "removed": "Y3JlZA" }), &json!({})).unwrap();
-        assert_eq!(removal, hex(&secret.sign(kanna_net::cloud_proof::way_removed_statement("acct-1", "Y3JlZA").as_bytes()).to_bytes()));
-        let body = json!({ "r": "00".repeat(32), "clientDataJSON": "e30", "attestationObject": "oA" });
-        assert_eq!(statement_signature(&secret, "https://cloud.example", &json!({ "account": "acct-1" }), &body).unwrap_err()["error"]["code"], "bad_proof");
     }
 }

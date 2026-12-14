@@ -62,6 +62,28 @@ impl Service {
         self.secret.public().to_string()
     }
 
+    pub fn vouch(&self, sign: &Value, body: &mut Value) -> Result<(), Failure> {
+        use crate::cloud_proof;
+        let account = sign["account"].as_str().ok_or_else(|| Failure::new("bad_request", "a statement names its account"))?;
+        let statement = if let Some(credential) = sign["removed"].as_str() {
+            cloud_proof::way_removed_statement(account, credential)
+        } else {
+            let relying = cloud_proof::Relying::of(&self.base).ok_or_else(|| Failure::new("no_cloud", "no Kanna Cloud service"))?;
+            let r = body["r"].as_str().and_then(crate::unhex).ok_or_else(|| Failure::new("bad_request", "the passkey's challenge is missing"))?;
+            let made = cloud_proof::read_registration(
+                body["clientDataJSON"].as_str().unwrap_or_default(),
+                body["attestationObject"].as_str().unwrap_or_default(),
+                self.secret.public().as_bytes(),
+                &r,
+                &relying,
+            )
+            .map_err(|code| Failure::new(code, "that passkey wasn't made for this device, so it won't vouch for it"))?;
+            cloud_proof::way_statement(account, &made.credential, &made.public_key)
+        };
+        body["signature"] = Value::String(hex(&self.secret.sign(statement.as_bytes()).to_bytes()));
+        Ok(())
+    }
+
     pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Failure> {
         let body = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().to_string();
@@ -94,6 +116,19 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vouches_only_for_a_passkey_made_for_its_own_key() {
+        let secret = SecretKey::generate();
+        let service = Service::new("https://cloud.example", secret.clone()).unwrap();
+        let mut body = serde_json::json!({});
+        service.vouch(&serde_json::json!({ "account": "acct-1", "removed": "Y3JlZA" }), &mut body).unwrap();
+        let statement = crate::cloud_proof::way_removed_statement("acct-1", "Y3JlZA");
+        assert_eq!(body["signature"], hex(&secret.sign(statement.as_bytes()).to_bytes()));
+        let mut made = serde_json::json!({ "r": "00".repeat(32), "clientDataJSON": "e30", "attestationObject": "oA" });
+        assert_eq!(service.vouch(&serde_json::json!({ "account": "acct-1" }), &mut made).unwrap_err().code, "bad_proof");
+        assert!(made.get("signature").is_none());
+    }
 
     fn vectors() -> Value {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cloud/worker/test/vectors.json");

@@ -12,7 +12,7 @@ const REPORT_EVERY: Duration = Duration::from_secs(60);
 const MAX_ADDRS: usize = 32;
 
 pub type Done = Box<dyn FnOnce(Result<Value, Failure>) + Send>;
-pub type Call = Box<dyn Fn(&str, &'static str, String, Option<Value>, Done)>;
+pub type Call = Box<dyn Fn(&str, &'static str, String, Option<Value>, Option<Value>, Done)>;
 pub type Whereabouts = Box<dyn Fn() -> Option<Value>>;
 pub type Located = Box<dyn Fn() -> Option<String>>;
 
@@ -102,7 +102,7 @@ impl Link {
         let addrs: Vec<Value> = here["addrs"].as_array().into_iter().flatten().take(MAX_ADDRS).cloned().collect();
         let relay = here["relay"].as_str().filter(|r| r.starts_with("https://")).map(String::from);
         let (known, reporting) = (self.known.clone(), self.reporting.clone());
-        (self.call)(&url, "POST", "/v1/where".into(), Some(json!({ "relay": relay, "addrs": addrs })), Box::new(move |reply| {
+        (self.call)(&url, "POST", "/v1/where".into(), Some(json!({ "relay": relay, "addrs": addrs })), None, Box::new(move |reply| {
             *reporting.lock().unwrap_or_else(|p| p.into_inner()) = false;
             match reply {
                 Ok(_) => set(&known, Joined::Yes),
@@ -125,7 +125,7 @@ impl Link {
                 if args["app"] == true {
                     body["app"] = json!(true);
                 }
-                (self.call)(&url, "POST", "/v1/link".into(), Some(body), Box::new(move |reply| {
+                (self.call)(&url, "POST", "/v1/link".into(), Some(body), None, Box::new(move |reply| {
                     if reply.as_ref().is_err_and(|f| f.code == "joined") {
                         set(&known, Joined::Yes);
                     }
@@ -133,7 +133,7 @@ impl Link {
                 }));
             }
             "poll" => {
-                (self.call)(&url, "POST", "/v1/link/poll".into(), Some(json!({})), Box::new(move |reply| {
+                (self.call)(&url, "POST", "/v1/link/poll".into(), Some(json!({})), None, Box::new(move |reply| {
                     if reply.as_ref().is_ok_and(|r| r["status"] == "joined") {
                         set(&known, Joined::Yes);
                     }
@@ -143,7 +143,7 @@ impl Link {
             }
             "finish" => {
                 let Some(proof) = string(&args, "proof").map(String::from) else { return responder.reply(Err(KmuxError::new("bad_request", "finish needs the proof the sign-in page gave"))) };
-                (self.call)(&url, "POST", "/v1/link/finish".into(), Some(json!({ "proof": proof })), Box::new(move |reply| {
+                (self.call)(&url, "POST", "/v1/link/finish".into(), Some(json!({ "proof": proof })), None, Box::new(move |reply| {
                     if reply.as_ref().is_ok_and(|r| r["status"] == "joined") {
                         set(&known, Joined::Yes);
                     }
@@ -153,7 +153,7 @@ impl Link {
             }
             "status" => {
                 let service = url.clone();
-                (self.call)(&url, "GET", "/v1/account".into(), None, Box::new(move |reply| {
+                (self.call)(&url, "GET", "/v1/account".into(), None, None, Box::new(move |reply| {
                     let mut shown = match reply {
                         Ok(account) => {
                             set(&known, Joined::Yes);
@@ -174,7 +174,7 @@ impl Link {
             "leave" => {
                 let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
                 let me = here["key"].as_str().unwrap_or_default().to_string();
-                (self.call)(&url, "DELETE", format!("/v1/devices/{me}"), None, Box::new(move |reply| {
+                (self.call)(&url, "DELETE", format!("/v1/devices/{me}"), None, None, Box::new(move |reply| {
                     let left = match reply {
                         Ok(_) => Ok(()),
                         Err(failure) if failure.code == "signed_out" => Ok(()),
@@ -186,7 +186,26 @@ impl Link {
                     responder.reply(left.map(|()| Map::from_iter([("left".to_string(), json!(true))])));
                 }));
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish or leave)")))),
+            "passkey_new" => {
+                let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
+                (self.call)(&url, "POST", "/v1/passkey/new".into(), Some(json!({ "key": here["key"], "app": true })), None, Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+            }
+            "passkey_add" => {
+                let (Some(account), Some(r), Some(client), Some(attestation)) = (string(&args, "account"), string(&args, "r"), string(&args, "clientDataJSON"), string(&args, "attestationObject")) else {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the account and the passkey the page made")));
+                };
+                let name = string(&args, "name").unwrap_or("Passkey");
+                let body = json!({ "r": r, "clientDataJSON": client, "attestationObject": attestation, "name": name });
+                (self.call)(&url, "POST", "/v1/passkey/add".into(), Some(body), Some(json!({ "account": account })), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+            }
+            "passkey_remove" => {
+                let (Some(account), Some(credential)) = (string(&args, "account"), string(&args, "credential")) else {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_remove needs the account and the passkey")));
+                };
+                let sign = json!({ "account": account, "removed": credential });
+                (self.call)(&url, "POST", "/v1/passkey/remove".into(), Some(json!({ "credential": credential })), Some(sign), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+            }
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, leave, passkey_new, passkey_add or passkey_remove)")))),
         }
     }
 }

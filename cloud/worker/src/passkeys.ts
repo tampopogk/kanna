@@ -54,6 +54,16 @@ export async function issue(
 	return { r, challenge: await challengeFor(key, r), expires };
 }
 
+export async function pending(db: D1Database, r: string, now: number): Promise<Challenge | null> {
+	const row = await db
+		.prepare(
+			"SELECT r, key, purpose, account, handle, expires FROM passkey_challenges WHERE r = ? AND purpose = 'create'",
+		)
+		.bind(r)
+		.first<Challenge>();
+	return row && row.expires >= now ? row : null;
+}
+
 async function take(
 	db: D1Database,
 	r: unknown,

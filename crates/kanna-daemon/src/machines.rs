@@ -325,12 +325,17 @@ impl Machines {
         Roster { me, peers }
     }
 
-    pub fn ask_worker(&self, url: &str, method: &'static str, path: String, body: Option<Value>, done: crate::cloud::Done) {
+    pub fn ask_worker(&self, url: &str, method: &'static str, path: String, mut body: Option<Value>, sign: Option<Value>, done: crate::cloud::Done) {
         let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
         let service = match node.worker(url) {
             Ok(service) => service,
             Err(failure) => return done(Err(failure)),
         };
+        if let (Some(sign), Some(body)) = (sign, body.as_mut()) {
+            if let Err(failure) = service.vouch(&sign, body) {
+                return done(Err(failure));
+            }
+        }
         self.runtime.spawn(async move { done(service.call(method, &path, body.as_ref()).await) });
     }
 

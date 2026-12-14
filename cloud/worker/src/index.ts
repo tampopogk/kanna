@@ -12,7 +12,7 @@ import {
 import * as links from "./links.ts";
 import * as pages from "./pages.ts";
 import * as passkeys from "./passkeys.ts";
-import { assertionOf, registrationOf } from "./webauthn.ts";
+import { assertionOf, challengeFor, registrationOf } from "./webauthn.ts";
 import { remoteOf } from "./remote.ts";
 import { check, failed } from "./sign.ts";
 
@@ -297,7 +297,14 @@ async function api(request: Request, url: URL): Promise<Response> {
 			return who;
 		}
 		const begun = await passkeys.begin(env.DB, who.key, who.account, now);
-		return json({ rpId: url.hostname, ...begun });
+		const app = (who.body as { app?: unknown } | null)?.app === true;
+		return json({
+			rpId: url.hostname,
+			...begun,
+			...(app
+				? { start: `${url.origin}/link/passkey/add?r=${begun.r}`, callback: APP_CALLBACK }
+				: {}),
+		});
 	}
 	if (path === "/v1/passkey/add" && request.method === "POST") {
 		const who = await signed(request, false);
@@ -579,6 +586,36 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			{ mode: "create", state: link.state, rp: url.hostname, ...begun },
 			link.name,
 		);
+	}
+	if (path === "/link/passkey/add" && request.method === "GET") {
+		const challenge = await passkeys.pending(env.DB, url.searchParams.get("r") ?? "", now);
+		if (!challenge) {
+			return pages.problem("This has expired", "Go back to Kanna and add the passkey again.", 410);
+		}
+		return pages.passkey(
+			{
+				mode: "create",
+				action: "/link/passkey/add",
+				state: "",
+				rp: url.hostname,
+				r: challenge.r,
+				challenge: await challengeFor(challenge.key, challenge.r),
+				handle: challenge.handle ?? "",
+			},
+			"your account",
+		);
+	}
+	if (path === "/link/passkey/add" && request.method === "POST") {
+		const given = await form(request);
+		const back = new URLSearchParams({
+			r: given.get("r") ?? "",
+			clientDataJSON: given.get("clientDataJSON") ?? "",
+			attestationObject: given.get("attestationObject") ?? "",
+		});
+		return new Response(null, {
+			status: 303,
+			headers: { Location: `${APP_CALLBACK}://passkey?${back.toString()}` },
+		});
 	}
 	if (path === "/link/passkey/made" && request.method === "POST") {
 		const given = await form(request);

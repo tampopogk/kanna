@@ -594,8 +594,8 @@ fn run() -> Result<(), String> {
         let dev = build.channel == kanna_build::Channel::Dev;
         let url: cloud::Located = Box::new(move || cloud::service_url(kanna_build::CLOUD, dev, &agents::home().join(".kanna-v4/config.json")));
         let (asking, locating) = (machines.as_ref().map(Rc::downgrade), machines.as_ref().map(Rc::downgrade));
-        let call: cloud::Call = Box::new(move |url, method, path, body, done| match asking.as_ref().and_then(|m| m.upgrade()) {
-            Some(machines) => machines.ask_worker(url, method, path, body, done),
+        let call: cloud::Call = Box::new(move |url, method, path, body, sign, done| match asking.as_ref().and_then(|m| m.upgrade()) {
+            Some(machines) => machines.ask_worker(url, method, path, body, sign, done),
             None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
         });
         let link = cloud::Link::new(url, call, Box::new(move || locating.as_ref().and_then(|m| m.upgrade()).and_then(|m| m.whereabouts())));

@@ -277,3 +277,46 @@ describe("the shared passkey vector", () => {
 		).rejects.toThrow();
 	});
 });
+
+describe("adding a passkey from an app", () => {
+	it("hands the app the registration on its own scheme, and the device's signature adds it", async () => {
+		const mac = await Device.make("Mac");
+		await mac.signIn("carol");
+		const begun = await mac.call("POST", "/v1/passkey/new", { ...mac.about(), app: true });
+		expect(begun.body.callback).toBe("kanna-cloud");
+		const page = await (
+			await new Browser().go(
+				"GET",
+				new URL(begun.body.start).pathname + new URL(begun.body.start).search,
+			)
+		).text();
+		expect(page).toContain("Add a passkey");
+		const passkey = await Authenticator.make();
+		const options = {
+			challenge: page.match(/data-challenge="([^"]*)"/)![1],
+			rpId: page.match(/data-rp="([^"]*)"/)![1],
+			handle: page.match(/data-handle="([^"]*)"/)![1],
+		};
+		expect(options.challenge).toBe(begun.body.challenge);
+		const made = await passkey.create(options, ORIGIN);
+		const back = await new Browser().go("POST", "/link/passkey/add", { r: begun.body.r, ...made });
+		const location = new URL(back.headers.get("Location")!);
+		expect(location.protocol).toBe("kanna-cloud:");
+		const returned = Object.fromEntries(location.searchParams);
+		const signature = await mac.signText(
+			wayStatement(
+				begun.body.account,
+				passkey.id,
+				(await peek(returned as { attestationObject: string })).publicKey,
+			),
+		);
+		const added = await mac.call("POST", "/v1/passkey/add", {
+			...returned,
+			signature,
+			name: "Mac",
+		});
+		expect(added.status).toBe(200);
+		const box = await Device.make("box", "linux");
+		expect((await signIn(box, passkey)).body.account).toBe(begun.body.account);
+	});
+});
