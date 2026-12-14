@@ -150,9 +150,9 @@ describe("signing in from the app", () => {
 		expect(start.pathname).toBe("/link/app");
 
 		const mine = new Browser();
-		const straight = await mine.go("GET", `${start.pathname}${start.search}&with=github`);
+		const straight = await mine.go("GET", `${start.pathname}${start.search}&with=apple`);
 		expect(straight.status).toBe(302);
-		expect(straight.headers.get("Location")).toMatch(/\/link\/github\?state=[0-9a-f]{64}$/);
+		expect(straight.headers.get("Location")).toMatch(/\/link\/apple\?state=[0-9a-f]{64}$/);
 
 		const chooser = await mine.go("GET", `${start.pathname}${start.search}`);
 		const page = await chooser.text();

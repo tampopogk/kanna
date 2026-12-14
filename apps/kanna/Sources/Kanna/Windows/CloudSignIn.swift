@@ -21,7 +21,6 @@ enum CloudSummary: Equatable {
         let providers = (reply["identities"]?.array ?? []).compactMap(\.string).map { identity -> String in
             switch identity.split(separator: ":").first {
             case "apple": return "Apple"
-            case "github": return "GitHub"
             default: return identity
             }
         }

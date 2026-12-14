@@ -1,7 +1,7 @@
 import { sha256, unbase64url, utf8 } from "./bytes.ts";
 
 export type Identity = {
-	provider: "apple" | "github" | "test";
+	provider: "apple" | "test";
 	subject: string;
 	email: string | null;
 };
@@ -106,52 +106,6 @@ export async function verifyAppleToken(
 		throw bad();
 	}
 	return { provider: "apple", subject: claims.sub, email: claims.email ?? null };
-}
-
-export type GitHubApp = { clientId: string; clientSecret: string };
-
-export async function gitHubIdentity(
-	app: GitHubApp,
-	code: string,
-	extra: { verifier?: string; redirect?: string },
-): Promise<Identity> {
-	const form: Record<string, string> = {
-		client_id: app.clientId,
-		client_secret: app.clientSecret,
-		code,
-	};
-	if (extra.verifier) {
-		form.code_verifier = extra.verifier;
-	}
-	if (extra.redirect) {
-		form.redirect_uri = extra.redirect;
-	}
-	const traded = await fetch("https://github.com/login/oauth/access_token", {
-		method: "POST",
-		headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
-		body: new URLSearchParams(form).toString(),
-	});
-	const token = traded.ok
-		? ((await traded.json()) as { access_token?: string }).access_token
-		: undefined;
-	if (!token) {
-		throw new Refused(401, "bad_code", "GitHub didn't accept the sign-in: sign in again");
-	}
-	const user = await fetch("https://api.github.com/user", {
-		headers: {
-			Authorization: `Bearer ${token}`,
-			Accept: "application/vnd.github+json",
-			"User-Agent": "kanna-cloud",
-		},
-	});
-	if (!user.ok) {
-		throw new Refused(502, "github_unreachable", "GitHub didn't say who signed in; try again");
-	}
-	const who = (await user.json()) as { id?: number; email?: string | null };
-	if (typeof who.id !== "number") {
-		throw new Refused(502, "github_unreachable", "GitHub didn't say who signed in; try again");
-	}
-	return { provider: "github", subject: String(who.id), email: who.email ?? null };
 }
 
 export function testIdentity(subject: string): Identity {

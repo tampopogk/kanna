@@ -1,7 +1,6 @@
 import AuthenticationServices
 import CryptoKit
 import SwiftUI
-import UIKit
 
 struct CloudDevice: Identifiable, Equatable {
     let key: String
@@ -25,9 +24,7 @@ final class Cloud {
     var problem: String?
     @ObservationIgnored let service: String
     @ObservationIgnored private let name: () -> String
-    @ObservationIgnored private var session: ASWebAuthenticationSession?
     @ObservationIgnored private var appleRandom: String?
-    @ObservationIgnored private var anchor: Anchor?
 
     static var configured: String? {
         (Bundle.main.object(forInfoDictionaryKey: "KannaCloud") as? String).flatMap { $0.hasPrefix("https://") ? $0 : nil }
@@ -103,58 +100,6 @@ final class Cloud {
         }
     }
 
-    func signInOnTheWeb(with provider: String) async {
-        problem = nil
-        guard let key else {
-            problem = "Pair with one of your machines first: the phone signs in with the key it pairs with."
-            return
-        }
-        working = true
-        defer { working = false }
-        do {
-            let link = try await call("POST", "/v1/link", ["key": key, "name": name(), "kind": "phone", "app": true, "callback": "https"])
-            guard let start = link["start"] as? String, let back = (link["callback"] as? String).flatMap(URL.init(string:)),
-                  back.scheme == "https", let host = back.host(), var parts = URLComponents(string: start) else {
-                throw Refused(code: "failed", message: "Kanna Cloud didn't give the phone a page to sign in on.")
-            }
-            parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "with", value: provider)]
-            guard let url = parts.url else { throw Refused(code: "failed", message: "Kanna Cloud's page has no address.") }
-            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            guard let window = windows.first(where: \.isKeyWindow) ?? windows.first else {
-                throw Refused(code: "failed", message: "The phone has no window to show Kanna Cloud's page in.")
-            }
-            let anchor = Anchor(window: window)
-            self.anchor = anchor
-            let returned: URL? = try await withCheckedThrowingContinuation { done in
-                let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: back.path())) { url, error in
-                    if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-                        done.resume(returning: nil)
-                    } else if let error {
-                        done.resume(throwing: error)
-                    } else {
-                        done.resume(returning: url)
-                    }
-                }
-                session.presentationContextProvider = anchor
-                session.prefersEphemeralWebBrowserSession = true
-                self.session = session
-                if !session.start() {
-                    done.resume(throwing: Refused(code: "failed", message: "The phone couldn't open Kanna Cloud's page."))
-                }
-            }
-            if let returned, let proof = URLComponents(url: returned, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "proof" })?.value {
-                _ = try await call("POST", "/v1/link/finish", ["proof": proof])
-            }
-        } catch let refused as Refused where refused.code == "expired" {
-            problem = "The sign-in took too long. Try again."
-        } catch {
-            problem = Self.said(error)
-        }
-        session = nil
-        anchor = nil
-        await refresh()
-    }
-
     func signOut() async {
         guard let key else { return }
         problem = nil
@@ -171,16 +116,6 @@ final class Cloud {
     }
 }
 
-private final class Anchor: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private let window: UIWindow
-
-    init(window: UIWindow) {
-        self.window = window
-    }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
-}
-
 struct CloudCard: View {
     let cloud: Cloud
     @Environment(\.colorScheme) private var scheme
@@ -188,7 +123,6 @@ struct CloudCard: View {
     private static func provider(_ identity: String) -> String {
         switch identity.split(separator: ":").first {
         case "apple": "Apple"
-        case "github": "GitHub"
         default: identity
         }
     }
@@ -226,9 +160,6 @@ struct CloudCard: View {
         .task { await cloud.refresh() }
     }
 
-    private static let buttonHeight: CGFloat = 46
-    private static let buttonRadius: CGFloat = 12
-
     private var signIn: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Sign in to put this phone on your Kanna Cloud account, beside your machines.").foregroundStyle(K.muted)
@@ -236,23 +167,10 @@ struct CloudCard: View {
                 Task { await cloud.finishApple(result) }
             }
             .signInWithAppleButtonStyle(scheme == .dark ? .white : .black)
-            .frame(height: Self.buttonHeight)
-            .clipShape(RoundedRectangle(cornerRadius: Self.buttonRadius))
+            .frame(height: 46)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             .disabled(cloud.working)
             .accessibilityIdentifier("cloud-apple")
-            Button { Task { await cloud.signInOnTheWeb(with: "github") } } label: {
-                HStack(spacing: 6) {
-                    Image("GitHubMark").resizable().scaledToFit().frame(width: 17, height: 17)
-                    Text(cloud.working ? "Signing in…" : "Sign in with GitHub").font(.system(size: 19, weight: .medium))
-                }
-                .frame(maxWidth: .infinity, minHeight: Self.buttonHeight)
-                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-                .background(scheme == .dark ? Color.white : Color.black, in: RoundedRectangle(cornerRadius: Self.buttonRadius))
-                .opacity(cloud.working ? 0.42 : 1)
-            }
-            .buttonStyle(.plain)
-            .disabled(cloud.working)
-            .accessibilityIdentifier("cloud-github")
         }
         .padding(16)
     }
