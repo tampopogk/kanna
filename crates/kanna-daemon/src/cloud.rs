@@ -294,14 +294,14 @@ impl Link {
                 (self.call)(&url, "POST", "/v1/passkey/new".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
             }
             "passkey_add" => {
-                let (Some(account), Some(r), Some(client), Some(attestation)) = (string(&args, "account"), string(&args, "r"), string(&args, "clientDataJSON"), string(&args, "attestationObject")) else {
-                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the account and the passkey the page made")));
+                let (Some(r), Some(client), Some(attestation)) = (string(&args, "r"), string(&args, "clientDataJSON"), string(&args, "attestationObject")) else {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the passkey the page made")));
                 };
+                if !args["link"].is_object() {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the new passkey's signature over this machine's key")));
+                }
                 let name = string(&args, "name").unwrap_or("Passkey");
-                let body = match self.vouched(&url, json!({ "account": account }), json!({ "r": r, "clientDataJSON": client, "attestationObject": attestation, "name": name })) {
-                    Ok(body) => body,
-                    Err(failure) => return responder.reply(Err(error(failure))),
-                };
+                let body = json!({ "r": r, "clientDataJSON": client, "attestationObject": attestation, "link": args["link"], "name": name });
                 (self.call)(&url, "POST", "/v1/passkey/add".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
             }
             "passkey_remove" => {
