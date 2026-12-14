@@ -46,6 +46,9 @@ final class FixtureBackend: Backend {
             ups["tests-1"] = true
             if defaults.bool(forKey: "plannerWakes") { unseen = ["studio"] }
         }
+        if defaults.bool(forKey: "longChat") {
+            for n in 1...40 { _ = put("kanna", "say", Doc(text: "Earlier note \(n) of 40.")) }
+        }
     }
 
     func pair(scanned: String) async throws -> Paired {

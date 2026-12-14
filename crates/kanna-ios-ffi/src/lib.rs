@@ -127,6 +127,18 @@ fn link(state: *const c_char, event: *const c_char) -> Result<Value, Value> {
     Ok(state.step(event).to_json())
 }
 
+fn cloud(request: *const c_char) -> Result<Value, Value> {
+    let runtime = runtime()?;
+    let request: Value = text(request).and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| failure("bad_request", "the request isn't JSON"))?;
+    let secret = request["secret"].as_str().ok_or_else(|| failure("bad_request", "a Kanna Cloud request needs the device key"))?;
+    let secret = secret_of(Some(secret.to_string()))?;
+    let service = kanna_net::worker::Service::new(request["service"].as_str().unwrap_or_default(), secret).map_err(|f| failure(&f.code, f.message))?;
+    let method = request["method"].as_str().unwrap_or("GET");
+    let path = request["path"].as_str().filter(|p| p.starts_with("/v1/")).ok_or_else(|| failure("bad_request", "a Kanna Cloud path starts with /v1/"))?;
+    let body = request.get("body").filter(|b| !b.is_null());
+    runtime.block_on(service.call(method, path, body)).map_err(|f| failure(&f.code, f.message))
+}
+
 fn answer(result: Result<Value, Value>) -> *mut c_char {
     give(result.unwrap_or_else(|error| error))
 }
@@ -169,6 +181,11 @@ pub extern "C" fn kanna_phone_read(stream: u64) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn kanna_phone_link(state: *const c_char, event: *const c_char) -> *mut c_char {
     answer(link(state, event))
+}
+
+#[no_mangle]
+pub extern "C" fn kanna_phone_cloud(request: *const c_char) -> *mut c_char {
+    answer(cloud(request))
 }
 
 #[no_mangle]
@@ -232,5 +249,27 @@ pub extern "C" fn kanna_phone_stop() {
 pub extern "C" fn kanna_phone_free(text: *mut c_char) {
     if !text.is_null() {
         drop(unsafe { CString::from_raw(text) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(request: Value) -> Value {
+        let request = CString::new(request.to_string()).unwrap();
+        let reply = kanna_phone_cloud(request.as_ptr());
+        let value = serde_json::from_str(&unsafe { CStr::from_ptr(reply) }.to_string_lossy()).unwrap();
+        kanna_phone_free(reply);
+        value
+    }
+
+    #[test]
+    fn a_cloud_request_needs_the_key_an_https_service_and_a_v1_path() {
+        let secret = hex(&SecretKey::generate().to_bytes());
+        assert_eq!(asked(json!({ "service": "https://cloud.example", "path": "/v1/account" }))["error"]["code"], "bad_request");
+        assert_eq!(asked(json!({ "secret": secret, "service": "http://cloud.example", "path": "/v1/account" }))["error"]["code"], "no_cloud");
+        assert_eq!(asked(json!({ "secret": secret, "service": "", "path": "/v1/account" }))["error"]["code"], "no_cloud");
+        assert_eq!(asked(json!({ "secret": secret, "service": "https://cloud.example", "path": "/link" }))["error"]["code"], "bad_request");
     }
 }

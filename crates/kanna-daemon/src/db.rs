@@ -360,8 +360,6 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
     );
 "), Step::Sql("
     alter table messages add column held text;
-"), Step::Sql("
-    alter table record_ops add column sig text check (sig is null or json_valid(sig));
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";

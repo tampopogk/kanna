@@ -17,6 +17,7 @@ final class Store {
     private static let reviveLimit = Duration.seconds(3)
     private static let slowAfter = Duration.milliseconds(1500)
     @ObservationIgnored let backend: Backend
+    @ObservationIgnored let cloud: Cloud?
     @ObservationIgnored private let keep: Keep
     @ObservationIgnored private var items: [String: [Item]] = [:]
     @ObservationIgnored private var queued: [Queued] = []
@@ -62,6 +63,7 @@ final class Store {
     var outdated: String?
     var roundTrip = 0
     var tab = AppTab.chat
+    var toLatest = 0
     var shelfPath: [String] = []
     var pendingPick: String?
     var pickFull: String?
@@ -97,6 +99,7 @@ final class Store {
     init(backend: Backend, fixture: Bool) {
         self.backend = backend
         self.fixture = fixture
+        cloud = fixture ? nil : Cloud.configured.map { service in Cloud(service: service) { [weak backend] in backend?.phoneName ?? "iPhone" } }
         keep = Keep(memory: fixture)
         paired = backend.paired != nil
         backend.onNotice = { [weak self] in self?.notice($0) }
@@ -971,6 +974,11 @@ final class Store {
         afterTabChange()
     }
 
+    func select(_ new: AppTab) {
+        if new == tab, new == .chat { toLatest += 1 }
+        tab = new
+    }
+
     func afterTabChange() {
         switch tab {
         case .shelf: refreshShelf()
@@ -979,7 +987,7 @@ final class Store {
             askedStats = .distantPast
             refreshStats()
         case .quiz: openQuiz()
-        case .chat: break
+        case .chat: toLatest += 1
         }
     }
 

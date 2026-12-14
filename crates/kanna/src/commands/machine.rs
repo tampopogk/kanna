@@ -83,14 +83,6 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
         },
         Some("serve") => json!({ "action": "serve", "stop": args.flag("--stop") }),
         Some("name") => json!({ "action": "name", "name": args.positional().ok_or_else(|| usage("machine", "machine name needs a NAME"))? }),
-        Some("tenant") => {
-            let task = args.positional().ok_or_else(|| usage("machine", "machine tenant needs a TASK and the account's device keys"))?;
-            let mut devices = vec![];
-            while let Some(device) = args.positional() {
-                devices.push(device);
-            }
-            json!({ "action": "tenant", "task": task, "devices": devices })
-        }
         Some(what @ ("ping" | "revoke" | "sync")) => json!({ "action": what, "host": machine(what, args)? }),
         Some("addr") => {
             let host = machine("addr", args)?;
@@ -150,7 +142,11 @@ pub fn show(request: &Value, reply: &Value) -> String {
             }
             out.push(format!("{} (this machine)  key {}  UDP port {}", reply["name"].as_str().unwrap_or("?"), reply["key"].as_str().unwrap_or("?"), reply["port"]));
             if let Some(relay) = reply["relay"].as_str() {
-                let state = if reply["home_relay"].as_str().is_some() { "connected" } else { "not connected yet" };
+                let state = match (reply["relay_connected"] == true, reply["relay_denied"].as_str()) {
+                    (true, _) => "connected".to_string(),
+                    (false, Some(why)) => format!("refused: {why}"),
+                    (false, None) => "not connected yet".to_string(),
+                };
                 out.push(format!("relay {relay} ({state})"));
             }
             let peers: Vec<&Value> = reply["peers"].as_array().map(|p| p.iter().filter(|p| p["me"] != true).collect()).unwrap_or_default();

@@ -1,6 +1,6 @@
 # Kanna Cloud: The Prototype
 
-**Status:** built (Cloud V0); its stand-ins for the service are replaced by [the service](cloud-service.md) (V1) · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Builds on:** [how Kanna provisions](cloud-vms.md), [task transfer](task-transfer.md), [the replicated Shelf](machine-tasks.md) · **Tested:** `cargo test -p kanna --test machines_cloud`, `-p kanna-net voucher`, `-p kanna-daemon transfer::`, e2e `cloud_task`
+**Status:** built (Cloud V0), removed from main by `cloud-sign-in` ([§10](cloud-service.md#10-what-of-v1-and-v2-survives)); its stand-ins for the service are replaced by [the service](cloud-service.md) (V1) · **Part of:** [Kanna Cloud](kanna-cloud.md) · **Order:** [build order](machines-build-order.md#kanna-cloud) · **Builds on:** [how Kanna provisions](cloud-vms.md), [task transfer](task-transfer.md), [the replicated Shelf](machine-tasks.md) · **Tested:** `cargo test -p kanna --test machines_cloud`, `-p kanna-net voucher`, `-p kanna-daemon transfer::`, e2e `cloud_task`
 
 The first Cloud stage you can try: `kanna task new … --cloud` on your Mac makes a VM on r720-1, the repo goes there as a bundle, the agent runs there, and the task sits on your Desk like any other. Done brings the branch home and destroys the VM.
 
@@ -67,7 +67,7 @@ sequenceDiagram
 
 - **Seed:** your main checkout's branch, whole, and only that. The VM's clone sits at the same place under `~/.kanna-v4/repos`, with your git name and email, and an `origin` that names the project and carries no credential: the agent commits, and nothing there can push.
 - **Starting:** this is [task transfer](task-transfer.md)'s path with no handoff (`fresh`): your permission to start the task goes to the VM with the bundle, and the agent starts from the task's first message. The task leaves your Shelf and shows in `kanna task list` as on `cloud`.
-- **Done, from anywhere:** `kanna task done` on your Mac, Done in the app, or the agent itself. The VM packs the worktree (uncommitted work included, as a `kanna: work in progress` commit on the branch) and sends what you lack.
+- **Done, from anywhere:** `kanna task done` on your Mac, Done in the app, or the agent itself. The VM packs the worktree (uncommitted work included, as a `kanna: work in progress` commit on the branch) and sends what you lack. `kanna task done` says so: `task-3f9a is done: its branch task-3f9a came home, and its VM is being released`.
 - **Landing:** the branch lands under the name your daemon sent the task with (`task-ID`), whatever the VM calls it: the VM names no ref of yours. If that's your clone's own branch, one checked out, or one it can't fast-forward, it lands as `cloud/TASK` and nothing of yours moves.
 - **Failing:** a VM that can't be made, or a voucher that doesn't check, leaves the task stopped on your Shelf saying why. A task that doesn't reach its VM in 2 minutes stays with you and its VM is released. A release that fails is tried again every 30 s.
 
@@ -82,7 +82,7 @@ Your daemon dials the VM, because a tenant VM can't reach the LAN. Streams then 
 
 - **Never to the VM:** your peer log. A connection to a vouched key swaps no logs, and `machine sync` refuses it.
 - **Never from the VM:** `control`, `file`, `port` or `job` streams, so no `kanna --host`, no `machine` commands, no other task's terminals. A [remote stage's](remote-stages.md) worker on its `transfer` stream is refused too: a worker is taken only from one of your machines. A new task on the VM is refused; its messages go to the planner only.
-- **One record:** every 3 s your daemon asks the VM for writes after its vector, keeps only the ones a task's VM may make ([Cloud §10](kanna-cloud.md#10-threat-model): T's record, signed with the VM's own key, its fields only, stamped at most 30 s ahead of your clock, its counter in bounds), and sends back only T's, each signed with your key. A write stamped further ahead is taken once your clock catches up; once T's branch has landed, nothing more is taken. The VM never learns another task's record.
+- **One record:** every 3 s your daemon asks the VM for writes after its vector, keeps only the ones a task's VM may make ([Cloud §10](kanna-cloud.md#10-threat-model): T's record, signed with the VM's own key, its fields only, stamped at most 30 s ahead of your clock), and sends back only T's. A write stamped further ahead is taken once your clock catches up; once T's branch has landed, nothing more is taken. The VM never learns another task's record.
 - **Your side of a command:** a `kanna task` command naming a cloud task (`pick`, `stop`, `start`, `shelve`, `activate`, `park`, `name`, `messages`, `show`, `edit`) goes to its VM over the `sync` stream, and only your key's are taken.
 - **Messages:** `kanna task send TASK` reaches the VM's queue, and the agent's `kanna task send planner` reaches this repo's planner, each as a `message` over `sync`.
 
@@ -93,9 +93,9 @@ A voucher lasts 7 days and is checked on every stream. The VM's `device.key` spe
 | The real shape | Here | Slice that replaces it |
 |---|---|---|
 | The service takes the request and provisions | your daemon runs `kanna-cloud` | V1, **built**: [`kanna-cloud serve`](cloud-service.md) |
-| Cloud's key, pinned in each build | `cloud.key` in your config | V1, **built**: [pinned per build](cloud-service.md#4-the-link-to-the-service) |
-| Accounts and sign-in | one account, `owner`, whose only device is the Mac that asked | V1, **built**: [accounts by emailed code](cloud-service.md#3-accounts) |
-| Cloud withdraws the voucher | your daemon drops it, after the release | V1, **built**: [vouchers](cloud-service.md#5-vouchers) |
+| Cloud's key, pinned in each build | `cloud.key` in your config | V1, **built**: [pinned per build](cloud-service-v1.md#4-the-link-to-the-service) |
+| Accounts and sign-in | one account, `owner`, whose only device is the Mac that asked | V1, **built**: [accounts by emailed code](cloud-service-v1.md#3-accounts) |
+| Cloud withdraws the voucher | your daemon drops it, after the release | V1, **built**: [vouchers](cloud-service-v1.md#5-vouchers) |
 | Relays, the VM dialling out | a door on the host, LAN only | V2 |
 
 Since V1, §1's setup and §6's `cloud.host`, `cloud.key`, `cloud.command`, `cloud.tarball` and `cloud.agents` are gone: a Mac joins with `kanna cloud join EMAIL`, and the service's `serve.json` names the host, tarball and agents.

@@ -47,62 +47,17 @@ pub struct Op {
     pub birth: String,
     pub field: String,
     pub value: Value,
-    pub sig: Option<Sig>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sig {
-    pub by: String,
-    pub sig: String,
-}
-
-impl Sig {
-    fn to_value(&self) -> Value {
-        json!({ "by": self.by, "sig": self.sig })
-    }
-
-    fn from_value(value: &Value) -> Option<Sig> {
-        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
-        Some(Sig { by: text("by")?, sig: text("sig")? })
-    }
 }
 
 impl Op {
     pub fn to_value(&self) -> Value {
-        let mut value = json!({ "device": self.at.device, "ms": self.at.ms, "n": self.at.n, "task": self.task, "birth": self.birth, "field": self.field, "value": self.value });
-        if let Some(sig) = &self.sig {
-            value["sig"] = sig.to_value();
-        }
-        value
+        json!({ "device": self.at.device, "ms": self.at.ms, "n": self.at.n, "task": self.task, "birth": self.birth, "field": self.field, "value": self.value })
     }
 
     pub fn from_value(value: &Value) -> Option<Op> {
         let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
         let at = Hlc { ms: value.get("ms")?.as_i64()?, n: value.get("n")?.as_i64()?, device: text("device")? };
-        let sig = value.get("sig").and_then(Sig::from_value);
-        Some(Op { at, task: text("task")?, birth: text("birth")?, field: text("field")?, value: value.get("value").cloned().unwrap_or(Value::Null), sig })
-    }
-
-    pub fn signed(&self) -> Vec<u8> {
-        kanna_net::canonical(&json!({
-            "domain": format!("{}/op", kanna_net::log::DOMAIN),
-            "device": self.at.device,
-            "ms": self.at.ms,
-            "n": self.at.n,
-            "task": self.task,
-            "birth": self.birth,
-            "field": self.field,
-            "value": self.value,
-        }))
-    }
-
-    pub fn sign(mut self, by: &str, sign: impl Fn(&[u8]) -> String) -> Op {
-        self.sig = Some(Sig { by: by.to_string(), sig: sign(&self.signed()) });
-        self
-    }
-
-    pub fn signed_by(&self, devices: &[String]) -> bool {
-        self.sig.as_ref().is_some_and(|sig| devices.contains(&sig.by) && kanna_net::log::verify(&sig.by, &sig.sig, &self.signed()).is_ok())
+        Some(Op { at, task: text("task")?, birth: text("birth")?, field: text("field")?, value: value.get("value").cloned().unwrap_or(Value::Null) })
     }
 }
 
@@ -215,41 +170,14 @@ pub struct Peer {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Vm {
-    pub key: String,
-    pub task: String,
-    pub devices: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Tenancy {
-    pub task: String,
-    pub home: String,
-    pub devices: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Roster {
     pub me: Peer,
     pub peers: Vec<Peer>,
-    pub vms: Vec<Vm>,
-    pub tenant: Option<Tenancy>,
 }
 
 impl Roster {
     pub fn name_of(&self, key: &str) -> String {
-        if self.vms.iter().any(|vm| vm.key == key) || self.tenant.as_ref().is_some_and(|t| t.devices.iter().any(|d| d == key)) {
-            return "cloud".to_string();
-        }
         std::iter::once(&self.me).chain(&self.peers).find(|p| p.key == key).map_or_else(|| key.chars().take(10).collect(), |p| p.name.clone())
-    }
-
-    pub fn vm(&self, key: &str) -> Option<&Vm> {
-        self.vms.iter().find(|vm| vm.key == key)
-    }
-
-    pub fn vm_of(&self, task: &str) -> Option<&Vm> {
-        self.vms.iter().find(|vm| vm.task == task)
     }
 }
 
@@ -274,7 +202,7 @@ impl Replica {
             let clock: Option<String> = conn.query_row("select value from meta where key = 'hlc'", [], |r| r.get(0)).optional()?;
             let clock = clock.and_then(|c| serde_json::from_str::<(i64, i64)>(&c).ok()).unwrap_or((0, 0));
             let mut replica = Replica { clock, ..Replica::empty() };
-            let mut statement = conn.prepare("select device, ms, n, task, birth, field, value, sig from record_ops")?;
+            let mut statement = conn.prepare("select device, ms, n, task, birth, field, value from record_ops")?;
             let ops = statement.query_map([], op_row)?.collect::<rusqlite::Result<Vec<Op>>>()?;
             for op in &ops {
                 replica.project(op);
@@ -337,15 +265,15 @@ impl Replica {
     pub fn stage(&mut self, task: &str, birth: &str, fields: &[(&str, Value)]) -> Vec<Op> {
         let current = self.record(task, birth).cloned().unwrap_or_default();
         let changed: Vec<(&str, Value)> = fields.iter().filter(|(field, value)| current.fields.get(*field).is_none_or(|(_, v)| v != value)).cloned().collect();
-        changed.into_iter().map(|(field, value)| Op { at: self.tick(), task: task.to_string(), birth: birth.to_string(), field: field.to_string(), value, sig: None }).collect()
+        changed.into_iter().map(|(field, value)| Op { at: self.tick(), task: task.to_string(), birth: birth.to_string(), field: field.to_string(), value }).collect()
     }
 
     pub fn commit(&mut self, conn: &Connection, ops: &[Op]) -> rusqlite::Result<usize> {
         let mut added = 0;
         for op in ops {
             added += conn.execute(
-                "insert or ignore into record_ops (device, ms, n, task, birth, field, value, sig) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![op.at.device, op.at.ms, op.at.n, op.task, op.birth, op.field, op.value.to_string(), op.sig.as_ref().map(|sig| sig.to_value().to_string())],
+                "insert or ignore into record_ops (device, ms, n, task, birth, field, value) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![op.at.device, op.at.ms, op.at.n, op.task, op.birth, op.field, op.value.to_string()],
             )?;
         }
         conn.execute("insert into meta (key, value) values ('hlc', ?1) on conflict (key) do update set value = excluded.value", [json!([self.clock.0, self.clock.1]).to_string()])?;
@@ -387,25 +315,12 @@ impl Replica {
             let mut out = vec![];
             for device in self.seen.keys() {
                 let (ms, n) = vector.get(device).and_then(|v| serde_json::from_value::<(i64, i64)>(v.clone()).ok()).unwrap_or((i64::MIN, i64::MIN));
-                let mut statement = conn.prepare("select device, ms, n, task, birth, field, value, sig from record_ops where device = ?1 and (ms > ?2 or (ms = ?2 and n > ?3)) order by ms, n limit ?4")?;
+                let mut statement = conn.prepare("select device, ms, n, task, birth, field, value from record_ops where device = ?1 and (ms > ?2 or (ms = ?2 and n > ?3)) order by ms, n limit ?4")?;
                 let ops = statement.query_map(params![device, ms, n, (MAX_OPS - out.len()) as i64], op_row)?.collect::<rusqlite::Result<Vec<Op>>>()?;
                 out.extend(ops);
                 if out.len() >= MAX_OPS {
                     break;
                 }
-            }
-            Ok(out)
-        })
-    }
-
-    pub fn task_ops_after(&self, db: &Db, task: &str, vector: &Value) -> rusqlite::Result<Vec<Op>> {
-        db.atomically(|conn| {
-            let mut out = vec![];
-            for device in self.seen.keys() {
-                let (ms, n) = vector.get(device).and_then(|v| serde_json::from_value::<(i64, i64)>(v.clone()).ok()).unwrap_or((i64::MIN, i64::MIN));
-                let mut statement = conn.prepare("select device, ms, n, task, birth, field, value, sig from record_ops where task = ?1 and device = ?2 and (ms > ?3 or (ms = ?3 and n > ?4)) order by ms, n limit ?5")?;
-                let ops = statement.query_map(params![task, device, ms, n, MAX_OPS as i64], op_row)?.collect::<rusqlite::Result<Vec<Op>>>()?;
-                out.extend(ops);
             }
             Ok(out)
         })
@@ -577,8 +492,7 @@ pub fn authority_value(authority: &Authority) -> Map {
 
 fn op_row(r: &rusqlite::Row) -> rusqlite::Result<Op> {
     let value: String = r.get(6)?;
-    let sig = r.get::<_, Option<String>>(7)?.and_then(|sig| serde_json::from_str(&sig).ok()).and_then(|sig: Value| Sig::from_value(&sig));
-    Ok(Op { at: Hlc { device: r.get(0)?, ms: r.get(1)?, n: r.get(2)? }, task: r.get(3)?, birth: r.get(4)?, field: r.get(5)?, value: serde_json::from_str(&value).unwrap_or(Value::Null), sig })
+    Ok(Op { at: Hlc { device: r.get(0)?, ms: r.get(1)?, n: r.get(2)? }, task: r.get(3)?, birth: r.get(4)?, field: r.get(5)?, value: serde_json::from_str(&value).unwrap_or(Value::Null) })
 }
 
 fn authority(conn: &Connection, task: &str, birth: &str) -> rusqlite::Result<Option<Authority>> {
@@ -674,13 +588,13 @@ mod tests {
     }
 
     #[test]
-    fn a_write_whose_clock_is_out_of_bounds_is_refused_from_any_machine_and_leaves_the_clock_alone() {
+    fn a_write_whose_clock_is_out_of_bounds_is_refused_and_leaves_the_clock_alone() {
         let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
         let birth = a.make("task-00000001");
         b.pull(&a);
         let before = b.replica.clock;
         let now = wall();
-        let poison = |ms: i64, n: i64| Op { at: Hlc { ms, n, device: "a".into() }, task: "task-00000001".into(), birth: birth.clone(), field: "name".into(), value: json!("poison"), sig: None };
+        let poison = |ms: i64, n: i64| Op { at: Hlc { ms, n, device: "a".into() }, task: "task-00000001".into(), birth: birth.clone(), field: "name".into(), value: json!("poison") };
         let added = b.replica.apply(&b.db, &[poison(now, i64::MAX), poison(now, MAX_N + 1), poison(now, -1), poison(MAX_MS + 1, 0), poison(i64::MAX, 0), poison(-1, 0)]).unwrap();
         assert_eq!(added, 0);
         assert_eq!(b.replica.clock, before, "no counter or time out of bounds moves the clock");
