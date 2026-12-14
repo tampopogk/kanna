@@ -55,7 +55,7 @@ Tailscale and iroh divide it the same way: a small control plane that only intro
 
 - **HTTPS and JSON** to the channel's URL, compiled into each build (`https://cloud.kanna.build`, `https://cloud-staging.kanna.build`); TLS authenticates the service. A dev build also takes `cloud.service` from `~/.kanna-v4/config.json`, for a local Worker (§7).
 - **Signed by the device key:** every request but the relay's carries `Kanna-Key` (the endpoint key, 64 hex digits), `Kanna-Time` (unix seconds), `Kanna-Nonce` (16 random bytes in hex) and `Kanna-Signature`, a hex Ed25519 signature by `device.key` over these lines: `kanna/cloud/1`, the method, the path with its query, the time, the nonce and the body's SHA-256 in hex. The Worker checks it with Web Crypto's `Ed25519` ([Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/)), refuses a time more than two minutes off, and refuses a key and nonce it has seen (kept five minutes); the nonce lets one device make the same request twice in a second. Signing in and asking for a link code are signed too, by a key on no account yet, proving the device holds the key it names; everything else needs the key to be a device on an account. `cloud/worker/test/vectors.json` is one signed request, for the Rust side to check against. The daemon, the phone and a Linux machine all have a device key, so they sign alike; V1's separate account key goes.
-- **On the daemon:** `kanna_net::worker` signs and sends each request on the machines' Tokio runtime with reqwest over rustls, checking certificates with the OS's verifier; its test checks the signature against `vectors.json`. `crates/kanna-daemon/src/cloud.rs` answers the CLI's `cloud` command: `join` asks for a link code (or, from the app, a start URL), `poll` asks whether it was confirmed, `finish` brings back an app sign-in's proof, `status` reads `/v1/account`, `leave` deletes this device. The daemon keeps no account secret: whether it's on an account is the Worker's answer, `signed_out` meaning no. `crates/kanna-build/cloud.json` holds each channel's URL: staging's names the staging Worker; production's stays empty, so production builds name no service, until its Worker is deployed.
+- **On the daemon:** `kanna_net::worker` signs and sends each request on the machines' Tokio runtime with reqwest over rustls, checking certificates with the OS's verifier; its test checks the signature against `vectors.json`. `crates/kanna-daemon/src/cloud.rs` answers the CLI's `cloud` command: `join` asks for a link code (or, from the app, a start URL), `poll` asks whether it was confirmed, `finish` brings back an app sign-in's proof, `status` reads `/v1/account`, `leave` deletes this device, `app` takes the local app's key ([app keys](cloud-app-keys.md)). The daemon keeps no account secret: whether it's on an account is the Worker's answer, `signed_out` meaning no. `crates/kanna-build/cloud.json` holds each channel's URL: staging's names the staging Worker; production's stays empty, so production builds name no service, until its Worker is deployed.
 - **Polling, then pushing:** a daemon tells the Worker where it is each minute (`/v1/where`: its home relay and addresses) and gets back the account's other devices, which the trust design turns into pairings; a daemon the Worker says is signed out stops until it joins. A WebSocket to the account's Durable Object, which tells each device at once when a device joins or leaves, is a later step; hibernating sockets cost nothing while idle ([WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)).
 
 | Request | Does |
@@ -66,7 +66,7 @@ Tailscale and iroh divide it the same way: a small control plane that only intro
 | `POST /v1/link/finish` (signed) | an app's sign-in: the proof the page gave its browser joins the device |
 | `GET /link`, `/link/apple` | the browser's page: sign in, see the device, confirm its code |
 | `GET /v1/account` | the account, its devices (key, name, kind, since, approved by), where each last was |
-| `POST /v1/where {relay, addrs, apps}` | where this device is now, and its app keys; answers with the others' |
+| `POST /v1/where {relay, addrs, apps}` | where this device is now, and its apps' keys, each with the key's own signed claim ([app keys](cloud-app-keys.md)); answers with the others', and `apps_refused` |
 | `DELETE /v1/devices/KEY` | a device leaves, or another device of the account removes it |
 | `POST /v1/relay/admit` | the relay's check (§3); `200 true` or `403` |
 
@@ -82,7 +82,7 @@ How the account's device list becomes pairings on each daemon is [signing in pai
 - **Limits:** a wrong link code costs its remote (an IPv4 address or an IPv6 /64); 10 in an hour locks the remote out for an hour, counted exactly in a Durable Object (`Remote`). A WAF rate-limiting rule on the sign-in paths per IP, and the Rate Limiting binding on every request per key, shed floods first; both are per location and approximate ([rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)). Guessing passwords, lockouts and second factors are Apple's.
 - **A device joining is announced:** the account's other devices are told at their next poll (at once, once they're pushed to), and the Mac and the phone show it with its name, kind, approximate place and time, and a Remove button. Removing it takes it off the account and Kanna's relay. Kanna sends no mail; a notice by mail waits until it has a reason to send mail.
 - **Devices:** an account holds device keys, each with a name, a kind (`mac`, `linux`, `phone`) and what approved it (the identity signed in, for now). A device joining or leaving is one D1 batch, which is a transaction; a key is on one account at most, and signing in with another account's identity is refused (`other_account`) until it leaves.
-- **The relay's check:** the relay POSTs with `X-Iroh-Endpoint-Id` and the relay's bearer token; the Worker answers `true` for a device on any account, an app key a device reported in the last 30 days, and, once there are VMs for tasks, a VM that exists. One indexed D1 read a connection.
+- **The relay's check:** the relay POSTs with `X-Iroh-Endpoint-Id` and the relay's bearer token; the Worker answers `true` for a device on any account, an app key that signed for a device on an account in the last 30 days ([app keys](cloud-app-keys.md): 8 a device at most, and never on the device's word alone), and, once there are VMs for tasks, a VM that exists. One indexed D1 read a connection.
 
 ## 4. Storage
 
@@ -92,7 +92,7 @@ How the account's device list becomes pairings on each daemon is [signing in pai
 | `identities` | provider, subject, account, email if given |
 | `links` | user code hash, device key, name, kind, expires, confirmed account |
 | `devices` | key, account, name, kind, approved_by, since, last_seen, relay, addrs |
-| `apps` | app key, device, seen |
+| `apps` | app key, device, seen: when the key last signed for the device ([app keys](cloud-app-keys.md)) |
 | `seen_signatures` | signature hash, expires |
 
 | Durable Object | One per | Does |

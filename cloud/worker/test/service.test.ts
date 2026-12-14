@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { base64url, hex, sha256, unbase64url, utf8 } from "../src/bytes.ts";
+import { base64url, sha256, unbase64url, utf8 } from "../src/bytes.ts";
 import { APPLE_ISSUER, appleNonce, verifyAppleToken } from "../src/identity.ts";
 import { env } from "cloudflare:workers";
 import * as links from "../src/links.ts";
@@ -448,15 +448,12 @@ describe("the relay's check", () => {
 		return [response.status, await response.text()];
 	}
 
-	it("admits a device on an account and the app keys it reported, and nothing else", async () => {
+	it("admits a device on an account, and nothing else", async () => {
 		const mac = await Device.make("Studio");
-		const app = hex(crypto.getRandomValues(new Uint8Array(32)));
 		const stranger = await Device.make("Stranger");
 		expect(await admit(mac.key)).toEqual([403, "false"]);
 		await mac.signIn("grace");
-		await mac.call("POST", "/v1/where", { relay: null, addrs: [], apps: [app] });
 		expect(await admit(mac.key)).toEqual([200, "true"]);
-		expect(await admit(app)).toEqual([200, "true"]);
 		expect(await admit(stranger.key)).toEqual([403, "false"]);
 		expect(await admit(mac.key, "wrong")).toEqual([401, "false"]);
 	});

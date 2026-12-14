@@ -1,3 +1,4 @@
+pub mod app_claim;
 mod bonjour;
 mod client;
 pub mod cloud;
