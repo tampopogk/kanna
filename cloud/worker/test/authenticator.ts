@@ -1,4 +1,4 @@
-import { base64url, utf8 } from "../src/bytes.ts";
+import { base64url, unbase64url, utf8 } from "../src/bytes.ts";
 
 type Value = number | string | Uint8Array | Map<Value, Value>;
 
@@ -53,12 +53,53 @@ export type Tamper = {
 };
 
 export class Authenticator {
+	readonly credential: Uint8Array;
+	readonly cose: Uint8Array;
+	handle: string | null;
+	private readonly secret: CryptoKey;
+
 	private constructor(
-		readonly credential: Uint8Array,
-		private readonly secret: CryptoKey,
-		readonly cose: Uint8Array,
-		public handle: string | null = null,
-	) {}
+		credential: Uint8Array,
+		secret: CryptoKey,
+		cose: Uint8Array,
+		handle: string | null = null,
+	) {
+		this.credential = credential;
+		this.secret = secret;
+		this.cose = cose;
+		this.handle = handle;
+	}
+
+	async save(): Promise<string> {
+		return JSON.stringify({
+			credential: base64url(this.credential),
+			cose: base64url(this.cose),
+			handle: this.handle,
+			secret: await crypto.subtle.exportKey("jwk", this.secret),
+		});
+	}
+
+	static async load(text: string): Promise<Authenticator> {
+		const saved = JSON.parse(text) as {
+			credential: string;
+			cose: string;
+			handle: string | null;
+			secret: JsonWebKey;
+		};
+		const secret = await crypto.subtle.importKey(
+			"jwk",
+			saved.secret,
+			{ name: "ECDSA", namedCurve: "P-256" },
+			true,
+			["sign"],
+		);
+		return new Authenticator(
+			unbase64url(saved.credential)!,
+			secret,
+			unbase64url(saved.cose)!,
+			saved.handle,
+		);
+	}
 
 	static async make(): Promise<Authenticator> {
 		const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
