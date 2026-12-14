@@ -125,6 +125,30 @@ pub fn check(key: &str, proof: &Value, keys: &Keys) -> Result<Checked, Failure> 
     Ok(Checked { account: format!("{provider}:{subject}"), phone, iat: claims["iat"].as_u64().unwrap_or(0) })
 }
 
+pub async fn refresh_keys(mut keys: Keys, reply: &Value, service: &str, test: bool) -> Result<Keys, Failure> {
+    let proofs: Vec<&Value> = reply["devices"].as_array().into_iter().flatten().chain(reply.get("me").filter(|m| m.is_object())).map(|d| &d["proof"]).collect();
+    if !test {
+        keys.test = None;
+    } else if keys.test.is_none() {
+        keys.test = Some(vec![]);
+    }
+    let (apple, testing) = keys.missing(&proofs);
+    if apple {
+        keys.learn_apple(crate::worker::fetch_keys(APPLE_KEYS).await?);
+    }
+    if testing {
+        keys.learn_test(crate::worker::fetch_keys(&format!("{service}/v1/test/keys")).await?);
+    }
+    Ok(keys)
+}
+
+pub async fn checked_account(service: &crate::worker::Service, keys: Keys, test: bool) -> Result<(Account, Keys, Value), Failure> {
+    let reply = service.call("GET", "/v1/account", None).await?;
+    let keys = refresh_keys(keys, &reply, service.url(), test).await?;
+    let account = Account::from_reply(&service.key(), &reply, &keys, &BTreeSet::new())?;
+    Ok((account, keys, reply))
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -234,14 +258,20 @@ impl Account {
                 }
             }
         }
-        let signers: BTreeSet<String> = candidates.iter().map(|d| d.key.clone()).chain(trusted.iter().cloned()).chain([me.to_string()]).collect();
-        for value in reply["removals"].as_array().into_iter().flatten() {
-            let Some(removal) = removal_of(value) else { continue };
-            if !signers.contains(&removal.signer) {
+        let anchors: BTreeSet<String> = trusted.iter().cloned().chain([me.to_string()]).collect();
+        let iats: BTreeMap<String, u64> = candidates.iter().map(|d| (d.key.clone(), d.iat)).collect();
+        let found: Vec<(Removal, &Value)> = reply["removals"].as_array().into_iter().flatten().filter_map(|v| Some((removal_of(v)?, v))).filter(|(r, _)| anchors.contains(&r.signer) || iats.contains_key(&r.signer)).collect();
+        let barred = |r: &Removal| iats.get(&r.key).is_some_and(|iat| *iat <= r.until);
+        let first: BTreeSet<(String, String)> = found.iter().filter(|(r, _)| barred(r)).map(|(r, _)| (r.signer.clone(), r.key.clone())).collect();
+        let removed_first: BTreeSet<&String> = first.iter().map(|(_, key)| key).collect();
+        let mutual = |signer: &String, key: &String| first.contains(&(key.clone(), signer.clone()));
+        for (removal, value) in &found {
+            let counts = anchors.contains(&removal.signer) || !removed_first.contains(&removal.signer) || mutual(&removal.signer, &removal.key);
+            if !counts {
                 continue;
             }
-            account.removals.push(value.clone());
-            let until = account.removed.entry(removal.key).or_insert(0);
+            account.removals.push((*value).clone());
+            let until = account.removed.entry(removal.key.clone()).or_insert(0);
             *until = (*until).max(removal.until);
         }
         candidates.retain(|d| account.removed.get(&d.key).is_none_or(|until| d.iat > *until));
@@ -255,7 +285,7 @@ impl Account {
     }
 
     pub fn remove(&mut self, removal: Value) {
-        if let Some(found) = removal_of(&removal) {
+        if let Some(found) = removal_of(&removal).filter(|r| r.signer == self.me) {
             let until = self.removed.entry(found.key.clone()).or_insert(0);
             *until = (*until).max(found.until);
             self.devices.retain(|d| d.key != found.key);
@@ -393,4 +423,32 @@ mod tests {
         assert_eq!(names(&account), ["iPhone"]);
         assert_eq!(Account::from_json(&account.to_json()).unwrap(), account);
     }
+
+    #[test]
+    fn a_removed_device_cant_remove_others_but_two_that_remove_each_other_both_go() {
+        let (seeded_secret, v) = seeded();
+        let keys = Keys { apple: vec![], test: Some(vec![v["jwk"].clone()]) };
+        let iat = v["iat"].as_u64().unwrap();
+        let mbp = seeded_secret.public().to_string();
+        let vm = v["vm"]["key"].as_str().unwrap();
+        let phone = v["phone"]["key"].as_str().unwrap();
+        let studio = SecretKey::generate();
+        let trusted: BTreeSet<String> = [studio.public().to_string()].into();
+        let as_phone = |removals: Vec<Value>| {
+            let whole = json!({
+                "me": { "key": phone, "proof": proof(&v, v["phone"]["token"].as_str().unwrap()) },
+                "devices": [
+                    { "key": mbp, "name": "mbp", "since": 1, "proof": proof(&v, v["token"].as_str().unwrap()) },
+                    { "key": vm, "name": "vm", "since": 2, "proof": proof(&v, v["vm"]["token"].as_str().unwrap()) },
+                ],
+                "removals": removals,
+            });
+            let account = Account::from_reply(phone, &whole, &keys, &trusted).unwrap();
+            account.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(as_phone(vec![removal(&seeded_secret, vm, iat)]), ["mbp"], "a device on the account removes another");
+        assert_eq!(as_phone(vec![removal(&studio, &mbp, iat), removal(&seeded_secret, vm, iat)]), ["vm"], "once removed, its removals don't count");
+        assert_eq!(as_phone(vec![removal(&seeded_secret, &mbp, iat - 1)]), ["mbp", "vm"], "a removal made against an older sign-in");
+    }
+
 }

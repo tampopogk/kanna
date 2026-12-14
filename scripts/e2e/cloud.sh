@@ -225,7 +225,9 @@ cloud_pairs_apart() {
   cloud_on mbp cloud >/dev/null; cloud_on other cloud >/dev/null
   check wait_for 20 eval '[[ "$(cloud_lists mbp)" == vm ]]' || { echo "cloud_pairs_apart: mbp: $(cloud_on mbp machine list)"; return 1; }
   [[ "$(cloud_lists other)" == "" ]] || { echo "cloud_pairs_apart: another account's machine lists: $(cloud_lists other)"; return 1; }
-  local refused; refused="$(cloud_on other --host "$(cloud_on mbp machine --json | field key)" machine --json 2>&1)" && { echo "cloud_pairs_apart: another account reached mbp: $refused"; return 1; }
+  local mbp_key; mbp_key="$(cloud_on mbp machine --json | field key)"
+  cloud_on other machine addr "$mbp_key" "127.0.0.1:$(cloud_on mbp machine --json | field port)" >/dev/null || { echo "cloud_pairs_apart line $LINENO"; return 1; }
+  local refused; refused="$(cloud_on other --host "$mbp_key" machine --json 2>&1)" && { echo "cloud_pairs_apart: another account reached mbp: $refused"; return 1; }
   grep -q unpaired <<<"$refused" || { echo "cloud_pairs_apart: mbp refused another account's machine with: $refused"; return 1; }
 }
 

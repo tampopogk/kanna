@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: phone-client DIR pair OFFER-JSON\n       phone-client DIR hello\n       phone-client DIR path\n       phone-client DIR read REPO [AFTER]\n       phone-client DIR send REPO ID TEXT\n       phone-client DIR choose REPO ID SEQ CHOICE\n       phone-client DIR wait REPO KIND SECONDS [AFTER]\n       phone-client DIR status REPO STATUS SECONDS\n       phone-client DIR listen SECONDS\n       phone-client DIR watch SECONDS\n       phone-client DIR tasks REPO\n       phone-client DIR task TASK\n       phone-client DIR tell TASK ID TEXT\n       phone-client DIR choosetask TASK ID SEQ CHOICE\n       phone-client DIR pick TASK DESK [ROOM]\n       phone-client DIR machines REPO\n       phone-client DIR stats REPO\n       phone-client DIR move REPO MACHINE\n       phone-client DIR quiz-map REPO\n       phone-client DIR quiz-rounds REPO\n       phone-client DIR quiz-answer ROUND N PICK\n       phone-client DIR quiz-ahead REPO [ABOUT]\n       phone-client DIR quiz-again REPO\n\nPHONE_MACHINE=NAME opens the link to that machine of the last hello's, not the paired one. PHONE_RELAY_ONLY=1 reaches it only through the relay; PHONE_RELAY_TOKEN gives another token.");
+    eprintln!("usage: phone-client DIR pair OFFER-JSON\n       phone-client DIR signin WORKER NAME\n       phone-client DIR hello\n       phone-client DIR path\n       phone-client DIR read REPO [AFTER]\n       phone-client DIR send REPO ID TEXT\n       phone-client DIR choose REPO ID SEQ CHOICE\n       phone-client DIR wait REPO KIND SECONDS [AFTER]\n       phone-client DIR status REPO STATUS SECONDS\n       phone-client DIR listen SECONDS\n       phone-client DIR watch SECONDS\n       phone-client DIR tasks REPO\n       phone-client DIR task TASK\n       phone-client DIR tell TASK ID TEXT\n       phone-client DIR choosetask TASK ID SEQ CHOICE\n       phone-client DIR pick TASK DESK [ROOM]\n       phone-client DIR machines REPO\n       phone-client DIR stats REPO\n       phone-client DIR move REPO MACHINE\n       phone-client DIR quiz-map REPO\n       phone-client DIR quiz-rounds REPO\n       phone-client DIR quiz-answer ROUND N PICK\n       phone-client DIR quiz-ahead REPO [ABOUT]\n       phone-client DIR quiz-again REPO\n\nPHONE_MACHINE=NAME opens the link to that machine of the last hello's, not the paired one. PHONE_RELAY_ONLY=1 reaches it only through the relay; PHONE_RELAY_TOKEN gives another token.");
     std::process::exit(2)
 }
 
@@ -188,6 +188,22 @@ async fn main() {
         let joined = kanna_net::phone::join(&client, &secret, &offer).await.unwrap_or_else(|f| fail(format!("{} [{}]", f.message, f.code)));
         std::fs::write(dir.join("machine.json"), joined.to_string()).unwrap_or_else(|e| fail(e));
         println!("{joined}");
+        return;
+    }
+    if action == "signin" {
+        let [worker, who, ..] = rest else { usage() };
+        let service = kanna_net::worker::Service::new(worker, secret.clone()).unwrap_or_else(|f| fail(f.message));
+        let key = secret.public().to_string();
+        let body = json!({ "provider": "test", "token": who, "key": key, "name": kanna_net::phone::name_of(&key), "kind": "phone" });
+        service.call("POST", "/v1/signin", Some(&body)).await.unwrap_or_else(|f| fail(format!("{} [{}]", f.message, f.code)));
+        let (account, _, _) = kanna_net::cloud::checked_account(&service, kanna_net::cloud::Keys::default(), true).await.unwrap_or_else(|f| fail(format!("{} [{}]", f.message, f.code)));
+        let machines: Vec<&kanna_net::cloud::Device> = account.devices.iter().filter(|d| !d.phone).collect();
+        let chosen = machines.iter().max_by_key(|d| d.seen.unwrap_or(0)).unwrap_or_else(|| fail("no machine on the account has its sign-in checked here"));
+        let relay = chosen.relay.clone().or(account.relay.clone());
+        std::fs::write(dir.join("machine.json"), json!({ "key": chosen.key, "addrs": chosen.addrs, "relay": relay, "account": account.id }).to_string()).unwrap_or_else(|e| fail(e));
+        let listed: Vec<Value> = machines.iter().map(|d| json!({ "name": d.name, "key": d.key, "addrs": d.addrs })).collect();
+        std::fs::write(dir.join("machines.json"), Value::Array(listed.clone()).to_string()).unwrap_or_else(|e| fail(e));
+        println!("{}", json!({ "account": account.id, "machines": listed, "unchecked": account.unchecked.keys().collect::<Vec<_>>() }));
         return;
     }
     if action == "watch" {
