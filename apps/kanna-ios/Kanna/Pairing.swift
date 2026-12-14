@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 struct Logo: View {
@@ -33,21 +34,43 @@ struct PairingFlow: View {
 struct PairStart: View {
     @Environment(Store.self) private var store
     @Environment(\.demo) private var demo
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(spacing: 10) {
             Spacer()
             Logo()
-            Text("Pair with one of your machines").font(.system(size: 24, weight: .bold)).multilineTextAlignment(.center).padding(.top, 6)
-            Text("On your Mac, open Kanna, then Machines, then Pair a Phone. Nothing goes through Kanna's servers: the phone and the machine check each other directly.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(K.muted)
-            if let error = store.pairError {
-                Text(error).multilineTextAlignment(.center).foregroundStyle(K.bad).padding(.top, 8)
+            if let cloud = store.cloud {
+                Text("Your machines, wherever you are").font(.system(size: 24, weight: .bold)).multilineTextAlignment(.center).padding(.top, 6)
+                Text("Sign in with the account you use on your Mac, and your machines are here. The phone checks each machine's sign-in itself.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(K.muted)
+                if let error = store.pairError ?? cloud.problem {
+                    Text(error).multilineTextAlignment(.center).foregroundStyle(K.bad).padding(.top, 8)
+                }
+                Spacer()
+                SignInWithAppleButton(.signIn) { cloud.prepareApple($0) } onCompletion: { result in
+                    Task { await cloud.finishApple(result) }
+                }
+                .signInWithAppleButtonStyle(scheme == .dark ? .white : .black)
+                .frame(height: 50)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .disabled(cloud.working)
+                .accessibilityIdentifier("cloud-apple")
+                PrimaryButton(title: "Pair with a code instead") { store.beginScan() }
+                    .accessibilityIdentifier("scan")
+            } else {
+                Text("Pair with one of your machines").font(.system(size: 24, weight: .bold)).multilineTextAlignment(.center).padding(.top, 6)
+                Text("On your Mac, open Kanna, then Machines, then Pair a Phone. Nothing goes through Kanna's servers: the phone and the machine check each other directly.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(K.muted)
+                if let error = store.pairError {
+                    Text(error).multilineTextAlignment(.center).foregroundStyle(K.bad).padding(.top, 8)
+                }
+                Spacer()
+                PrimaryButton(title: "Scan the code", primary: true) { store.beginScan() }
+                    .accessibilityIdentifier("scan")
             }
-            Spacer()
-            PrimaryButton(title: "Scan the code", primary: true) { store.beginScan() }
-                .accessibilityIdentifier("scan")
             Button("Try the demo") { demo(true) }
                 .font(.system(size: 15))
                 .padding(.vertical, 12)

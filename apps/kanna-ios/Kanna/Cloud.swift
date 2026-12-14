@@ -25,6 +25,8 @@ final class Cloud {
     @ObservationIgnored let service: String
     @ObservationIgnored private let name: () -> String
     @ObservationIgnored private var appleRandom: String?
+    @ObservationIgnored var onSignedIn: (() async -> Void)?
+    @ObservationIgnored var onSignedOut: (() -> Void)?
 
     static var configured: String? {
         (Bundle.main.object(forInfoDictionaryKey: "KannaCloud") as? String).flatMap { $0.hasPrefix("https://") ? $0 : nil }
@@ -38,8 +40,8 @@ final class Cloud {
     var key: String? { Keychain.read().flatMap(Rust.key) }
 
     private func call(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
-        guard let secret = Keychain.read() else {
-            throw Refused(code: "no_key", message: "Pair with one of your machines first: the phone signs in with the key it pairs with.")
+        guard let secret = Keychain.read() ?? Keychain.make() else {
+            throw Refused(code: "no_key", message: "This phone can't keep a key: set a passcode.")
         }
         var request: [String: Any] = ["secret": secret, "service": service, "method": method, "path": path]
         if let body { request["body"] = body }
@@ -67,8 +69,15 @@ final class Cloud {
         }
     }
 
+    func machines() async throws -> [String: Any] {
+        guard let secret = Keychain.read() else { throw Refused(code: "signed_out", message: "This phone isn't signed in.") }
+        let text = Rust.text(["secret": secret, "service": service])
+        return try await Task.detached { try Rust.cloudMachines(text) }.value
+    }
+
     func prepareApple(_ request: ASAuthorizationAppleIDRequest) {
         problem = nil
+        if Keychain.read() == nil { _ = Keychain.make() }
         guard let key else { return }
         var bytes = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return }
@@ -94,6 +103,7 @@ final class Cloud {
             do {
                 _ = try await call("POST", "/v1/signin", ["provider": "apple", "token": token, "random": random, "key": key, "name": name(), "kind": "phone"])
                 await refresh()
+                await onSignedIn?()
             } catch {
                 problem = Self.said(error)
             }
@@ -108,8 +118,10 @@ final class Cloud {
         do {
             _ = try await call("DELETE", "/v1/devices/\(key)")
             state = .signedOut
+            onSignedOut?()
         } catch let refused as Refused where refused.code == "signed_out" {
             state = .signedOut
+            onSignedOut?()
         } catch {
             problem = Self.said(error)
         }
