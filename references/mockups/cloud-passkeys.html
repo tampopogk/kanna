@@ -161,9 +161,12 @@ const A = {
 function addWay(kind,name,how){ if (!S.ways.some(w=>w.name===name && !w.removed)) S.ways.push({kind,name,how}); }
 function addDev(name,kind,proof){ if (!S.devices.some(d=>d.name===name)) S.devices.push({name,kind,proof}); }
 function act(fn,arg){ return `data-act="${fn}"${arg!==undefined?` data-arg="${arg}"`:""}`; }
-function wayRows(btn){
-  return S.ways.map((w,i)=>`<div class="row"><span class="key">${w.kind==="apple"?"":"🔑"}</span><div class="main"><div class="name">${esc(w.name)}${w.removed?'<span class="badge">removed</span>':""}</div><div class="meta">${esc(w.how)}</div></div>${w.removed?"":`<button class="danger" ${act("removeWay",i)}>Remove</button>`}</div>`).join("") +
-    `<button ${act(btn)}>Add a passkey…</button>`;
+function waySummary(){
+  const live = S.ways.filter(w=>!w.removed);
+  const apple = live.some(w=>w.kind==="apple") ? ["Apple"] : [];
+  const keys = live.filter(w=>w.kind==="passkey").length;
+  const parts = [...apple, ...(keys ? [keys===1 ? "a passkey" : `${keys} passkeys`] : [])];
+  return parts.length ? `Signed in with ${parts.join(" and ")}` : "No way in left: add a passkey";
 }
 function devRows(){
   return S.devices.map(d=>{
@@ -181,7 +184,7 @@ function renderMac(){
   if (S.mac==="out" && !S.macSheet) h += `<div class="card"><p>Sign in to pair this Mac with your other devices, from anywhere.</p><button class="primary" ${act("macSignIn")}>Sign in…</button></div>`;
   if (S.macSheet==="page" || S.macSheet==="pick") h += `<div class="sheet"><h3>ASWebAuthenticationSession · cloud.kanna.build/link</h3>${linkPage()}</div>`;
   if (S.mac==="in") {
-    h += `<div class="card"><p>Signed in · <span class="muted">account 4f1c…</span></p></div></div><div class="group"><div class="grouphead"><b>Devices</b></div>${devRows()}</div><div class="group"><div class="grouphead"><b>Ways in</b><span>a device you trust adds one; each daemon checks the device's signature</span></div>${wayRows("macAdd")}`;
+    h += `<div class="card"><p>Signed in · <span class="muted">account 4f1c…</span></p></div></div><div class="group"><div class="grouphead"><b>Devices</b></div>${devRows()}</div><div class="group"><div class="grouphead"><b>Ways in</b><span>a device you trust adds one; each daemon checks the device's signature</span></div><div class="row"><div class="main"><div class="name">${esc(waySummary())}</div><div class="meta">kanna cloud lists them; remove one there or on the phone</div></div><button ${act("macAdd")}>Add a Passkey…</button></div>`;
     if (S.macSheet==="add") h += `<div class="sheet"><h3>Add a passkey</h3><p class="muted">Safari's sheet on cloud.kanna.build: save a passkey for Kanna Cloud in iCloud Keychain. mbp signs the new passkey with its device key, so your other devices accept it.</p><div class="acts"><button ${act("cancel")}>Cancel</button><button class="primary" ${act("macAddDone")}>Continue with Touch ID</button></div></div>`;
   }
   h += `</div>`;
