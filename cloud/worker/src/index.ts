@@ -11,6 +11,8 @@ import {
 } from "./identity.ts";
 import * as links from "./links.ts";
 import * as pages from "./pages.ts";
+import * as passkeys from "./passkeys.ts";
+import { assertionOf, registrationOf } from "./webauthn.ts";
 import { remoteOf } from "./remote.ts";
 import { check, failed } from "./sign.ts";
 
@@ -131,13 +133,17 @@ async function identify(
 				);
 			}
 			const audiences = env.APPLE_AUDIENCES.split(",").filter(Boolean);
-			return verifyAppleToken(
+			const identity = await verifyAppleToken(
 				body.token,
 				audiences,
 				await appleNonce(key, body.random),
 				now,
 				fetchAppleKeys,
 			);
+			return {
+				...identity,
+				proof: JSON.stringify({ type: "apple", token: body.token, random: body.random }),
+			};
 		}
 		case "test": {
 			if (!testing(url) || typeof body.token !== "string") {
@@ -242,6 +248,7 @@ async function api(request: Request, url: URL): Promise<Response> {
 			account: who.account,
 			me: who.key,
 			identities: await accounts.identities(env.DB, who.account!),
+			passkeys: await accounts.passkeys(env.DB, who.account!),
 			devices: await accounts.devices(env.DB, who.account!),
 		});
 	}
@@ -252,7 +259,69 @@ async function api(request: Request, url: URL): Promise<Response> {
 		}
 		await accounts.report(env.DB, who.key, accounts.where(who.body), now);
 		const devices = await accounts.devices(env.DB, who.account!);
-		return json({ account: who.account, devices: devices.filter((d) => d.key !== who.key) });
+		return json({
+			account: who.account,
+			identities: await accounts.identities(env.DB, who.account!),
+			passkeys: await accounts.passkeys(env.DB, who.account!),
+			devices: devices.filter((d) => d.key !== who.key),
+		});
+	}
+	if (path === "/v1/passkey/begin" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const issued = await passkeys.issue(env.DB, who.key, "get", now);
+		return json({ rpId: url.hostname, ...issued });
+	}
+	if (path === "/v1/passkey/finish" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const device = accounts.newDevice(who.body, who.key);
+		const identity = await passkeys.signIn(
+			env.DB,
+			who.key,
+			(who.body as { r?: unknown }).r,
+			assertionOf(who.body),
+			passkeys.relying(url),
+			now,
+		);
+		const account = await accounts.join(env.DB, identity, device, now);
+		return json({ account, identity: accounts.label(identity) });
+	}
+	if (path === "/v1/passkey/new" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const begun = await passkeys.begin(env.DB, who.key, who.account, now);
+		return json({ rpId: url.hostname, ...begun });
+	}
+	if (path === "/v1/passkey/add" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const added = await passkeys.add(
+			env.DB,
+			who.key,
+			who.account,
+			who.body as object,
+			registrationOf(who.body),
+			passkeys.relying(url),
+			now,
+		);
+		return json(added);
+	}
+	if (path === "/v1/passkey/remove" && request.method === "POST") {
+		const who = await signed(request, true);
+		if (who instanceof Response) {
+			return who;
+		}
+		await passkeys.remove(env.DB, who.key, who.account!, who.body as object, now);
+		return json({ removed: (who.body as { credential: string }).credential });
 	}
 	const removing = path.match(/^\/v1\/devices\/([0-9a-f]{64})$/);
 	if (removing && request.method === "DELETE") {
