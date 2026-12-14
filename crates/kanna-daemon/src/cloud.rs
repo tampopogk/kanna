@@ -1,12 +1,13 @@
 use kanna_mux::json::{json, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
 use kanna_net::Failure;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const COMMAND: &str = "cloud";
 const REPORT_EVERY: Duration = Duration::from_secs(60);
@@ -43,6 +44,12 @@ pub struct Link {
     reporting: Arc<Mutex<bool>>,
     machines: Machines,
     dev: bool,
+    apps: RefCell<BTreeMap<String, Value>>,
+    refused: Arc<Mutex<Vec<Value>>>,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
 pub fn annotate(reply: &Value, account: &kanna_net::cloud::Account, me: &str, name: &dyn Fn(&str) -> Option<String>) -> Value {
@@ -112,7 +119,7 @@ fn kind() -> &'static str {
 
 impl Link {
     pub fn new(url: Located, call: Call, whereabouts: Whereabouts, machines: Machines, dev: bool) -> Rc<Link> {
-        Rc::new(Link { url, call, whereabouts, known: Arc::new(Mutex::new(Joined::Unknown)), reported: Cell::new(None), reporting: Arc::default(), machines, dev })
+        Rc::new(Link { url, call, whereabouts, known: Arc::new(Mutex::new(Joined::Unknown)), reported: Cell::new(None), reporting: Arc::default(), machines, dev, apps: RefCell::default(), refused: Arc::default() })
     }
 
     fn vouched(&self, url: &str, sign: Value, mut body: Value) -> Result<Value, Failure> {
@@ -149,6 +156,31 @@ impl Link {
         core.add_command(COMMAND, Rc::new(move |args, responder| link.local(args, responder)));
     }
 
+    fn take_app(&self, claim: &Value, now: u64) -> Result<usize, Failure> {
+        let here = (self.whereabouts)().ok_or_else(|| Failure::new("unavailable", "this daemon has no endpoint"))?;
+        let (key, time) = kanna_net::app_claim::check(claim, here["key"].as_str().unwrap_or_default())?;
+        if time > now + 120 || time + kanna_net::app_claim::DAYS * 86400 <= now {
+            return Err(Failure::new("app_clock", "the app's claim isn't dated now: check the clock"));
+        }
+        let mut apps = self.apps.borrow_mut();
+        if apps.get(&key).is_some_and(|held| held["time"].as_u64() >= Some(time)) {
+            return Ok(apps.len());
+        }
+        if !apps.contains_key(&key) && apps.len() >= kanna_net::app_claim::MAX {
+            let oldest = apps.iter().min_by_key(|(_, held)| held["time"].as_u64()).map(|(key, _)| key.clone());
+            oldest.and_then(|key| apps.remove(&key));
+        }
+        apps.insert(key, claim.clone());
+        self.reported.set(None);
+        Ok(apps.len())
+    }
+
+    fn apps(&self, now: u64) -> Vec<Value> {
+        let mut apps = self.apps.borrow_mut();
+        apps.retain(|_, held| held["time"].as_u64().is_some_and(|time| time + kanna_net::app_claim::DAYS * 86400 > now));
+        apps.values().cloned().collect()
+    }
+
     pub fn report(&self) {
         let Some(url) = (self.url)() else { return };
         let nudged = NUDGED.load(Ordering::Relaxed) && self.joined() != Joined::No && self.reported.get().is_none_or(|at| at.elapsed() >= NUDGE_GAP);
@@ -167,11 +199,21 @@ impl Link {
         self.reported.set(Some(Instant::now()));
         let addrs: Vec<Value> = here["addrs"].as_array().into_iter().flatten().take(MAX_ADDRS).cloned().collect();
         let relay = here["relay"].as_str().filter(|r| r.starts_with("https://")).map(String::from);
-        let (known, reporting) = (self.known.clone(), self.reporting.clone());
-        self.ask(&url, "POST", "/v1/where", Some(json!({ "relay": relay, "addrs": addrs })), Box::new(move |reply| {
+        let (known, reporting, refused) = (self.known.clone(), self.reporting.clone(), self.refused.clone());
+        self.ask(&url, "POST", "/v1/where", Some(json!({ "relay": relay, "addrs": addrs, "apps": self.apps(now()) })), Box::new(move |reply| {
             *reporting.lock().unwrap_or_else(|p| p.into_inner()) = false;
             match reply {
-                Ok(_) => set(&known, Joined::Yes),
+                Ok(reply) => {
+                    set(&known, Joined::Yes);
+                    let now = reply["apps_refused"].as_array().cloned().unwrap_or_default();
+                    let mut before = refused.lock().unwrap_or_else(|p| p.into_inner());
+                    if *before != now {
+                        for app in &now {
+                            log!("kanna-daemon: Kanna Cloud won't let the app {} onto Kanna's relay: {} [{}]", app["key"].as_str().unwrap_or("?"), app["message"].as_str().unwrap_or_default(), app["error"].as_str().unwrap_or("failed"));
+                        }
+                        *before = now;
+                    }
+                }
                 Err(failure) if failure.code == "signed_out" => set(&known, Joined::No),
                 Err(failure) => log!("kanna-daemon: couldn't tell Kanna Cloud where this machine is: {}", failed(failure)),
             }
@@ -220,14 +262,19 @@ impl Link {
                 }));
                 self.reported.set(None);
             }
+            "app" => responder.reply(self.take_app(&args["claim"], now()).map(|held| Map::from_iter([("held".to_string(), json!(held))])).map_err(error)),
             "status" => {
                 let service = url.clone();
+                let refused = self.refused.lock().unwrap_or_else(|p| p.into_inner()).clone();
                 self.ask(&url, "GET", "/v1/account", None, Box::new(move |reply| {
                     let mut shown = match reply {
                         Ok(account) => {
                             set(&known, Joined::Yes);
                             let mut shown = object(account);
                             shown.insert("joined".into(), json!(true));
+                            if !refused.is_empty() {
+                                shown.insert("apps_refused".into(), json!(refused));
+                            }
                             shown
                         }
                         Err(failure) if failure.code == "signed_out" => {
@@ -319,7 +366,7 @@ impl Link {
                 };
                 (self.call)(&url, "POST", "/v1/passkey/remove".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, remove, leave, passkey_new, passkey_add or passkey_remove)")))),
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, app, remove, leave, passkey_new, passkey_add or passkey_remove)")))),
         }
     }
 }
@@ -327,6 +374,72 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn link(device: &str, reply: Value) -> (Rc<Link>, Asked) {
+        let asked = Asked::default();
+        let (seen, key) = (asked.clone(), device.to_string());
+        let call: Call = Box::new(move |_, _, path, body, done| {
+            seen.lock().unwrap().push((path, body.unwrap_or_default()));
+            done(Ok(reply.clone()));
+        });
+        (Link::new(Box::new(|| Some("http://127.0.0.1:8790".into())), call, Box::new(move || Some(json!({ "key": key, "name": "studio", "relay": null, "addrs": [] }))), None, false), asked)
+    }
+
+    fn secret(seed: u8) -> kanna_net::SecretKey {
+        kanna_net::SecretKey::from_bytes(&[seed; 32])
+    }
+
+    #[test]
+    fn an_apps_key_is_reported_only_with_its_own_signature_for_this_machine() {
+        let device = secret(1).public().to_string();
+        let (link, asked) = link(&device, json!({ "devices": [] }));
+        let (app, at) = (secret(2), now());
+        assert_eq!(link.take_app(&json!({ "key": app.public().to_string(), "time": at, "signature": "00".repeat(64) }), at).unwrap_err().code, "app_unproven");
+        assert_eq!(link.take_app(&kanna_net::app_claim::sign(&app, &secret(3).public().to_string(), at), at).unwrap_err().code, "app_unproven", "signed for another machine");
+        assert_eq!(link.take_app(&kanna_net::app_claim::sign(&app, &device, at + 3600), at).unwrap_err().code, "app_clock");
+        assert_eq!(link.take_app(&kanna_net::app_claim::sign(&app, &device, at - 31 * 86400), at).unwrap_err().code, "app_clock");
+        link.report();
+        assert_eq!(asked.lock().unwrap()[0].1["apps"], json!([]));
+        let claim = kanna_net::app_claim::sign(&app, &device, at);
+        assert_eq!(link.take_app(&claim, at).unwrap(), 1);
+        assert_eq!(link.take_app(&kanna_net::app_claim::sign(&app, &device, at - 60), at).unwrap(), 1);
+        link.report();
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[1].0, "/v1/where", "a new claim is reported at once, not at the next minute");
+        assert_eq!(asked[1].1["apps"], json!([claim]), "the newest claim of a key is the one kept");
+    }
+
+    #[test]
+    fn a_machine_holds_few_app_keys_and_drops_those_that_lapsed() {
+        let device = secret(1).public().to_string();
+        let (link, _) = link(&device, json!({ "devices": [] }));
+        let at = now();
+        for n in 0..kanna_net::app_claim::MAX as u8 + 2 {
+            link.take_app(&kanna_net::app_claim::sign(&secret(10 + n), &device, at - 100 + n as u64), at).unwrap();
+        }
+        let held = link.apps(at);
+        assert_eq!(held.len(), kanna_net::app_claim::MAX);
+        assert!(!held.iter().any(|claim| claim["key"] == secret(10).public().to_string().as_str()), "the oldest gives way");
+        assert_eq!(link.apps(at + 30 * 86400 - 95).len(), 4, "a claim lapses 30 days after it was signed");
+    }
+
+    #[test]
+    fn what_the_service_refuses_is_kept_for_kanna_cloud_to_show() {
+        let device = secret(1).public().to_string();
+        let refusal = json!([{ "key": secret(2).public().to_string(), "error": "app_elsewhere", "message": "the app's key is registered to a device on another Kanna Cloud account" }]);
+        let (link, _) = link(&device, json!({ "devices": [], "apps_refused": refusal }));
+        link.report();
+        assert_eq!(json!(*link.refused.lock().unwrap()), refusal);
+    }
+
+    #[test]
+    fn another_machine_cant_report_an_app_key_here() {
+        let asked = json!({ "id": 4, "cmd": "cloud", "args": { "action": "app", "claim": {} } });
+        assert_eq!(crate::machines::refuse_remote(&asked).unwrap()["error"]["code"], "local_only");
+        assert!(crate::machines::refuse_remote(&json!({ "id": 5, "cmd": "cloud", "args": { "action": "status" } })).is_none());
+    }
 
     #[test]
     fn only_a_dev_build_takes_the_service_from_your_own_config() {

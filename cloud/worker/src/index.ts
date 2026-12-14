@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import * as accounts from "./accounts.ts";
+import * as apps from "./apps.ts";
 import { random, same, sha256 } from "./bytes.ts";
 import {
 	appleNonce,
@@ -269,7 +270,10 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who instanceof Response) {
 			return who;
 		}
-		await accounts.report(env.DB, who.key, accounts.where(who.body), now);
+		const at = accounts.where(who.body);
+		const claims = apps.claims((who.body as { apps?: unknown } | null)?.apps);
+		await accounts.report(env.DB, who.key, at, now);
+		const refused = await apps.register(env.DB, who.key, who.account!, claims, now);
 		const devices = await accounts.devices(env.DB, who.account!);
 		return json({
 			account: who.account,
@@ -279,6 +283,7 @@ async function api(request: Request, url: URL): Promise<Response> {
 			devices: devices.filter((d) => d.key !== who.key),
 			removals: await accounts.removals(env.DB, who.account!),
 			relay: env.RELAY_URL || null,
+			apps_refused: refused,
 		});
 	}
 	if (path === "/v1/passkey/begin" && request.method === "POST") {

@@ -127,6 +127,9 @@ pub fn show(request: &Value, reply: &Value) -> String {
             if let Some(trust) = reply["trust"].as_str() {
                 out.push(format!("its devices can't be checked here: {trust}"));
             }
+            for app in reply["apps_refused"].as_array().into_iter().flatten() {
+                out.push(format!("Kanna's relay won't take this machine's app {}: {}", short(app["key"].as_str().unwrap_or("?")), app["message"].as_str().unwrap_or("refused")));
+            }
             let passkeys: Vec<&Value> = reply["passkeys"].as_array().into_iter().flatten().filter(|p| p["removed"].is_null()).collect();
             if !passkeys.is_empty() {
                 out.push(format!("{} passkey{}:", passkeys.len(), if passkeys.len() == 1 { "" } else { "s" }));
@@ -216,5 +219,13 @@ mod tests {
         assert_eq!(show(&json!({ "action": "remove" }), &json!({ "removed": "air", "told": true })), "air is off your Kanna Cloud account; your machines drop it now");
         assert_eq!(show(&json!({ "action": "status" }), &json!({ "joined": false })), "not on Kanna Cloud: kanna cloud join");
         assert!(show(&json!({ "action": "status" }), &json!({ "unreachable": "refused", "service": "http://127.0.0.1:1" })).contains("can't be reached"));
+    }
+
+    #[test]
+    fn an_app_key_the_service_refused_is_shown() {
+        let me = "a".repeat(64);
+        let reply = json!({ "joined": true, "me": me, "identities": [], "devices": [{ "key": me, "name": "studio", "kind": "mac" }], "apps_refused": [{ "key": "c".repeat(64), "error": "app_elsewhere", "message": "the app's key is registered to a device on another Kanna Cloud account" }] });
+        let shown = show(&json!({ "action": "status" }), &reply);
+        assert!(shown.contains("Kanna's relay won't take this machine's app cccccccccc: the app's key is registered to a device on another Kanna Cloud account"), "{shown}");
     }
 }
