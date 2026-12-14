@@ -1,6 +1,6 @@
 # Kanna Cloud: Passkeys
 
-**Status:** **approved** (14 Dec 2026), being built on branch `cloud-passkeys`, stacked on `cloud-sign-in` · **Part of:** [the service](cloud-service.md) (§5 passkeys, §11 items 2 and 7) · **Beside:** [signing in pairs your devices](cloud-pairing.md) (task "Signing in to Kanna Cloud pairs your machines and your phone"), whose daemons check each sign-in's proof · **Mockup:** [`cloud-passkeys.html`](../../references/mockups/cloud-passkeys.html)
+**Status:** **approved** (14 Dec 2026), built on branch `cloud-passkeys` but for the daemon's chain (§7), stacked on `cloud-sign-in` · **Part of:** [the service](cloud-service.md) (§5 passkeys, §11 items 2 and 7) · **Beside:** [signing in pairs your devices](cloud-pairing.md) (task "Signing in to Kanna Cloud pairs your machines and your phone"), whose daemons check each sign-in's proof · **Mockup:** [`cloud-passkeys.html`](../../references/mockups/cloud-passkeys.html)
 
 A passkey is Kanna Cloud's second way in, beside Apple. Like Apple's identity token, a passkey's signature is a proof the Worker carries but can't make: the passkey signs a challenge holding the new device's key, and each of your daemons checks that signature itself before it trusts the device. The phone signs natively; the link page signs for a machine with no app; a device already on the account adds a passkey, which is also how you get back into an account whose passkeys are gone.
 
@@ -20,7 +20,7 @@ A passkey is Kanna Cloud's second way in, beside Apple. Like Apple's identity to
 ## 1. What you see
 
 - **The phone's Kanna Cloud card:** *Sign in with Apple* and *Sign in with a passkey*. The passkey button shows iOS's own sheet: your Kanna passkeys from iCloud Keychain (or a password manager's), and *Use a passkey from another device* (a QR code, for one on an Android phone or a security key).
-- **Signed in, on the phone and the Mac:** a *Ways in* list under the account's devices: *Apple* (if the account has it) and each passkey by name and when it was added, with *Add a passkey* and *Remove*.
+- **Signed in, on the phone:** a *Ways in* list under the account's devices: *Apple* (if the account has it) and each passkey by name, with *Add a passkey* and *Remove*. **On the Mac:** the Machines page says how the account signs in (*Apple and 2 passkeys*), with *Add a Passkey…*; `kanna cloud` lists them and removes one.
 - **The link page** (a Linux machine's code, or the Mac app's sheet): *Sign in with a passkey* below *Sign in with Apple*; the browser shows its passkey sheet.
 - **A new account by passkey:** on a device that isn't signed in, *Sign in with a passkey* offers to make one when you have none (*Create a Kanna passkey*), which makes an account whose only way in is that passkey.
 
@@ -74,50 +74,52 @@ A daemon can only check a passkey it knows belongs to the account. The account's
 
 ## 5. Adding a passkey, and recovery
 
-- **From a device on the account:** *Add a passkey* on the phone or the Mac, or `kanna cloud passkey add` on a machine (which prints a link to open in a browser, as `join` does). The device asks `/v1/passkey/new` (signed), makes the credential with `navigator.credentials.create` or `ASAuthorizationPlatformPublicKeyCredentialProvider.createCredentialRegistrationRequest`, and sends its public key to the Worker with the `kanna/cloud/way/1` statement signed by its own device key. Attestation is `none`: the device's signature is the proof, not the authenticator's maker.
-- **Its name** is the device it was made on and the date (`iPhone, 13 Dec`), which you can rename.
+- **From a device on the account:** *Add a passkey* on the phone (natively) or *Add a Passkey…* on the Mac's Machines page (on the Worker's page, in a web sheet). The device asks `/v1/passkey/new` (signed) for a challenge holding its own key, the authenticator makes the credential, and the device reads the registration itself (`kanna_net::cloud_proof::read_registration`): only if its client data's challenge holds the device's key does the device sign the `kanna/cloud/way/1` statement over the credential and its public key and send both to `/v1/passkey/add`. On the Mac, the page hands the registration back to the app on `kanna-cloud://passkey`, which the app gives its daemon; the registration is public, so a harmful app that caught it could do nothing with it. Attestation is `none`: the device's signature is the proof, not the authenticator's maker. A machine with no app adds none: add it from the phone or a Mac.
+- **Its name** is the device it was made on and the date (`iPhone, 13 Dec`). Renaming waits.
 - **Recovery:** a passkey lost (a new Apple ID, a password manager left behind) is replaced from any device still on the account: add a new one there. Signed in with Apple, Apple's own recovery gets you back. With no device left and no way in that still works, the account can't be recovered, by design: anything that could recover it could be used by whoever controls the Worker. You make a new account and sign your devices in again.
-- **A new account by passkey** (§9 item 1) has the passkey as its only way in until you add Apple or another passkey from a device on it.
+- **A new account by passkey** (§9 item 1) has the passkey as its only way in until you add another from a device on it. Making it asks twice, once to make the passkey and once to sign in with it: a registration with `none` attestation isn't signed by the passkey, so the device's proof is the sign-in that follows. Adding Apple to a passkey account waits.
 
 ## 6. The Worker
 
 | Request | Does |
 |---|---|
-| `POST /v1/passkey/begin {key, name, kind}` (signed) | options for `get`: rpId, R; R kept 5 minutes against the key |
-| `POST /v1/passkey/finish {assertion}` (signed) | checks it, as §2 and the counter rule of WebAuthn, finds the account by `userHandle` and credential ID; the device joins with the assertion as its proof |
-| `POST /v1/passkey/new` (signed, a device on an account) | options for `create`: rpId, the account's `userHandle`, R, the credentials it already has (`excludeCredentials`) |
-| `POST /v1/passkey/new` (signed, a key on no account) | the same for a new account (§9 item 1) |
-| `POST /v1/passkey/add {attestation, statement}` (signed) | stores the credential (ID, COSE public key, name, added by) and its statement; on a key with no account, makes the account and joins the key, its proof the registration's own client data, whose challenge holds the key |
-| `DELETE /v1/passkeys/ID {statement}` (signed, a device on the account) | removes it, keeping the statement |
-| `POST /v1/link/passkey`, `GET /link/passkey` | the link page's begin and finish, for a link's device key |
+| `POST /v1/passkey/begin {key, name, kind}` (signed) | options for `get`: rpId, the challenge, R; R kept 5 minutes against the key, used once |
+| `POST /v1/passkey/finish {key, name, kind, r, credential, clientDataJSON, authenticatorData, signature, userHandle}` (signed) | checks the assertion as §2, finds the account by the credential (and its `userHandle`); the device joins with the assertion as its proof |
+| `POST /v1/passkey/new {key, app?}` (signed) | options for `create`: rpId, the challenge, R, the account's `handle`, its live credentials (`exclude`), and `made` when the key is on no account, which makes a new one; with `app`, a `start` page and the `kanna-cloud` callback |
+| `POST /v1/passkey/add {r, clientDataJSON, attestationObject, name, signature?}` (signed) | checks the registration and stores the credential; on an account it needs the device's `kanna/cloud/way/1` signature; for a new account it makes the account, and the passkey is its root, with no statement |
+| `POST /v1/passkey/remove {credential, signature}` (signed, a device on the account) | marks it removed, keeping the `kanna/cloud/way-removed/1` statement |
+| `GET /link/passkey`, `POST /link/passkey` | the link page signs in with a passkey for the link's device key, then finishes as Apple does (the confirm page, or the app's proof) |
+| `GET /link/passkey/new`, `POST /link/passkey/made` | the link page makes a passkey for a new account, then signs in with it |
+| `GET /link/passkey/add`, `POST /link/passkey/add` | the app's page that makes a passkey and hands the registration back on `kanna-cloud://passkey` |
 
-- **Storage:** a `passkeys` table (credential ID, account, public key, name, added by, added, removed) and a `proof` column on `devices` (the sign-in's proof as JSON) and on `identities` and `passkeys` (the statement that added it). Signing in with Apple stores its token as the device's proof, which the pairing task needs too.
+`/v1/account` and `/v1/where` list `passkeys` (credential, COSE public key, alg, name, added by, statement, removed, removed by, its statement) and each device's `proof`. Signing in with Apple natively keeps Apple's token and random as the device's proof, which your other devices check against Apple's keys: it goes only to the account's devices, expires in ten minutes, and its nonce binds it to the device's key.
+
+- **Storage** (`migrations/0005_passkeys.sql`): a `passkeys` table (credential, account, public key, alg, name, added by, added, statement, removed, removed by, its statement), `passkey_challenges` (R, key, purpose, the account and handle it's for, expires), an account's `handle`, and a device's `proof`.
+- **Algorithms:** ES256 and Ed25519. Apple's passkeys are ES256; RS256 (some Windows Hello keys) isn't taken, and Chromium warns that a page leaves it out.
 - **Parsing:** the attestation object's CBOR and the COSE key are read with a small decoder in `cloud/worker/src/webauthn.ts` (only maps, byte and text strings, integers), as SimpleWebAuthn's own server does, rather than its whole package: the Worker needs only `none` attestation and two algorithms.
-- **Page security:** the link page's CSP gains `script-src` for one inline script by hash, which calls `navigator.credentials` and posts the result; the page has no other script.
+- **Page security:** the passkey pages' CSP allows one inline script by its hash (`pages.ts`, `PASSKEY_SCRIPT`), which calls `navigator.credentials` on a press and posts the result in a form; the pages have no other script.
 
 ## 7. The daemon
 
-- **Checking a proof:** `kanna_net::cloud_proof` (shared with the pairing task's Apple check) verifies an assertion as §2 says: `p256` for ES256, `ed25519-dalek` for Ed25519, `ciborium` for the COSE key. Test vectors in `cloud/worker/test/passkey-vectors.json`, made by a software authenticator in the Worker's tests, keep the Rust and TypeScript sides agreeing byte for byte, as `vectors.json` does for request signatures.
-- **The chain** (§3) lives with the account's devices in the pairing task's `State`: ways in, each with how it was learned; devices, each with its proof and whether it checked out. A device whose proof doesn't check out is listed as *unverified* and let in nowhere.
-- **`kanna cloud passkey add|list|remove`** and the `cloud` command's `passkey` actions, for the CLI and the Mac app.
+- **Checking a proof:** `kanna_net::cloud_proof::check_passkey` verifies an assertion as §2 says, with `ring` (already in the tree through rustls) for ES256 and Ed25519 and a small CBOR reader for the COSE key. `cloud/worker/test/passkey-vectors.json` is a real assertion Chromium's virtual authenticator made on the link page of a local Worker; the Worker's tests and `cloud_proof`'s both check it.
+- **Vouching:** `kanna_net::worker::Service::vouch` signs a `way` statement only for a registration made for its own key, and a `way-removed` statement; the daemon's `cloud` actions `passkey_new`, `passkey_add` and `passkey_remove` and the phone's `kanna_phone_cloud` (`sign`) use it.
+- **The chain** (§3) lives with the account's devices in the pairing task's `State`: ways in, each with how it was learned; devices, each with its proof and whether it checked out. A device whose proof doesn't check out is listed as *unverified* and let in nowhere. **Not built yet:** it comes once `cloud-pairs-devices` merges into this branch (§9 item 2).
+- **The CLI:** `kanna cloud` lists the account's passkeys; `kanna cloud passkey remove NAME` takes one off by its name or the start of its ID.
 
 ## 8. Build steps and tests
 
-Integration first: an e2e scenario against a local Worker, failing, then each step makes more of it pass.
-
-1. **`cloud_passkey`, failing:** in `scripts/e2e/cloud.sh`, a private daemon signs in with a test account, adds a passkey made by a software authenticator (a small Node script with Web Crypto standing in for the browser), a second daemon signs in with that passkey on the link page's API, and each lists the other.
-2. **The Worker:** `webauthn.ts`, the requests, the tables; Vitest with the software authenticator, including a wrong origin, a wrong RP ID, a challenge for another key, a reused R, a removed passkey.
-3. **The proof in Rust:** `cloud_proof`'s passkey check against `passkey-vectors.json`.
-4. **The chain on the daemon,** in the pairing task's `State`.
-5. **The link page's passkey button** and `kanna cloud passkey add`.
-6. **The phone:** sign in and add natively; tried by hand on a real phone, since the simulator has no iCloud Keychain passkeys.
-7. **The Mac app's Ways in list.**
+1. **The Worker** (built): `webauthn.ts`, `passkeys.ts`, the requests and tables; Vitest with a software authenticator (`test/authenticator.ts`): a new account, a second device, a wrong origin, RP ID or user check, a challenge for another key, a reused R, a passkey on no account, adding with and without the device's signature, removing.
+2. **The link page** (built): sign in and make a new account with a passkey, by code and from the apps; tried in Chromium with a virtual authenticator against a local Worker.
+3. **The proof in Rust** (built): `cloud_proof` against `passkey-vectors.json`, and refusing another key, RP, origin or a changed signature.
+4. **The phone** (built, compiled): sign in, make a new account, add and remove natively (`Passkeys.swift`, `Cloud.swift`). **To try by hand** on a real phone: the simulator has no iCloud Keychain passkeys.
+5. **The Mac** (built): the Machines page counts the account's passkeys and adds one on the Worker's page; its sign-in sheet already offers the passkey.
+6. **The chain on the daemon:** next, on `cloud-pairs-devices`.
 
 | e2e (`scripts/e2e/cloud.sh`) | Shows |
 |---|---|
-| `cloud_passkey` | a passkey added from one daemon signs a second in; each trusts the other |
-| `cloud_passkey_forged` | a device the Worker lists with no proof, or a proof for another key, is *unverified* and refused |
-| `cloud_passkey_recover` | the account's passkey removed; a device on it adds a new one, which signs a third daemon in |
+| `cloud_passkey` (built) | a daemon adds a passkey a stand-in browser made (`test/stand-in.ts`) and won't vouch for one made for another challenge; a second device signs in with it and carries its assertion as proof; once removed, it signs nobody in |
+| `cloud_passkey_forged` (with the chain) | a device the Worker lists with no proof, or a proof for another key, is *unverified* and refused |
+| `cloud_passkey_recover` (with the chain) | the account's passkey removed; a device on it adds a new one, which signs a third daemon in, and each trusts the others |
 
 ## 9. Decisions for the user
 
