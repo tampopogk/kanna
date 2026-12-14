@@ -1,6 +1,6 @@
 # Kanna Cloud: Passkeys
 
-**Status:** **proposed** (13 Dec 2026), for the user's review before it's built, on branch `cloud-passkeys`, stacked on `cloud-sign-in` · **Part of:** [the service](cloud-service.md) (§5 passkeys, §11 items 2 and 7) · **Beside:** [signing in pairs your devices](cloud-pairing.md) (task "Signing in to Kanna Cloud pairs your machines and your phone"), whose daemons check each sign-in's proof · **Mockup:** [`cloud-passkeys.html`](../../references/mockups/cloud-passkeys.html)
+**Status:** **approved** (14 Dec 2026), being built on branch `cloud-passkeys`, stacked on `cloud-sign-in` · **Part of:** [the service](cloud-service.md) (§5 passkeys, §11 items 2 and 7) · **Beside:** [signing in pairs your devices](cloud-pairing.md) (task "Signing in to Kanna Cloud pairs your machines and your phone"), whose daemons check each sign-in's proof · **Mockup:** [`cloud-passkeys.html`](../../references/mockups/cloud-passkeys.html)
 
 A passkey is Kanna Cloud's second way in, beside Apple. Like Apple's identity token, a passkey's signature is a proof the Worker carries but can't make: the passkey signs a challenge holding the new device's key, and each of your daemons checks that signature itself before it trusts the device. The phone signs natively; the link page signs for a machine with no app; a device already on the account adds a passkey, which is also how you get back into an account whose passkeys are gone.
 
@@ -121,9 +121,9 @@ Integration first: an e2e scenario against a local Worker, failing, then each st
 
 ## 9. Decisions for the user
 
-1. **A new account by passkey alone:** recommended yes: someone with no Apple ID on a Linux machine, or who'd rather not use Apple, can still have an account; the passkey is the account's root. The other way, a passkey is only ever added to an account made with Apple. **Open.**
-2. **Stacking:** the chain (§3, §7) lives in the pairing task's `State` and the Apple check it's writing, so this branch's daemon side stacks on `cloud-pairs-devices`, and the Worker and phone sides could start now on `cloud-sign-in`. Recommended: build the Worker, the link page and the phone here first, then merge `cloud-pairs-devices` in for the daemon's chain. **Open.**
-3. **Where the proof format is decided:** §2 and §3's statements are a format both tasks use. Recommended: this spec defines it, and the pairing task's spec links here for the passkey half. **Open.**
+1. **A new account by passkey alone:** recommended yes: someone with no Apple ID on a Linux machine, or who'd rather not use Apple, can still have an account; the passkey is the account's root. The other way, a passkey is only ever added to an account made with Apple. **Decided** by the user, 14 Dec 2026: yes.
+2. **Stacking:** the chain (§3, §7) lives in the pairing task's `State` and the Apple check it's writing, so this branch's daemon side stacks on `cloud-pairs-devices`, and the Worker and phone sides could start now on `cloud-sign-in`. Recommended: build the Worker, the link page and the phone here first, then merge `cloud-pairs-devices` in for the daemon's chain. **Decided** by the user, 14 Dec 2026, as recommended.
+3. **Where the proof format is decided:** §2 and §3's statements are a format both tasks use. Recommended: this spec defines it, and the pairing task's spec links here for the passkey half. **Decided** by the user, 14 Dec 2026, as recommended.
 
 ## 10. Rejected
 
