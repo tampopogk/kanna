@@ -80,6 +80,20 @@ A repo has one planner machine for the phone. It holds the chat, the quiz and St
 - **The Mac sees everything:** the messages and the `kanna phone` commands are in the planner's terminal. What you type at the Mac doesn't go to the phone.
 - **Agents that take messages:** Claude and Codex, [as for every message](agent-messaging.md#1-sending). Another agent as planner shows a *can't take messages* line.
 
+**Where it opens.** A chat's useful end is the newest message, so the chat goes there wherever iOS would go to the top of a list:
+
+| You | The chat |
+|---|---|
+| Tap the Chat tab while it shows | Scrolls to the latest message, animated |
+| Switch to the Chat tab from another | Opens at the latest message: it doesn't keep your place, and what arrived while you were away shows |
+| Switch repo | Opens at that repo's latest message |
+| A new item arrives | Scrolls to it, as before |
+| Tap the status bar | Goes to the top, the oldest message, as everywhere in iOS: the one quick way back to the start, since everything else goes to the end |
+
+- **A task's conversation** ([its page](mobile-shelf.md#3-what-a-task-says)) opens at its latest message when it has a thread. Tapping the Shelf tab there goes back to the Shelf, which iOS does for every tab with pages, and the Shelf's list is read from the top. The status bar goes to the top there too.
+- **No other list on the phone** is read from the bottom.
+- **There's no jump-to-latest button:** the Chat tab is it.
+
 ## 4. A planner with no window
 
 Today a planner lives in a Desk window, and the app asks for it. The phone needs one with Kanna.app closed.
@@ -119,7 +133,7 @@ stateDiagram-v2
 | `message` | → `messages.id`, for `me` |
 | `doc` | The text, choices and the choice made, or the card's lines and commit |
 
-**Tests:** e2e `phone_chat` on a private instance with the mock agent as claude and as codex: a headless phone sends with the planner busy, idle and absent; the reply arrives through `kanna phone`; a resend delivers once; a task agent is refused; a silent turn is nudged once; a windowless planner is adopted by a Desk and goes windowless again; a windowless planner whose keeper died is replaced by the next message. e2e `desk_planner_keeper_lost`: a Desk gets a new planner after the same.
+**Tests:** e2e `phone_chat` on a private instance with the mock agent as claude and as codex: a headless phone sends with the planner busy, idle and absent; the reply arrives through `kanna phone`; a resend delivers once; a task agent is refused; a silent turn is nudged once; a windowless planner is adopted by a Desk and goes windowless again; a windowless planner whose keeper died is replaced by the next message. e2e `desk_planner_keeper_lost`: a Desk gets a new planner after the same. `FlowTests` `testTappingTheChatTabShowsTheLatestMessage`: in a long chat scrolled to the top, tapping the Chat tab, or leaving it for the Shelf and coming back, shows the last message.
 
 ## 6. Rejected
 

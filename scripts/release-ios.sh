@@ -251,7 +251,9 @@ run_build() {
   mkdir -p "$dist"
   (cd "$src" && KANNA_VERSION="$full" scripts/build-ios-ffi.sh release) >"$dist/ffi.log" 2>&1 || fail "the Rust library didn't build: $dist/ffi.log"
   (cd "$src/apps/kanna-ios" && xcodegen generate --quiet) || fail "xcodegen failed"
-  (cd "$src/apps/kanna-ios" && KANNA_VERSION="$full" xcodebuild archive -project Kanna.xcodeproj -scheme Kanna -configuration Release \
+  cloud="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("production", ""))' "$src/crates/kanna-build/cloud.json")" || fail "crates/kanna-build/cloud.json isn't JSON"
+  echo "    Kanna Cloud: ${cloud:-none}"
+  (cd "$src/apps/kanna-ios" && KANNA_VERSION="$full" xcodebuild archive -project Kanna.xcodeproj -scheme Kanna -configuration Release KANNA_CLOUD="$cloud" \
     -destination 'generic/platform=iOS' -archivePath "$dist/Kanna.xcarchive" -allowProvisioningUpdates ${flags[@]+"${flags[@]}"}) >"$dist/archive.log" 2>&1 ||
     fail "the archive failed: $dist/archive.log"
 

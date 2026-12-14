@@ -1,6 +1,5 @@
 use crate::log::PeerLog;
 use crate::pair::{hello_a, hello_b, pake_bytes, pake_hex, Offer, Party, Role};
-use crate::voucher::{self, Voucher};
 use crate::{bonjour, phone, protocol};
 use crate::{is_key, relay_mode, relay_url, Refused, Relay, ALPN, KINDS};
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
@@ -120,29 +119,6 @@ pub(crate) struct State {
     nearby: BTreeMap<String, Nearby>,
     conns: HashMap<String, Connection>,
     pub(crate) releases: HashMap<String, Value>,
-    vouched: BTreeMap<String, Vouched>,
-    tenant: Option<Tenant>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Vouched {
-    voucher: Value,
-    pinned: String,
-    task: String,
-    name: String,
-    expires: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Tenant {
-    task: String,
-    devices: Vec<String>,
-}
-
-const VOUCHED_KINDS: &[&str] = &["sync", "transfer"];
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 #[derive(Clone, Default)]
@@ -193,13 +169,7 @@ impl Node {
         if let Some(relay) = &relay {
             endpoint.insert_relay(relay.url.clone(), relay.config()).await;
         }
-        let vouched = saved["vouched"].as_object().map(|m| m.iter().filter_map(|(key, v)| {
-            let pinned = v["pinned"].as_str()?.to_string();
-            let Voucher { task, expires, .. } = voucher::check(&v["voucher"], &pinned, 0).ok()?;
-            Some((key.clone(), Vouched { voucher: v["voucher"].clone(), pinned, task, name: v["name"].as_str()?.to_string(), expires }))
-        }).collect()).unwrap_or_default();
-        let tenant = saved["tenant"]["task"].as_str().map(|task| Tenant { task: task.to_string(), devices: strings(&saved["tenant"]["devices"]) });
-        let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), releases: HashMap::new(), vouched, tenant };
+        let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), releases: HashMap::new() };
         let node = Node(Arc::new(Inner { endpoint, secret: config.secret, host, capabilities: config.capabilities, release: config.release, state: Mutex::new(state), outcome: watch::channel(None).0, revoked: watch::channel(0).0, bonjour: Mutex::new(None) }));
         if config.mdns {
             node.discover();
@@ -269,13 +239,6 @@ impl Node {
             saved["anchor"] = log.anchor().clone();
             saved["entries"] = json!(log.entries());
         }
-        if !state.vouched.is_empty() {
-            let vouched: serde_json::Map<String, Value> = state.vouched.iter().map(|(key, v)| (key.clone(), json!({ "voucher": v.voucher, "pinned": v.pinned, "name": v.name }))).collect();
-            saved["vouched"] = Value::Object(vouched);
-        }
-        if let Some(tenant) = &state.tenant {
-            saved["tenant"] = json!({ "task": tenant.task, "devices": tenant.devices });
-        }
         saved
     }
 
@@ -341,22 +304,20 @@ impl Node {
         let nearby: Vec<Value> = state.nearby.iter().map(|(key, n)| json!({ "key": key, "addrs": n.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "pairing": n.pairing })).collect();
         let offer = state.offer.as_ref().filter(|o| !o.used && Instant::now() < o.expires).map(|o| json!({ "code": o.code, "expires_in": o.expires.saturating_duration_since(Instant::now()).as_secs() }));
         let addrs: Vec<String> = self.0.endpoint.addr().ip_addrs().map(|a| a.to_string()).collect();
-        let cloud: Vec<Value> = state.vouched.iter().map(|(key, v)| {
-            let conn = state.conns.get(key).filter(|c| c.close_reason().is_none());
-            let path = conn.and_then(|c| c.paths().iter().find(|p| p.is_selected()).map(|p| if p.is_ip() { "direct" } else { "relay" }));
-            json!({ "name": v.name, "key": key, "task": v.task, "addrs": state.addrs.get(key).cloned().unwrap_or_default(), "path": path, "expires": v.expires })
-        }).collect();
+        let homes = iroh::Watcher::get(&mut self.0.endpoint.home_relay_status());
+        let relay_connected = homes.iter().any(|home| home.is_connected());
+        let relay_denied = homes.iter().find_map(|home| home.auth_denied_reason().map(String::from));
         json!({
             "name": state.name,
             "key": me,
             "port": state.port,
-            "cloud": cloud,
-            "tenant": state.tenant.as_ref().map(|t| json!({ "task": t.task, "devices": t.devices })),
             "release": self.0.release,
             "addrs": addrs,
             "relay": state.relay.as_ref().map(|r| r.url.to_string()),
             "relay_token": state.relay.as_ref().is_some_and(|r| r.token.is_some()),
             "home_relay": self.0.endpoint.addr().relay_urls().next().map(|r| r.to_string()),
+            "relay_connected": relay_connected,
+            "relay_denied": relay_denied,
             "paired": state.log.is_some(),
             "log": state.log.as_ref().map(|l| l.id().to_string()),
             "broken": state.broken,
@@ -383,46 +344,8 @@ impl Node {
         Ok(json!({ "name": name }))
     }
 
-    pub fn vouch(&self, pinned: &str, voucher: &Value, name: &str, addrs: &[String]) -> Result<Value, Failure> {
-        let checked = voucher::check(voucher, pinned, unix_now())?;
-        let mut state = self.state();
-        state.addrs.insert(checked.vm.clone(), addrs.to_vec());
-        state.vouched.insert(checked.vm.clone(), Vouched { voucher: voucher.clone(), pinned: pinned.to_string(), task: checked.task.clone(), name: name.to_string(), expires: checked.expires });
-        drop(state);
-        self.save();
-        Ok(json!({ "key": checked.vm, "task": checked.task, "name": name }))
-    }
-
-    pub fn withdraw(&self, key: &str) -> bool {
-        let mut state = self.state();
-        let found = state.vouched.remove(key).is_some();
-        state.addrs.remove(key);
-        if let Some(conn) = state.conns.remove(key) {
-            conn.close(1u32.into(), b"withdrawn");
-        }
-        drop(state);
-        self.0.revoked.send_modify(|n| *n += 1);
-        self.save();
-        found
-    }
-
-    pub fn become_tenant(&self, task: &str, devices: Vec<String>) -> Result<Value, Failure> {
-        self.usable()?;
-        if devices.is_empty() || !devices.iter().all(|d| is_key(d)) {
-            return Err(Failure::new("bad_request", "a tenant's devices are endpoint keys"));
-        }
-        {
-            let mut state = self.state();
-            if state.log.is_some() {
-                return Err(Failure::new("paired", "this machine is paired: a machine of yours is never a Cloud task's VM"));
-            }
-            if state.tenant.as_ref().is_some_and(|t| t.task != task || t.devices != devices) {
-                return Err(Failure::new("tenant", "this VM belongs to another task already"));
-            }
-            state.tenant = Some(Tenant { task: task.to_string(), devices: devices.clone() });
-        }
-        self.save();
-        Ok(json!({ "task": task, "devices": devices }))
+    pub fn worker(&self, url: &str) -> Result<crate::worker::Service, Failure> {
+        crate::worker::Service::new(url, self.0.secret.clone())
     }
 
     pub fn log(&self) -> Option<Value> {
@@ -446,16 +369,8 @@ impl Node {
         Ok(json!({ "relay": relay.as_ref().map(|r| r.url.to_string()), "token": relay.is_some_and(|r| r.token.is_some()) }))
     }
 
-    fn pairs(&self) -> Result<(), Failure> {
-        self.usable()?;
-        match self.state().tenant {
-            Some(_) => Err(Failure::new("tenant", "a Cloud task's VM pairs with nothing")),
-            None => Ok(()),
-        }
-    }
-
     pub fn offer(&self) -> Result<Value, Failure> {
-        self.pairs()?;
+        self.usable()?;
         let mut state = self.state();
         if state.log.is_some() {
             return Err(Refused::new("already_paired").into());
@@ -471,7 +386,7 @@ impl Node {
     }
 
     pub fn offer_phone(&self) -> Result<Value, Failure> {
-        self.pairs()?;
+        self.usable()?;
         let addrs: Vec<String> = self.0.endpoint.addr().ip_addrs().map(|a| a.to_string()).collect();
         let offer = Offer::for_phone(Instant::now());
         let shown = json!({ "code": offer.code, "key": self.key(), "addrs": addrs, "port": self.port(), "expires_in": crate::pair::OFFER_LIFETIME.as_secs() });
@@ -532,9 +447,6 @@ impl Node {
             return Ok(host.to_string());
         }
         let state = self.state();
-        if let Some((key, _)) = state.vouched.iter().find(|(_, v)| v.name == host) {
-            return Ok(key.clone());
-        }
         let view = state.log.as_ref().map(|l| l.view());
         match view.as_ref().and_then(|v| v.names.get(host)) {
             Some(keys) if keys.len() == 1 => Ok(keys.iter().next().cloned().unwrap_or_default()),
@@ -543,39 +455,17 @@ impl Node {
         }
     }
 
-    fn is_home(&self, key: &str) -> bool {
-        self.state().tenant.as_ref().is_some_and(|t| t.devices.iter().any(|d| d == key))
-    }
-
     pub(crate) fn forget(&self, key: &str) {
         self.state().conns.remove(key);
     }
 
     pub(crate) fn name_of(&self, key: &str) -> String {
         let state = self.state();
-        if let Some(vouched) = state.vouched.get(key) {
-            return vouched.name.clone();
-        }
         state.log.as_ref().and_then(|l| l.view().name_of(key)).unwrap_or_else(|| key.chars().take(10).collect())
     }
 
     fn admit(&self, key: &str, cert: Option<&Value>) -> Result<String, Failure> {
         let state = self.state();
-        if let Some(vouched) = state.vouched.get(key) {
-            if vouched.expires <= unix_now() {
-                return Err(Failure::new("voucher_expired", "this VM's voucher has expired"));
-            }
-            return Ok(vouched.name.clone());
-        }
-        if let Some(tenant) = &state.tenant {
-            let device = match cert {
-                Some(cert) => crate::log::certified(key, cert).ok(),
-                None => Some(key.to_string()),
-            };
-            if device.is_some_and(|device| tenant.devices.contains(&device)) {
-                return Ok("owner".to_string());
-            }
-        }
         let unpaired = || Failure::new("unpaired", "it doesn't know this machine's key (pair the two with kanna machine pair)");
         let Some(log) = &state.log else { return Err(unpaired()) };
         let view = log.view();
@@ -595,7 +485,7 @@ impl Node {
             return Err(Failure::new("bad_request", format!("{app_key} isn't an endpoint key")));
         }
         let state = self.state();
-        if state.log.is_none() && state.vouched.is_empty() {
+        if state.log.is_none() {
             return Err(Failure::new("unpaired", "this machine isn't paired"));
         }
         drop(state);
@@ -607,10 +497,6 @@ impl Node {
             let node = self.clone();
             tokio::spawn(async move {
                 let Ok(conn) = incoming.await else { return };
-                let remote = conn.remote_id().to_string();
-                if node.is_home(&remote) {
-                    node.state().conns.insert(remote, conn.clone());
-                }
                 node.streams(conn).await;
             });
         }
@@ -661,11 +547,6 @@ impl Node {
                 return;
             }
         };
-        if self.state().vouched.contains_key(&remote) && !VOUCHED_KINDS.contains(&kind.as_str()) {
-            let _ = write_line(&mut send, &refusal(&Failure::new("not_vouched", format!("a Cloud task's VM opens no {kind} stream")))).await;
-            let _ = send.finish();
-            return;
-        }
         let mine = self.protocol();
         if cert.is_none() && protocol::of(&header) != Some(mine) {
             let refused = json!({ "ok": false, "error": { "code": "other_protocol", "message": format!("{} speaks protocol {mine}", self.state().name) }, "release": self.0.release });
@@ -1115,9 +996,6 @@ impl Node {
         if let Some(conn) = self.state().conns.get(key).filter(|c| c.close_reason().is_none()).cloned() {
             return Ok((conn, false));
         }
-        if self.is_home(key) {
-            return Err(Failure::new("unreachable", "this VM can't dial the customer: it waits for their link"));
-        }
         let mut addr = self.endpoint_addr(key)?;
         for socket in self.resolve_hosts(key).await {
             addr = addr.with_ip_addr(socket);
@@ -1129,12 +1007,6 @@ impl Node {
             Err(_) => return Err(Failure::new("unreachable", format!("can't reach {name} within {}s (is its daemon running, and on this LAN? kanna machine addr {name} HOST gives an address)", DIAL.as_secs()))),
         };
         self.state().conns.insert(key.to_string(), conn.clone());
-        if self.state().vouched.contains_key(key) {
-            let node = self.clone();
-            let inbound = conn.clone();
-            tokio::spawn(async move { node.streams(inbound).await });
-            return Ok((conn, true));
-        }
         if let Ok((mut send, mut recv, _)) = self.open(&conn, "control", &name).await {
             let _ = self.sync_over(&mut send, &mut recv).await;
             let _ = send.finish();
@@ -1185,9 +1057,7 @@ impl Node {
             match self.open_with(&conn, kind, &name, extra.clone()).await {
                 Ok(opened) => return Ok(opened),
                 Err(failure) => {
-                    if failure.code == "unreachable" || !self.is_home(key) {
-                        self.forget(key);
-                    }
+                    self.forget(key);
                     if fresh || failure.code != "unreachable" {
                         return Err(failure);
                     }
@@ -1212,9 +1082,6 @@ impl Node {
     }
 
     async fn sync_over(&self, send: &mut SendStream, recv: &mut BufReader<RecvStream>) -> Result<(), Failure> {
-        if self.state().tenant.is_some() {
-            return Ok(());
-        }
         let Some(log) = self.state().log.as_ref().map(PeerLog::export) else { return Ok(()) };
         let lost = |e: String| Failure::new("unreachable", format!("lost the peer while swapping logs: {e}"));
         write_line(send, &json!({ "id": 0, "cmd": "machine.sync", "args": { "log": log } })).await.map_err(lost)?;
@@ -1260,9 +1127,6 @@ impl Node {
     }
 
     pub async fn sync(&self, host: &str) -> Result<Value, Failure> {
-        if self.state().vouched.contains_key(&self.resolve(host)?) {
-            return Err(Failure::new("not_a_machine", format!("{host} isn't one of your machines: your peer log never goes to a Cloud task's VM")));
-        }
         let (mut send, mut recv, name) = self.control_stream(host).await?;
         let synced = self.sync_over(&mut send, &mut recv).await;
         let _ = send.finish();
@@ -1372,7 +1236,7 @@ impl Node {
     }
 
     pub async fn pair(&self, code: &str, peer: Option<&str>) -> Result<Value, Failure> {
-        self.pairs()?;
+        self.usable()?;
         let targets = self.pairing_targets(peer).await?;
         let mut last = Failure::from(Refused::new("pake_confirmation_failed"));
         for target in targets {

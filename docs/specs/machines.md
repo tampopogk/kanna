@@ -76,7 +76,8 @@ Networking is built into the daemon with **[iroh](https://github.com/n0-computer
 
 1. **On the LAN:** machines find each other with iroh's local discovery and connect directly at wire speed.
 2. **Away, with your relay:** a relay is iroh's meeting point for hole punching. iroh connects directly through NAT when it can, and otherwise sends the traffic through the relay, which forwards QUIC it can't read. You run `iroh-relay` on any machine with a stable address and name it in your machines' settings.
-3. **Away, with an address:** `kanna machine addr NAME HOST` dials a peer at an address you give it, such as one on a VPN you already have ([identity §3](machine-identity.md#3-the-peer-log)).
+3. **Away, through Kanna Cloud:** machines signed in to one Kanna Cloud account meet on Kanna's relay from any network ([relays](cloud-relays.md), proposed).
+4. **Away, with an address:** `kanna machine addr NAME HOST` dials a peer at an address you give it, such as one on a VPN you already have ([identity §3](machine-identity.md#3-the-peer-log)).
 
 **iroh's defaults are off,** which use n0's public relays and DNS discovery, so your machines depend on no third party's terms. iroh moves a connection to a direct path by itself as soon as one exists, so using the LAN takes no action from the user. Each machine's row in the app shows its path (direct on the LAN, direct over the internet, or relayed).
 

@@ -20,7 +20,6 @@ use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-mod cloud;
 mod comment_targets;
 mod holding;
 mod instance;
@@ -1080,11 +1079,7 @@ pub struct Tasks {
     pub roster: RefCell<Option<Box<dyn Fn() -> Roster>>>,
     pub exchange: RefCell<Option<Box<dyn Fn(String, Value, u64)>>>,
     pub payload: RefCell<Option<Box<dyn Fn(String, String, Value, PathBuf, u64)>>>,
-    pub vouch: RefCell<Option<Vouch>>,
-    pub unvouch: RefCell<Option<Box<dyn Fn(&str)>>>,
-    pub supply: RefCell<Option<Supply>>,
-    returning: RefCell<HashMap<String, Responder>>,
-    releasing: RefCell<HashMap<String, Instant>>,
+    pub cloud: RefCell<Option<Rc<crate::cloud::Link>>>,
     asked: RefCell<HashMap<u64, Asked>>,
     away: RefCell<HashMap<String, Away>>,
     refused: RefCell<HashMap<String, Instant>>,
@@ -1141,8 +1136,6 @@ impl Join {
     }
 }
 
-pub type Vouch = Box<dyn Fn(&str, &Value, &str, &[String]) -> Result<String, String>>;
-pub type Supply = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 enum Asked {
     Sync(String),
@@ -1154,17 +1147,11 @@ enum Asked {
     Packed(Box<moving::Moving>, String),
     Transfer(moving::Sending),
     Unbundled(moving::Taking),
-    Provisioned(String),
-    Supplied(String),
-    Forward(Responder),
-    Homing(String),
-    Homeward(Box<cloud::Homeward>),
-    Landed(Box<cloud::Landing>),
-    Released(String),
     Seek { id: String, owner: String },
     WorkSent(String),
     WorkBack(String),
     WorkUnbundled(workers::Taking),
+    Forward(Responder),
 }
 
 const SYNC_EVERY: Duration = Duration::from_secs(3);
@@ -1298,11 +1285,7 @@ impl Tasks {
             roster: RefCell::default(),
             exchange: RefCell::default(),
             payload: RefCell::default(),
-            vouch: RefCell::default(),
-            unvouch: RefCell::default(),
-            supply: RefCell::default(),
-            returning: RefCell::default(),
-            releasing: RefCell::default(),
+            cloud: RefCell::default(),
             asked: RefCell::default(),
             away: RefCell::default(),
             refused: RefCell::default(),
@@ -1699,7 +1682,6 @@ impl Tasks {
     pub fn join(&self) {
         let me = self.machines().me;
         self.replica.borrow_mut().set_device(if me.key.is_empty() { "this" } else { &me.key });
-        self.forget_provisioning();
         self.hosting();
         self.publish_roles();
         let mut held: Vec<(Entry, Place, Option<String>)> = self.entries.borrow().iter().map(|e| (e.clone(), Place::Shelf, e.held.clone())).collect();
@@ -1873,9 +1855,10 @@ impl Tasks {
             self.syncing.borrow_mut().insert(peer.key.clone());
             self.send_to(&peer.key, json!({ "action": "sync", "vector": vector }), Asked::Sync(peer.key.clone()));
         }
-        self.sync_vms();
+        if let Some(link) = self.cloud.borrow().clone() {
+            link.report();
+        }
         self.resend_transfers();
-        self.release_again();
         self.publish_roles();
         self.resend_workers();
         self.seek_workers();
@@ -1893,11 +1876,6 @@ impl Tasks {
         let asked = match asked {
             Asked::Packed(moving, id) => return self.packed(*moving, id, reply),
             Asked::Unbundled(taking) => return self.unbundled(taking, reply),
-            Asked::Provisioned(id) => return self.provisioned(id, reply),
-            Asked::Supplied(id) => return self.supplied(id),
-            Asked::Homeward(homeward) => return self.homeward(*homeward, reply),
-            Asked::Landed(landing) => return self.cloud_landed(*landing, reply),
-            Asked::Released(task) => return self.released(task, reply),
             Asked::WorkUnbundled(taking) => return self.work_unbundled(taking, reply),
             other => other,
         };
@@ -1910,12 +1888,8 @@ impl Tasks {
                     Ok(reply) => {
                         self.came_back(&peer);
                         self.synced.borrow_mut().insert(peer.clone(), Instant::now());
-                        let vm = machines.vm(&peer).cloned();
-                        self.take_ops(Self::only_its_task(replica::ops_of(&reply["ops"]), vm.as_ref()));
-                        let ops = match &vm {
-                            Some(vm) => self.replica.borrow().task_ops_after(&self.db, &vm.task, &reply["vector"]).unwrap_or_default(),
-                            None => self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default(),
-                        };
+                        self.take_ops(replica::ops_of(&reply["ops"]));
+                        let ops = self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default();
                         if !ops.is_empty() {
                             self.send_to(&peer, json!({ "action": "ops", "ops": replica::ops_value(&ops) }), Asked::Ops);
                         }
@@ -1926,15 +1900,8 @@ impl Tasks {
                     }
                 }
             }
-            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) | Asked::Provisioned(_) | Asked::Supplied(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
+            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) => {}
             Asked::Forward(responder) => responder.reply(forwarded(reply)),
-            Asked::Homing(task) => {
-                if let Err(error) = forwarded(reply) {
-                    if let Some(responder) = self.returning.borrow_mut().remove(&task) {
-                        responder.reply(Err(error));
-                    }
-                }
-            }
             Asked::Seek { id, owner } => self.sought(id, owner, reply),
             Asked::WorkSent(id) => self.worker_sent(id, reply),
             Asked::WorkBack(id) => self.worker_back(id, reply),
@@ -2109,9 +2076,6 @@ impl Tasks {
         self.came_back(&peer);
         let task = string(args, "task").unwrap_or_default();
         let birth = string(args, "birth").unwrap_or_default();
-        if self.machines().vm(&peer).is_some() && !["message", "home_failed"].contains(&action) {
-            return Err(KmuxError::new("not_vouched", format!("a Cloud task's VM can't ask for {action}")));
-        }
         match action {
             "sync" => {
                 let replica = self.replica.borrow();
@@ -2122,9 +2086,7 @@ impl Tasks {
                 self.take_ops(replica::ops_of(&args["ops"]));
                 Ok(Map::new())
             }
-            "message" => self.cloud_message(&peer, args),
             "send" => self.vouched_send(&peer, args),
-            "home_failed" => self.homing_failed(&peer, args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
             "ask" => self.grant_to(&peer, task, birth),
             "grant" => match self.take_grant(&peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
@@ -3151,7 +3113,6 @@ impl Tasks {
                 Some(this) if this.holds_for_move(&args) => responder.reply(Err(this.moving_refusal())),
                 Some(this) if string(&args, "action") == Some("transfer") && args.get("worker").is_some() => this.take_worker(&args, responder),
                 Some(this) if string(&args, "action") == Some("transfer") => this.take_transfer(&args, responder),
-                Some(this) if string(&args, "action") == Some("tasks") => this.from_home(&args, responder),
                 Some(this) => responder.reply(this.replica_command(&args)),
                 None => responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))),
             }),
@@ -3172,9 +3133,8 @@ impl Tasks {
                 if this.blocked_by_move(&args) {
                     return responder.reply(Err(this.moving_refusal()));
                 }
-                let Some(responder) = this.route(&args, responder) else { return };
+                let Some(responder) = this.sent_elsewhere(&args, responder) else { return };
                 match args.get("action").and_then(Value::as_str) {
-                    Some("new") if args.get("cloud") == Some(&Value::Bool(true)) => this.add_cloud(args, responder),
                     Some("new") => this.adding(args, responder),
                     Some("resolve") => responder.reply(this.find(&args)),
                     Some("locate") => responder.reply(this.locate(&args)),
@@ -3450,7 +3410,7 @@ impl Tasks {
         let owner = record.text("owner").unwrap_or_default().to_string();
         out.insert("task".into(), task(record.text("name").map(String::from)));
         drop(replica);
-        if owner.is_empty() || owner == roster.me.key || roster.vm(&owner).is_some() {
+        if owner.is_empty() || owner == roster.me.key {
             out.insert("pane".into(), Value::Null);
             return Ok(out);
         }
@@ -3489,6 +3449,9 @@ impl Tasks {
     }
 
     fn sent_elsewhere(self: &Rc<Self>, args: &Value, responder: Responder) -> Option<Responder> {
+        if string(args, "action") != Some("send") {
+            return Some(responder);
+        }
         let Some(id) = string(args, "to").filter(|to| *to != PLANNER).and_then(|to| self.resolve(to).ok().flatten()) else { return Some(responder) };
         let Some(owner) = self.owner_elsewhere(&id) else { return Some(responder) };
         let text = string(args, "text").unwrap_or_default();
@@ -3507,7 +3470,7 @@ impl Tasks {
         }
         let roster = self.machines();
         let owner = self.replica.borrow().births(id).into_iter().find(|r| r.text("state").is_some_and(|s| s != "done"))?.text("owner")?.to_string();
-        (!owner.is_empty() && owner != roster.me.key && roster.vm(&owner).is_none()).then_some(owner)
+        (!owner.is_empty() && owner != roster.me.key).then_some(owner)
     }
 
     fn vouched_send(&self, peer: &str, args: &Value) -> Result<Map, KmuxError> {
@@ -4370,9 +4333,6 @@ impl Tasks {
                 this.keep_session(&pane, session);
                 this.done(&args, responder)
             });
-        }
-        if let Some(entry) = entry.clone().filter(|e| self.goes_home(&e.id)) {
-            return self.go_home(entry, responder);
         }
         if let Some(entry) = &entry {
             if args.get("keep").and_then(Value::as_bool) == Some(true) {

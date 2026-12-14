@@ -16,7 +16,8 @@ usage: scripts/e2e-kanna.sh [--through M0|M1|M2|M3|M4] [NAME …]
                later ones are listed as not due
   NAME…        only these scenarios (e.g. cli_terminal desk_zoom)
 
-A scenario that runs longer than $KANNA_E2E_TIMEOUT seconds (600) fails.
+A scenario that runs longer than $KANNA_E2E_TIMEOUT seconds (600), or the
+SECONDS its `scenario NAME MILESTONE SECONDS` line gives, fails.
 Waits, speed bounds and that limit stretch by $KANNA_E2E_SLOW (load per core,
 1 to 6). The run wakes the display and keeps it on: with it asleep, windows
 don't draw and clicks, scrolls and web panes go wrong. A locked screen is fine.
@@ -31,9 +32,7 @@ and target/PROFILE/kanna-build (debug in a worktree, release in the main checkou
   KANNA_STATE_DIR  where the daemon, keeper and app keep their files
                    (the keeper writes keeper.pid there)
   KANNA_KEEPER     the keeper binary the daemon starts (once it uses one)
-cloud_task provisions a real VM on r720-1 ($KANNA_E2E_CLOUD_HOST) with $KANNA_E2E_CLOUD_TARBALL (scripts/build-linux.sh)
-and is skipped with a reason without them. macOS keeps unsigned binaries off the LAN, so it reaches the VM's door
-through tools/udp-relay on loopback. real_agent_tasks, real_agent_messages, real_agent_planners, real_agent_last_words, real_agent_program_status and keeper_upgrade run the real claude and codex (on PATH,
+real_agent_tasks, real_agent_messages, real_agent_planners, real_agent_last_words, real_agent_program_status and keeper_upgrade run the real claude and codex (on PATH,
 or $KANNA_E2E_CLAUDE / $KANNA_E2E_CODEX) against tools/agent-harness's mock
 model, each in a HOME of its own. A planning terminal
 offers no agent (KANNA_PLANNING_AGENTS=none) unless a scenario gives it some. Shelf tasks
@@ -51,11 +50,15 @@ mkdir -p "$out"
 slowness() { python3 -c 'import math, os; print(max(1, min(6, math.ceil(os.getloadavg()[0] / os.cpu_count()))))'; }
 stretch="${KANNA_E2E_SLOW:-$(slowness)}"
 scenarios=()
-scenario() { scenarios+=("$1:$2"); }
+scenario() { scenarios+=("$1:$2:${3:-}"); }
 due() {
-  local s
-  for s in "${scenarios[@]}"; do [[ "${s%%:*}" == "$1" ]] && { echo "${s#*:}"; return 0; }; done
+  local s rest
+  for s in "${scenarios[@]}"; do [[ "${s%%:*}" == "$1" ]] && { rest="${s#*:}"; echo "${rest%%:*}"; return 0; }; done
   return 1
+}
+limit_of() {
+  local s
+  for s in "${scenarios[@]}"; do [[ "${s%%:*}" == "$1" ]] && { echo "${s##*:}"; return 0; }; done
 }
 
 through=M4 only=()
@@ -122,7 +125,7 @@ stop_pid() {
 }
 start_app() {
   need "$app" || return 1
-  "$app" --bg >>"$out/app.log" 2>&1 &
+  "$app" --bg "$@" >>"$out/app.log" 2>&1 &
   app_pid=$!
   wait_for 10 app_attached || { echo "the app did not attach to the daemon"; return 1; }
 }
@@ -509,11 +512,12 @@ for s in "${run[@]}"; do
   stretch="${KANNA_E2E_SLOW:-$(slowness)}"
   caffeinate -u -t 5 &
   run_scenario "$s" >"$out/$s.log" 2>&1 &
-  scenario_pid=$! ends=$((SECONDS + limit * stretch))
+  own="$(limit_of "$s")"
+  scenario_pid=$! ends=$((SECONDS + ${own:-$limit} * stretch))
   echo "$scenario_pid" >"$KANNA_STATE_DIR/e2e-scenario.pid"
   while kill -0 "$scenario_pid" 2>/dev/null && [[ $SECONDS -lt $ends ]]; do sleep 0.2; done
   if kill -0 "$scenario_pid" 2>/dev/null; then
-    echo "$s didn't finish in $((limit * stretch))s (KANNA_E2E_TIMEOUT)" >>"$out/$s.log"; result=1
+    echo "$s didn't finish in $((${own:-$limit} * stretch))s (KANNA_E2E_TIMEOUT, or its own limit)" >>"$out/$s.log"; result=1
   else
     wait "$scenario_pid"; result=$?; scenario_pid=""
   fi
