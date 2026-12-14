@@ -122,6 +122,7 @@ final class LiveBackend: Backend {
     func adopt(_ machine: Paired) {
         close()
         if secret == nil { secret = Keychain.read() }
+        Keychain.keepRelayToken(nil)
         paired = machine
         save()
     }
@@ -131,6 +132,7 @@ final class LiveBackend: Backend {
         paired = nil
         pairing = nil
         try? FileManager.default.removeItem(at: Self.file)
+        Keychain.keepRelayToken(nil)
     }
 
     private func open(_ key: String, _ addrs: [String], relayed: Bool) async throws -> UInt64 {
