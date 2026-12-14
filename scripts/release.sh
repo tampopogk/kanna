@@ -392,7 +392,7 @@ phone_release() {
     "$repo_root/scripts/release-ios.sh" --dry-run --at "$commit" "$tag" || echo "    warning: the phone's dry run failed"
   else
     "$repo_root/scripts/release-ios.sh" --yes "$tag" ||
-      echo "    warning: $app_name for iPhone wasn't uploaded; the Mac's $tag is out. Once it's fixed: scripts/release-ios.sh $tag"
+      echo "    warning: $app_name for iPhone didn't go out; the Mac's $tag is out. Once it's fixed: scripts/release-ios.sh $tag"
   fi
 }
 
