@@ -1,6 +1,6 @@
 # Kanna Cloud: Signing In Pairs Your Devices
 
-**Status:** **approved** (14 Dec 2026; proposed 13 Dec, reworked the same day for the proof each device checks), being built on branch `cloud-pairs-devices`, stacked on `cloud-sign-in` · **Part of:** [Kanna Cloud](kanna-cloud.md#prototype-stage), its first incarnation · **Builds on:** [the service](cloud-service.md) (sign-in, the account's devices, §11 item 7), [relays](cloud-relays.md), [identity and pairing](machine-identity.md), [the phone's link](mobile-link.md) · **Mockup:** [`cloud-pairing.html`](../../references/mockups/cloud-pairing.html) · **Order:** [build order](machines-build-order.md#kanna-cloud)
+**Status:** **built** (14 Dec 2026; proposed 13 Dec, approved 14 Dec) on branch `cloud-pairs-devices`; the phone's Sign in with Apple is still to be tried on a device · **Part of:** [Kanna Cloud](kanna-cloud.md#prototype-stage), its first incarnation · **Builds on:** [the service](cloud-service.md) (sign-in, the account's devices, §11 item 7), [relays](cloud-relays.md), [identity and pairing](machine-identity.md), [the phone's link](mobile-link.md) · **Mockup:** [`cloud-pairing.html`](../../references/mockups/cloud-pairing.html) · **Order:** [build order](machines-build-order.md#kanna-cloud)
 
 Sign in to Kanna Cloud on a Mac, a Linux machine and the phone with one account, from any network, and they are each other's machines: listed in Machines and on the phone, linked directly or through Kanna's relay, with no code typed. Sign one out, or remove it from another device, and it's no longer paired. Pairing by code keeps working for people with no account, and beside an account.
 
@@ -40,7 +40,7 @@ The [mockup](../../references/mockups/cloud-pairing.html) shows each: the Mac's 
 |---|---|
 | the token's RS256 signature | a key Apple publishes at `https://appleid.apple.com/auth/keys`, fetched by the device itself over TLS, by `kid`, and kept |
 | `iss` | `https://appleid.apple.com` |
-| `aud` | one of Kanna's audiences, compiled into each build per channel: the phone's bundle IDs and the channel's Services ID |
+| `aud` | one of Kanna's audiences, compiled in (`kanna-net`'s `cloud.rs`): the phone apps' bundle IDs, which make it a phone, and the Mac apps' and Services IDs of every channel, which make it a machine |
 | `sub` | the account's Apple user ID, which this device learned from **its own** proof when it signed in |
 | `nonce` | `hex(SHA-256(K + "." + random))`: the token was made for K's key and no other |
 | not removed | no removal of K, signed by a device on the account, later than the token's `iat` (§5): a removal bars the sign-in it was made against, not the next one |
@@ -98,7 +98,7 @@ flowchart LR
 - **Removals are signed by your devices, so the Worker can't undo one:** a removal counts when its signer is a device this one trusts (checked proof, or in the log), and it bars every proof of that key made before it. A Worker that relists a removed device with its old proof gets nowhere. Leaving yourself isn't signed: it only stops the Worker listing you.
 - **A removed device can sign in again,** with a fresh sign-in, like any new device: every device shows it joining, with Remove. There's no Removed list to manage and no Allow again (decided, §11 item 1).
 - **The lost-Mac limit is gone:** [V1](cloud-service-v1.md) couldn't put a lost Mac off the account. Now any device removes any other. A stolen Mac is Find My's to lock or erase, which also locks away or wipes its `device.key`; Kanna doesn't try to keep out a thief who has your unlocked Mac and your Apple sign-in.
-- **A nudge, not a claim:** after a sign-out or a removal, the daemon that did it sends `cloud.changed` to every account machine it has a link to, which asks the Worker at once. A forged nudge costs one request.
+- **A nudge, not a claim:** after a sign-out or a removal, and when a daemon first trusts a new machine, it opens a `nudge` stream to each account machine, which asks the Worker at once (at most every 3 seconds, and not when signed out). A nudge needs no admission, since the newcomer isn't known yet; a forged one costs one request.
 - **What stays:** Shelf records the removed device wrote stay, as after a revocation; its tasks read as on a machine that's gone.
 
 ## 6. Reach
@@ -131,16 +131,18 @@ So no V2 branch merges first: this stacks on `cloud-sign-in`, and the two functi
 
 | Daemon / CLI | Does |
 |---|---|
-| `kanna machine list` | each machine with how it's yours: `paired`, `account`, or both; an account device that can't be checked, with why |
-| `kanna cloud` | the account and its devices (checked or not) |
+| `kanna machine list` | each machine with how it's yours: paired, Kanna Cloud, or both |
+| `kanna cloud` | the account and its devices; one that can't be checked says why |
 | `kanna cloud remove NAME\|KEY` | signs a removal of another device and sends it |
-| `cloud.changed` (control request between machines) | ask the Worker now |
+| `nudge` (a stream kind between machines, unadmitted) | ask the Worker now |
 | `cloud {action: status\|join\|poll\|finish\|leave\|remove}` | the daemon's command, which the app and CLI use |
 
 | `kanna-net` | Does |
 |---|---|
-| `cloud::Proof::check(key, account, audiences, apple_keys)` | §2's checks; shared by the daemon and the phone's Rust |
-| `cloud::Removal` | a signed `remove {key, at}` under the domain `kanna/cloud-devices/1`, and which proofs it bars |
+| `cloud::check(key, proof, keys)` | §2's checks on one proof: the account it names, phone or machine, `iat` |
+| `cloud::Account::from_reply` | the account's devices from a Worker answer, each proof checked against this device's own account, signed removals applied; shared by the daemon, the phone test client and the phone's FFI (`checked_account`) |
+| `cloud::removal` | a signed `remove {key, until, at}` under the domain `kanna/cloud-devices/1`, barring the key's proofs with `iat` up to `until`; a removal signed by a device that is itself removed doesn't count, unless the two removed each other |
+| `Node::take_account`, `State::view()` | the checked devices kept beside the peer log, removals kept whatever the Worker lists later, and the merged view everything else uses |
 
 | Worker | Changes |
 |---|---|
@@ -148,7 +150,8 @@ So no V2 branch merges first: this stacks on `cloud-sign-in`, and the two functi
 | `/link/apple` | the nonce is `SHA-256(KEY + "." + browser)`, the device's key in it (§2) |
 | `/v1/where`, `/v1/account` | each device's `proof`, the account's signed `removals`, and `relay`, the channel's relay URL |
 | `DELETE /v1/devices/KEY` | removing another device takes a signed removal in the body and keeps it; leaving yourself doesn't |
-| test provider | mints a JWT signed by a dev key, `iss` `https://kanna.test`, with the same nonce rule; its keys at `/v1/test/keys`. A daemon accepts that issuer only in a dev build whose `cloud.service` is a Worker on this machine |
+| `removals` | the signed removals, by account |
+| test provider | mints an RS256 JWT with a key kept in `test_keys`, `iss` `https://kanna.test`, `aud` `kanna.test` or `kanna.test.phone`, the same nonce rule; its keys at `/v1/test/keys`, on localhost only. A daemon accepts that issuer only in a dev build whose `cloud.service` is a plain-HTTP Worker on this machine |
 
 ## 10. Build steps and tests
 
@@ -157,7 +160,7 @@ Integration first ([reference-driven design](../../.claude/skills/reference-driv
 1. **The e2e scenario, failing:** `cloud_pairs` in `scripts/e2e/cloud.sh`.
 2. **Proofs:** the Worker keeps and returns them, the link page's nonce, the test provider's signed tokens; `kanna-net`'s `Proof::check` with unit tests (a good proof, another key's, another account's, another audience, a forged signature, an unknown `kid`).
 3. **The merged view** in `kanna-net`: checked account devices in `State`, saved, `State::view()` used everywhere the log's view is; unit tests beside the log's (an account key admitted, a log-revoked one refused, names, phones, no log at all).
-4. **The daemon's poll feeds it,** with Kanna's relay and the addresses; `cloud.changed`.
+4. **The daemon's poll feeds it,** with Kanna's relay and the addresses; the nudge.
 5. **Removing:** signed removals on the daemon and the Worker, the CLI, the Mac's Remove.
 6. **The phone:** sign in before pairing, checking proofs and dialing the account's machines; `FlowTests` on the fixture backend.
 7. **The Mac's Machines page** to the mockup; the join notice.
@@ -168,7 +171,8 @@ Integration first ([reference-driven design](../../.claude/skills/reference-driv
 | `cloud_pairs_forged` | a device the Worker lists with a proof made for another key, or for another account, isn't let in (the Worker's database edited, as a Worker under someone else's control would) |
 | `cloud_pairs_apart` | a third daemon on another account sees none of them, and is refused `unpaired` when it dials one |
 | `cloud_pairs_remove` | removing the second daemon from the first drops its links: `--host` refused, gone from the list; relisting it in the Worker's database with its old proof doesn't bring it back; signing in again does, and the first daemon announces it |
-| `machine_pair` (existing) | with no account, pairing by code still works |
+| `cloud_pairs_page` | the Mac's Machines page lists the account's devices, its app links to an account machine, and a device that joins later shows its notice |
+| the `machine_*` and `phone_*` scenarios (existing) | with no account, pairing by code still works |
 
 ## 11. Decisions for the user
 
