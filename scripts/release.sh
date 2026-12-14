@@ -158,11 +158,11 @@ release_worktree() {
 phone_cutoff() {
   local served phone store
   served="$(git show "$1:crates/kanna-net/src/phone.rs" 2>/dev/null | sed -n 's/^pub const VERSION: u64 = \([0-9]*\);$/\1/p')"
-  store="$(git tag -l 'ios/v*' | { grep -E '^ios/v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1)"
+  store="$(git tag -l 'ios/submitted/v*' | { grep -E '^ios/submitted/v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1)"
   [[ -n "$served" && -n "$store" ]] || return 0
   phone="$(tag_line "$store" Phone)"
   [[ -n "$phone" && "$served" -gt $((phone + 1)) ]] || return 0
-  echo "    warning: this serves phone stream $served and the App Store's phone (${store#ios/v}) speaks $phone, which it refuses: ship a phone that speaks $((served - 1)) or later first (docs/specs/ios-release.md#4-versions-and-the-mac)"
+  echo "    warning: this serves phone stream $served and the App Store's phone (${store#ios/submitted/v}) speaks $phone, which it refuses: ship a phone that speaks $((served - 1)) or later first (docs/specs/ios-release.md#4-versions-and-the-mac)"
 }
 
 problems=()
@@ -386,6 +386,16 @@ write_notes() {
   claude --print --model haiku "$prompt" <<<"$subjects" || fail "claude couldn't write the release notes"
 }
 
+phone_release() {
+  step "The phone: $app_name from $tag"
+  if $dry_run; then
+    "$repo_root/scripts/release-ios.sh" --dry-run --at "$commit" "$tag" || echo "    warning: the phone's dry run failed"
+  else
+    "$repo_root/scripts/release-ios.sh" --yes "$tag" ||
+      echo "    warning: $app_name for iPhone didn't go out; the Mac's $tag is out. Once it's fixed: scripts/release-ios.sh $tag"
+  fi
+}
+
 publish_feeds() { "$repo_root/scripts/publish-appcast.sh" "$dist/feeds" "$build_number"; }
 
 build_and_publish() {
@@ -421,6 +431,7 @@ build_and_publish() {
     for arch in ${dmgs[@]+"${dmgs[@]}"} ${symbols[@]+"${symbols[@]}"}; do echo "    $arch"; done
     echo "    feeds: $dist/feeds"
     echo "    verification: $verify_output"
+    phone_release
     exit 0
   fi
 
@@ -513,6 +524,7 @@ Branch: $branch
 Toolchain: $(toolchain)"
   build_and_publish
   step "$tag is soaking: release.sh --status shows it, release.sh --promote releases it after $soak_days days"
+  phone_release
 }
 
 run_pick() {
@@ -633,6 +645,7 @@ Soak: $soak_days days (default $KANNA_SOAK_DAYS)"
   if git rev-parse --verify --quiet "refs/remotes/origin/release/$base" >/dev/null; then
     step "Next: merge origin/release/$base back into main through a task, so the next version's candidates count from $tag"
   fi
+  phone_release
 }
 
 run_fail() {

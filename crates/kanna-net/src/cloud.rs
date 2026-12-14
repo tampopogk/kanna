@@ -11,7 +11,7 @@ pub const APPLE_ISSUER: &str = "https://appleid.apple.com";
 pub const APPLE_KEYS: &str = "https://appleid.apple.com/auth/keys";
 pub const TEST_ISSUER: &str = "https://kanna.test";
 const MACHINE_AUDIENCES: &[&str] = &["dev.kanna.app", "dev.kanna.app.staging", "dev.kanna.app.dev", "build.kanna.cloud", "build.kanna.cloud.staging", "kanna.test"];
-const PHONE_AUDIENCES: &[&str] = &["build.kanna.app", "dev.kanna.phone", "kanna.test.phone"];
+const PHONE_AUDIENCES: &[&str] = &["build.kanna.app", "build.kanna.app.staging", "build.kanna.app.dev", "kanna.test.phone"];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Keys {

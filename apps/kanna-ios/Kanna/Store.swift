@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import os
 
-private let quizLog = Logger(subsystem: "dev.kanna.phone", category: "quiz")
+private let quizLog = Logger(subsystem: "build.kanna.app", category: "quiz")
 
 private func log(_ text: String) {
     quizLog.error("\(text, privacy: .public)")

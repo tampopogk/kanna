@@ -3,12 +3,12 @@ import SwiftUI
 
 struct Logo: View {
     var body: some View {
-        Text("K")
-            .font(.mono(34, .bold))
-            .foregroundStyle(K.accent)
+        Image("Logo")
+            .resizable()
             .frame(width: 76, height: 76)
-            .background(K.term, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(K.line))
+            .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(K.line))
+            .accessibilityHidden(true)
     }
 }
 
