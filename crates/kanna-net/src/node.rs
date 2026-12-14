@@ -368,7 +368,7 @@ impl Node {
             }
         }
         let phones: Vec<Value> = state.view().map(|view| {
-            view.descriptors.iter().filter(|(key, _)| view.is_phone(key)).map(|(key, d)| json!({ "name": d["name"], "key": key, "revoked": view.revoked.contains(key), "account": view.account.contains(key) })).collect()
+            view.descriptors.iter().filter(|(key, _)| view.is_phone(key)).map(|(key, d)| json!({ "name": d["name"], "key": key, "revoked": view.revoked.contains(key), "account": view.account.contains(key), "paired": log_view.as_ref().is_some_and(|l| l.descriptors.contains_key(key)) })).collect()
         }).unwrap_or_default();
         let nearby: Vec<Value> = state.nearby.iter().map(|(key, n)| json!({ "key": key, "addrs": n.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "pairing": n.pairing })).collect();
         let offer = state.offer.as_ref().filter(|o| !o.used && Instant::now() < o.expires).map(|o| json!({ "code": o.code, "expires_in": o.expires.saturating_duration_since(Instant::now()).as_secs() }));
@@ -463,7 +463,15 @@ impl Node {
         if keys != before {
             self.set_cloud_keys(keys.clone());
         }
-        let account = Account::from_reply(&self.key(), reply, &keys, &self.trusted_by_log())?;
+        let mut reply = reply.clone();
+        let mut removals = reply["removals"].as_array().cloned().unwrap_or_default();
+        for kept in self.account().map(|a| a.removals).unwrap_or_default() {
+            if !removals.contains(&kept) {
+                removals.push(kept);
+            }
+        }
+        reply["removals"] = Value::Array(removals);
+        let account = Account::from_reply(&self.key(), &reply, &keys, &self.trusted_by_log())?;
         let fresh = self.set_account(Some(account.clone()));
         if account.relay.is_some() {
             let _ = self.set_cloud_relay(account.relay.as_deref()).await;

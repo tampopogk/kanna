@@ -134,7 +134,10 @@ cloud_app() {
   sleep 0.5; snap "$d" cloud_app >/dev/null
 }
 
-cloud_on() { local d="$KANNA_STATE_DIR/machine-$1"; shift; KANNA_SOCKET="$d/kanna.sock" KANNA_STATE_DIR="$d/state" "$bin/kanna" "$@"; }
+cloud_on() {
+  [[ "$1" == here ]] && { shift; kanna "$@"; return; }
+  local d="$KANNA_STATE_DIR/machine-$1"; shift; KANNA_SOCKET="$d/kanna.sock" KANNA_STATE_DIR="$d/state" "$bin/kanna" "$@"
+}
 
 cloud_daemon() {
   local d="$KANNA_STATE_DIR/machine-$1"
@@ -253,10 +256,42 @@ cloud_pairs_remove() {
   cloud_on mbp cloud --json | grep -q "$vm_key" || { echo "cloud_pairs_remove: the Worker didn't relist vm"; return 1; }
   sleep 1
   [[ "$(cloud_lists mbp)" == "" ]] || { echo "cloud_pairs_remove: relisting vm on its old proof brought it back: $(cloud_on mbp machine list)"; return 1; }
+  cloud_worker_db "DELETE FROM removals" || return 1
+  cloud_on mbp cloud >/dev/null
+  sleep 1
+  [[ "$(cloud_lists mbp)" == "" ]] || { echo "cloud_pairs_remove: the Worker forgetting the removal brought vm back: $(cloud_on mbp machine list)"; return 1; }
   cloud_worker_db "DELETE FROM devices WHERE key = '$vm_key'" || return 1
 
   sleep 1
   cloud_sign_in vm jerome || return 1
   cloud_on mbp cloud >/dev/null
   check wait_for 20 eval '[[ "$(cloud_lists mbp)" == vm ]]' || { echo "cloud_pairs_remove: signing in again didn't bring vm back: $(cloud_on mbp machine list)"; return 1; }
+}
+
+scenario cloud_pairs_page M4
+cloud_pairs_page() {
+  local worker repo opened d
+  export KANNA_MACHINE_MDNS=0 KANNA_MACHINE_PORT=0
+  repo="$(e2e_repo cloud)" || { echo "cloud_pairs_page line $LINENO"; return 1; }
+  start_daemon || return 1
+  cloud_worker || return 1
+  cloud_daemon vm || return 1
+  cloud_daemon box || return 1
+  kanna machine name mbp >/dev/null
+  start_app || return 1
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$2\"}}" | field "$1"; }
+  page() { raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"page\":\"$1\",\"window\":\"$d\"}}" >/dev/null; }
+  opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "cloud_pairs_page line $LINENO: $opened"; return 1; }
+  d="${BASH_REMATCH[1]}"
+  cloud_sign_in here jerome || return 1
+  cloud_sign_in vm jerome || return 1
+  page Desk; page Machines
+  check wait_for 20 eval '[[ "$(desk cloud.devices "$d")" == *"vm"* ]]' || { echo "cloud_pairs_page: the Machines page doesn't list vm: $(desk cloud "$d")"; return 1; }
+  [[ "$(desk cloud.notice "$d")" == None ]] || { echo "cloud_pairs_page: a notice on first look: $(desk cloud "$d")"; return 1; }
+  vm_path() { desk machines "$d" | python3 -c 'import json, sys; print(next((m["path"] for m in json.load(sys.stdin) if m["name"] == "vm"), "absent"))'; }
+  check wait_for 30 eval '[[ "$(vm_path)" != absent && "$(vm_path)" != Offline ]]' || { echo "cloud_pairs_page: this Mac's app doesn't reach vm: $(vm_path) $(raw '{"id":1,"cmd":"debug.machines"}')"; return 1; }
+  cloud_sign_in box jerome || return 1
+  page Desk; page Machines
+  check wait_for 20 eval '[[ "$(desk cloud.notice "$d")" == box ]]' || { echo "cloud_pairs_page: no notice of box joining: $(desk cloud "$d")"; return 1; }
+  sleep 0.5; snap "$d" cloud_pairs_page >/dev/null
 }

@@ -145,7 +145,7 @@ impl Link {
 
     pub fn report(&self) {
         let Some(url) = (self.url)() else { return };
-        let nudged = NUDGED.load(Ordering::Relaxed) && self.reported.get().is_none_or(|at| at.elapsed() >= NUDGE_GAP);
+        let nudged = NUDGED.load(Ordering::Relaxed) && self.joined() != Joined::No && self.reported.get().is_none_or(|at| at.elapsed() >= NUDGE_GAP);
         if !nudged && (self.joined() == Joined::No || self.reported.get().is_some_and(|at| at.elapsed() < REPORT_EVERY)) {
             return;
         }
