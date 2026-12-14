@@ -133,3 +133,128 @@ cloud_app() {
   [[ "$(desk cloud.text "$d")" == "Signed in with test:jerome · "*" (this Mac)" ]] || { echo "cloud_app: $(desk cloud.text "$d")"; return 1; }
   sleep 0.5; snap "$d" cloud_app >/dev/null
 }
+
+cloud_on() { local d="$KANNA_STATE_DIR/machine-$1"; shift; KANNA_SOCKET="$d/kanna.sock" KANNA_STATE_DIR="$d/state" "$bin/kanna" "$@"; }
+
+cloud_daemon() {
+  local d="$KANNA_STATE_DIR/machine-$1"
+  mkdir -p "$d/state" && chmod 700 "$d"
+  KANNA_SOCKET="$d/kanna.sock" KANNA_STATE_DIR="$d/state" KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >>"$out/daemon-$1.log" 2>&1 &
+  wait_for 5 test -S "$d/kanna.sock" || { echo "the daemon $1 didn't open its socket"; return 1; }
+  cloud_on "$1" machine name "$1" >/dev/null
+}
+
+cloud_sign_in() {
+  local machine="$1" who="$2" joining code
+  cloud_on "$machine" cloud join --json >"$out/join-$machine.out" 2>&1 &
+  joining=$!
+  check wait_for 20 grep -q '"code"' "$out/join-$machine.out" || { echo "$machine: no code: $(cat "$out/join-$machine.out")"; return 1; }
+  code="$(head -1 "$out/join-$machine.out" | field code)"
+  check cloud_browser "$machine" "$code" "$who" || return 1
+  check wait_for 20 eval "! kill -0 $joining" || { echo "$machine: join didn't finish: $(cat "$out/join-$machine.out")"; return 1; }
+  wait "$joining" && grep -q '"joined"' "$out/join-$machine.out" || { echo "$machine: join failed: $(cat "$out/join-$machine.out")"; return 1; }
+}
+
+cloud_lists() { cloud_on "$1" machine list --json | python3 -c 'import json, sys
+peers = json.load(sys.stdin)["peers"]
+print(" ".join(sorted(p["name"] for p in peers if not p["me"] and p["trusted"] and not p["revoked"])))'; }
+
+cloud_three() {
+  export KANNA_MACHINE_MDNS=0 KANNA_MACHINE_PORT=0
+  cloud_worker || return 1
+  local name
+  for name in "$@"; do cloud_daemon "$name" || return 1; done
+}
+
+scenario cloud_pairs M4
+cloud_pairs() {
+  local worker phone_dir="$KANNA_STATE_DIR/phone"
+  cloud_three mbp vm || return 1
+  [[ "$(cloud_lists mbp)" == "" ]] || { echo "cloud_pairs: mbp knows machines before signing in: $(cloud_lists mbp)"; return 1; }
+  cloud_sign_in mbp jerome || return 1
+  cloud_sign_in vm jerome || return 1
+  check wait_for 20 eval '[[ "$(cloud_lists vm)" == mbp ]]' || { echo "cloud_pairs: vm doesn't list mbp: $(cloud_on vm machine list)"; return 1; }
+  cloud_on mbp cloud >/dev/null
+  check wait_for 20 eval '[[ "$(cloud_lists mbp)" == vm ]]' || { echo "cloud_pairs: mbp doesn't list vm: $(cloud_on mbp machine list)"; return 1; }
+  [[ "$(cloud_on mbp machine list --json | field log)" == None ]] || { echo "cloud_pairs: signing in wrote a peer log: $(cloud_on mbp machine list --json)"; return 1; }
+  local there; there="$(cloud_on mbp --host vm machine --json | field name)"
+  [[ "$there" == vm ]] || { echo "cloud_pairs: kanna --host vm on mbp: $there"; return 1; }
+
+  phone signin "$worker" jerome >"$out/phone-signin.out" || { echo "cloud_pairs: the phone didn't sign in: $(cat "$out/phone-signin.out")"; return 1; }
+  cloud_on mbp cloud >/dev/null; cloud_on vm cloud >/dev/null
+  local hello; hello="$(phone hello)" || { echo "cloud_pairs: the phone's hello: $hello"; return 1; }
+  [[ "$(echo "$hello" | python3 -c 'import json, sys; print(" ".join(sorted(m["name"] for m in json.load(sys.stdin)["machines"])))')" == "mbp vm" ]] || { echo "cloud_pairs: the phone's machines: $hello"; return 1; }
+  cloud_on mbp machine list | grep -q "^phones:" && cloud_on mbp machine list | grep -A3 "^phones:" | grep -q "iphone-" || { echo "cloud_pairs: mbp doesn't list the phone: $(cloud_on mbp machine list)"; return 1; }
+}
+
+cloud_worker_db() {
+  local db; db="$(find "$KANNA_STATE_DIR/worker" -name '*.sqlite' -path '*d1*' ! -name 'metadata.sqlite' | head -1)"
+  [[ -n "$db" ]] || { echo "no Worker database under $KANNA_STATE_DIR/worker"; return 1; }
+  sqlite3 "$db" "$1"
+}
+
+scenario cloud_pairs_forged M4
+cloud_pairs_forged() {
+  local worker
+  cloud_three mbp vm || return 1
+  cloud_sign_in mbp jerome || return 1
+  cloud_sign_in vm mallory || return 1
+  local vm_key; vm_key="$(cloud_on vm machine --json | field key)"
+  local ours; ours="$(cloud_worker_db "SELECT account FROM devices WHERE key = '$(cloud_on mbp machine --json | field key)'")"
+  cloud_worker_db "UPDATE devices SET account = '$ours' WHERE key = '$vm_key'" || return 1
+  cloud_on mbp cloud --json >"$out/forged.json"
+  grep -q "$vm_key" "$out/forged.json" || { echo "cloud_pairs_forged: the Worker didn't list the moved device: $(cat "$out/forged.json")"; return 1; }
+  sleep 1
+  [[ "$(cloud_lists mbp)" == "" ]] || { echo "cloud_pairs_forged: mbp let in a device signed in to another account: $(cloud_on mbp machine list)"; return 1; }
+  cloud_on mbp cloud | grep -q "vm.*can't be checked" || { echo "cloud_pairs_forged: kanna cloud doesn't say vm can't be checked: $(cloud_on mbp cloud)"; return 1; }
+
+  local mbp_proof; mbp_proof="$(cloud_worker_db "SELECT proof FROM devices WHERE key = '$(cloud_on mbp machine --json | field key)'")"
+  cloud_worker_db "UPDATE devices SET proof = '$(sed "s/'/''/g" <<<"$mbp_proof")' WHERE key = '$vm_key'" || return 1
+  cloud_on mbp cloud >/dev/null
+  sleep 1
+  [[ "$(cloud_lists mbp)" == "" ]] || { echo "cloud_pairs_forged: mbp let in a device on another device's proof: $(cloud_on mbp machine list)"; return 1; }
+}
+
+scenario cloud_pairs_apart M4
+cloud_pairs_apart() {
+  local worker
+  cloud_three mbp vm other || return 1
+  cloud_sign_in mbp jerome || return 1
+  cloud_sign_in vm jerome || return 1
+  cloud_sign_in other someone || return 1
+  cloud_on mbp cloud >/dev/null; cloud_on other cloud >/dev/null
+  check wait_for 20 eval '[[ "$(cloud_lists mbp)" == vm ]]' || { echo "cloud_pairs_apart: mbp: $(cloud_on mbp machine list)"; return 1; }
+  [[ "$(cloud_lists other)" == "" ]] || { echo "cloud_pairs_apart: another account's machine lists: $(cloud_lists other)"; return 1; }
+  local refused; refused="$(cloud_on other --host "$(cloud_on mbp machine --json | field key)" machine --json 2>&1)" && { echo "cloud_pairs_apart: another account reached mbp: $refused"; return 1; }
+  grep -q unpaired <<<"$refused" || { echo "cloud_pairs_apart: mbp refused another account's machine with: $refused"; return 1; }
+}
+
+scenario cloud_pairs_remove M4
+cloud_pairs_remove() {
+  local worker
+  cloud_three mbp vm || return 1
+  cloud_sign_in mbp jerome || return 1
+  cloud_sign_in vm jerome || return 1
+  cloud_on mbp cloud >/dev/null
+  check wait_for 20 eval '[[ "$(cloud_lists mbp)" == vm && "$(cloud_lists vm)" == mbp ]]' || { echo "cloud_pairs_remove: not paired: $(cloud_lists mbp) / $(cloud_lists vm)"; return 1; }
+  cloud_on mbp --host vm machine --json >/dev/null || { echo "cloud_pairs_remove: --host vm before removing"; return 1; }
+  local vm_key; vm_key="$(cloud_on vm machine --json | field key)"
+  local proof; proof="$(cloud_worker_db "SELECT proof FROM devices WHERE key = '$vm_key'")"
+  local said; said="$(cloud_on mbp cloud remove vm)"
+  [[ "$said" == "vm is off your Kanna Cloud account; your machines drop it now" ]] || { echo "cloud_pairs_remove: kanna cloud remove said: $said"; return 1; }
+  [[ "$(cloud_lists mbp)" == "" ]] || { echo "cloud_pairs_remove: mbp still lists vm: $(cloud_on mbp machine list)"; return 1; }
+  local refused; refused="$(cloud_on mbp --host vm machine --json 2>&1)" && { echo "cloud_pairs_remove: --host vm still works: $refused"; return 1; }
+  check wait_for 20 eval '[[ "$(cloud_lists vm)" == "" ]]' || { echo "cloud_pairs_remove: vm still lists mbp: $(cloud_on vm machine list)"; return 1; }
+
+  local account; account="$(cloud_worker_db "SELECT account FROM devices WHERE key = '$(cloud_on mbp machine --json | field key)'")"
+  cloud_worker_db "INSERT INTO devices (key, account, name, kind, approved_by, since, proof) VALUES ('$vm_key', '$account', 'vm', 'mac', 'test:jerome', 0, '$(sed "s/'/''/g" <<<"$proof")')" || return 1
+  cloud_on mbp cloud --json | grep -q "$vm_key" || { echo "cloud_pairs_remove: the Worker didn't relist vm"; return 1; }
+  sleep 1
+  [[ "$(cloud_lists mbp)" == "" ]] || { echo "cloud_pairs_remove: relisting vm on its old proof brought it back: $(cloud_on mbp machine list)"; return 1; }
+  cloud_worker_db "DELETE FROM devices WHERE key = '$vm_key'" || return 1
+
+  sleep 1
+  cloud_sign_in vm jerome || return 1
+  cloud_on mbp cloud >/dev/null
+  check wait_for 20 eval '[[ "$(cloud_lists mbp)" == vm ]]' || { echo "cloud_pairs_remove: signing in again didn't bring vm back: $(cloud_on mbp machine list)"; return 1; }
+}

@@ -7,5 +7,19 @@
 	"nonce": "00112233445566778899aabbccddeeff",
 	"body": "{\"key\":\"79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664\",\"name\":\"Studio\",\"kind\":\"mac\"}",
 	"message": "kanna/cloud/1\nPOST\n/v1/link\n1765400000\n00112233445566778899aabbccddeeff\n66ac36201ac8359568486fa4a77adeefb55162338d6b37f47caaeccd2469ae61",
-	"signature": "dcb6ab81fb67a73d8d289cb351e05ae25870234e6c040bb00b1c9f89a400dc38e9e770be35d9ede6f30efdadad52e15d60e9d873ed47796eed7c3c223297e508"
+	"signature": "dcb6ab81fb67a73d8d289cb351e05ae25870234e6c040bb00b1c9f89a400dc38e9e770be35d9ede6f30efdadad52e15d60e9d873ed47796eed7c3c223297e508",
+	"proof": {
+		"jwk": {
+			"kty": "RSA",
+			"n": "tnaH3uY0EOT6UDhWEuy5zNZAKoDlCQK0MrpjbPv0aIqCrxryF8RrabQ-DI-u7632PN4o1xt5VRX-7IWI3SfuL8uFXpIF9oANcTLL7YTSIt39QuznNoySNkGPZ440tR9xNKWOk59BuxSBpdwwtR_donP0U1QHOsSajh0EWG_2k-wDhoePVCq4s6mR1GU9G2kBZTDRcTteS6aT2I6bR_7hw5OV_Vx8MNxcxhwSlCz5xwBHLWrDHdmPPTFscJPhfGx_B5QZgK6l6Pg_KnRRkauypFX1WlZVAerx3WBk-FzC_Q-7j5n4-HhxcYc92vt3k4v33cejKUzhseMt6zAZqA-Iaw",
+			"e": "AQAB",
+			"kid": "test-vector",
+			"alg": "RS256",
+			"use": "sig"
+		},
+		"token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3QtdmVjdG9yIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2thbm5hLnRlc3QiLCJhdWQiOiJrYW5uYS50ZXN0Iiwic3ViIjoiamVyb21lIiwiaWF0IjoxNzY1MDAwMDAwLCJleHAiOjE3NjUwMDA2MDAsIm5vbmNlIjoiNjJiYWMxZDQyNWU3ZDYwNmI0MTVmYmFiMzgyOWNlYTI4NjQzY2E0ZmNlZjc0MTQwNTQ0ZjRjNjQyMWUxMzRiNSJ9.AYfxYGmJ0e5h3ACuKerOIuECTdZudiAu55vBo5JVYNJBWGZJsVnd-uonHCo9rDPw-zIP5QiVSIW29dkXSmCribm0kNrUnskigIYbF38kAv7u5BqA0JEblQvgBjl7c4XC8fMIa6Bjb3vBTrBcyYH1VUDxgYTT50yOemKhyV2u-XjIlnOw_Qy2sX6VdIo0-qDYCCA_BMp-TdG9N0XdD0em7oJ7nuwVRKJkHVB8GF4E7kShWgSIKwhqy1F-_zG2CwsXjCo6KPZXfgIjJgPQaVB4hBkr7ldJAx0JphqUrqmcpz8q5eMWCxrAFEKfmgp2CEHJYSs8pjIgGIJ1FhM9c_D-ow",
+		"random": "0123456789abcdef0123456789abcdef",
+		"sub": "jerome",
+		"iat": 1765000000
+	}
 }

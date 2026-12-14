@@ -11,6 +11,7 @@ import {
 } from "./identity.ts";
 import * as links from "./links.ts";
 import * as pages from "./pages.ts";
+import * as proofs from "./proofs.ts";
 import { remoteOf } from "./remote.ts";
 import { check, failed } from "./sign.ts";
 
@@ -115,7 +116,8 @@ async function identify(
 		verifier?: unknown;
 	},
 	key: string,
-): Promise<Identity> {
+	phone: boolean,
+): Promise<{ identity: Identity; proof: proofs.Proof }> {
 	const now = seconds();
 	switch (body.provider) {
 		case "apple": {
@@ -131,19 +133,26 @@ async function identify(
 				);
 			}
 			const audiences = env.APPLE_AUDIENCES.split(",").filter(Boolean);
-			return verifyAppleToken(
+			const identity = await verifyAppleToken(
 				body.token,
 				audiences,
 				await appleNonce(key, body.random),
 				now,
 				fetchAppleKeys,
 			);
+			return { identity, proof: { provider: "apple", token: body.token, random: body.random } };
 		}
 		case "test": {
 			if (!testing(url) || typeof body.token !== "string") {
 				throw new Refused(400, "no_provider", "there's no test sign-in here");
 			}
-			return testIdentity(body.token);
+			const identity = testIdentity(body.token);
+			const given =
+				typeof body.random === "string" && body.random.length >= 16 ? body.random : null;
+			return {
+				identity,
+				proof: await proofs.testProof(env.DB, identity.subject, key, phone, given, now),
+			};
 		}
 		default:
 			throw new Refused(400, "no_provider", "provider is apple");
@@ -168,8 +177,13 @@ async function api(request: Request, url: URL): Promise<Response> {
 			return who;
 		}
 		const device = accounts.newDevice(who.body, who.key);
-		const identity = await identify(url, who.body as object, who.key);
-		const account = await accounts.join(env.DB, identity, device, now);
+		const { identity, proof } = await identify(
+			url,
+			who.body as object,
+			who.key,
+			device.kind === "phone",
+		);
+		const account = await accounts.join(env.DB, identity, device, now, proof);
 		return json({ account, identity: accounts.label(identity) });
 	}
 	if (path === "/v1/link" && request.method === "POST") {
@@ -243,6 +257,8 @@ async function api(request: Request, url: URL): Promise<Response> {
 			me: who.key,
 			identities: await accounts.identities(env.DB, who.account!),
 			devices: await accounts.devices(env.DB, who.account!),
+			removals: await accounts.removals(env.DB, who.account!),
+			relay: env.RELAY_URL || null,
 		});
 	}
 	if (path === "/v1/where" && request.method === "POST") {
@@ -252,7 +268,13 @@ async function api(request: Request, url: URL): Promise<Response> {
 		}
 		await accounts.report(env.DB, who.key, accounts.where(who.body), now);
 		const devices = await accounts.devices(env.DB, who.account!);
-		return json({ account: who.account, devices: devices.filter((d) => d.key !== who.key) });
+		return json({
+			account: who.account,
+			me: devices.find((d) => d.key === who.key) ?? null,
+			devices: devices.filter((d) => d.key !== who.key),
+			removals: await accounts.removals(env.DB, who.account!),
+			relay: env.RELAY_URL || null,
+		});
 	}
 	const removing = path.match(/^\/v1\/devices\/([0-9a-f]{64})$/);
 	if (removing && request.method === "DELETE") {
@@ -260,10 +282,17 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who instanceof Response) {
 			return who;
 		}
-		if (!(await accounts.remove(env.DB, who.account!, removing[1]))) {
+		const removal =
+			removing[1] === who.key
+				? null
+				: proofs.removal((who.body as { removal?: unknown } | null)?.removal, who.key, removing[1]);
+		if (!(await accounts.remove(env.DB, who.account!, removing[1], removal, now))) {
 			return refusal(404, "no_device", "no such device on this account");
 		}
 		return json({ removed: removing[1] });
+	}
+	if (path === "/v1/test/keys" && request.method === "GET" && testing(url)) {
+		return json(await proofs.testKeys(env.DB));
 	}
 	return refusal(404, "not_found", "no such request");
 }
@@ -320,9 +349,15 @@ function movedAway(): Response {
 	);
 }
 
-async function finishSignIn(link: links.Link, identity: Identity, url: URL): Promise<Response> {
+async function finishSignIn(
+	link: links.Link,
+	identity: Identity,
+	signed: proofs.Proof,
+	url: URL,
+): Promise<Response> {
 	const proof = link.ticket ? random(32) : null;
-	if (!(await links.signedIn(env.DB, link, identity, proof && (await sha256(proof))))) {
+	const record = { ...identity, proof: signed };
+	if (!(await links.signedIn(env.DB, link, record, proof && (await sha256(proof))))) {
 		return movedAway();
 	}
 	if (proof) {
@@ -341,11 +376,13 @@ async function joinFrom(link: links.Link): Promise<string | null> {
 	}
 	let account: string;
 	try {
+		const record = JSON.parse(link.signed_in!) as Identity & { proof?: proofs.Proof };
 		account = await accounts.join(
 			env.DB,
-			JSON.parse(link.signed_in!) as Identity,
+			{ provider: record.provider, subject: record.subject, email: record.email },
 			{ key: link.key, name: link.name, kind: link.kind },
 			seconds(),
+			record.proof ?? null,
 		);
 	} catch (error) {
 		await links.release(env.DB, link);
@@ -436,7 +473,16 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (link instanceof Response) {
 			return link;
 		}
-		return finishSignIn(link, testIdentity(given.get("name") ?? ""), url);
+		const identity = testIdentity(given.get("name") ?? "");
+		const proof = await proofs.testProof(
+			env.DB,
+			identity.subject,
+			link.key,
+			link.kind === "phone",
+			link.browser!,
+			now,
+		);
+		return finishSignIn(link, identity, proof, url);
 	}
 	if (path === "/link/apple" && request.method === "GET" && providers.apple) {
 		const link = await owned(request, url.searchParams.get("state") ?? "");
@@ -450,7 +496,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			response_type: "code id_token",
 			response_mode: "form_post",
 			state: link.state,
-			nonce: link.browser!,
+			nonce: await appleNonce(link.key, link.browser!),
 		}).toString();
 		return Response.redirect(to.toString(), 302);
 	}
@@ -464,14 +510,15 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (link instanceof Response) {
 			return link;
 		}
+		const token = given.get("id_token") ?? "";
 		const identity = await verifyAppleToken(
-			given.get("id_token") ?? "",
+			token,
 			[env.APPLE_SERVICES_ID],
-			link.browser!,
+			await appleNonce(link.key, link.browser!),
 			now,
 			fetchAppleKeys,
 		);
-		return finishSignIn(link, identity, url);
+		return finishSignIn(link, identity, { provider: "apple", token, random: link.browser! }, url);
 	}
 	if (path === "/link/confirm") {
 		const state =
