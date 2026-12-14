@@ -124,6 +124,9 @@ impl Link {
                 let mut body = json!({ "key": here["key"], "name": here["name"], "kind": kind() });
                 if args["app"] == true {
                     body["app"] = json!(true);
+                    if args["callback"] == "https" {
+                        body["callback"] = json!("https");
+                    }
                 }
                 (self.call)(&url, "POST", "/v1/link".into(), Some(body), Box::new(move |reply| {
                     if reply.as_ref().is_err_and(|f| f.code == "joined") {

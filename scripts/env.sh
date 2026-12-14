@@ -412,5 +412,55 @@ kanna_sign_app() {
     done
   fi
   if [ -n "${KANNA_SIGN_TEAM:-}" ]; then set -- "$@" -r="$(kanna_requirement "$sign_bundle_id")"; fi
-  codesign --force --sign "$sign_identity" --identifier "$sign_bundle_id" "$@" --entitlements "$sign_root/apps/kanna/Resources/Kanna.entitlements" "$sign_app"
+  sign_entitlements="$sign_root/apps/kanna/Resources/Kanna.entitlements"
+  sign_profile="$sign_app/Contents/embedded.provisionprofile"
+  if [ -f "$sign_profile" ]; then
+    sign_team="$(security cms -D -i "$sign_profile" 2>/dev/null | plutil -extract TeamIdentifier.0 raw -o - - 2>/dev/null)"
+    [ -n "$sign_team" ] || { echo "kanna_sign_app: $sign_profile names no team" >&2; return 1; }
+    sign_merged="$(mktemp -d "${TMPDIR:-/tmp}/kanna-entitlements.XXXXXX")/Kanna.entitlements"
+    cp "$sign_entitlements" "$sign_merged"
+    /usr/libexec/PlistBuddy -c "Merge $sign_root/apps/kanna/Resources/KannaCloud.entitlements" \
+      -c "Add :com.apple.application-identifier string $sign_team.$sign_bundle_id" \
+      -c "Add :com.apple.developer.team-identifier string $sign_team" "$sign_merged" >/dev/null || return 1
+    sign_entitlements="$sign_merged"
+  fi
+  codesign --force --sign "$sign_identity" --identifier "$sign_bundle_id" "$@" --entitlements "$sign_entitlements" "$sign_app"
+  sign_status=$?
+  [ -z "${sign_merged:-}" ] || rm -rf "$(dirname "$sign_merged")"
+  sign_merged=""
+  return "$sign_status"
+}
+
+KANNA_MAC_PROFILES="${KANNA_MAC_PROFILES:-$HOME/.kanna/developer/profiles}"
+
+kanna_mac_profile() {
+  profile_bundle="$1" profile_hash="$2"
+  profile_file="$KANNA_MAC_PROFILES/$profile_bundle.provisionprofile"
+  [ -f "$profile_file" ] || { echo "no Developer ID provisioning profile for $profile_bundle at $profile_file: scripts/mac-profiles.sh makes it" >&2; return 1; }
+  profile_dir="$(mktemp -d "${TMPDIR:-/tmp}/kanna-profile.XXXXXX")" || return 1
+  kanna_mac_profile_check "$profile_dir/profile.plist"
+  profile_status=$?
+  rm -rf "$profile_dir"
+  return "$profile_status"
+}
+
+kanna_mac_profile_check() {
+  security cms -D -i "$profile_file" -o "$1" 2>/dev/null || { echo "$profile_file isn't a provisioning profile" >&2; return 1; }
+  profile_team="$(plutil -extract TeamIdentifier.0 raw -o - "$1" 2>/dev/null)"
+  [ "$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.application-identifier" "$1" 2>/dev/null)" = "$profile_team.$profile_bundle" ] ||
+    { echo "$profile_file isn't for $profile_bundle" >&2; return 1; }
+  /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.associated-domains" "$1" >/dev/null 2>&1 ||
+    { echo "$profile_file doesn't allow Associated Domains: scripts/mac-profiles.sh makes it again" >&2; return 1; }
+  profile_expires="$(plutil -extract ExpirationDate raw -o - "$1" 2>/dev/null)"
+  [ "$(date -u +%Y%m%d%H%M%S)" -lt "$(printf '%s' "$profile_expires" | tr -cd 0-9 | cut -c1-14)" ] 2>/dev/null || { echo "$profile_file expired on $profile_expires: scripts/mac-profiles.sh makes it again" >&2; return 1; }
+  profile_index=0
+  while profile_cert="$(plutil -extract "DeveloperCertificates.$profile_index" raw -o - "$1" 2>/dev/null)" && [ -n "$profile_cert" ]; do
+    if [ "$(printf '%s' "$profile_cert" | base64 -D | shasum -a 1 | cut -d' ' -f1 | tr a-f A-F)" = "$(printf '%s' "$profile_hash" | tr a-f A-F)" ]; then
+      echo "$profile_file"
+      return 0
+    fi
+    profile_index=$((profile_index + 1))
+  done
+  echo "$profile_file isn't for the Developer ID certificate $profile_hash: scripts/mac-profiles.sh makes it again" >&2
+  return 1
 }

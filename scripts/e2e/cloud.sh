@@ -101,7 +101,7 @@ cloud_app_browser() {
   grep -q "Sign in to Kanna Cloud" <<<"$page" && ! grep -q "Is this your device" <<<"$page" || { echo "not the app's sign-in page: ${page:0:400}"; return 1; }
   state="$(grep -o 'name="state" value="[0-9a-f]*"' <<<"$page" | head -1 | grep -o '[0-9a-f]\{64\}')"
   back="$(curl -s -o /dev/null -w '%{redirect_url}' -c "$jar" -b "$jar" --data-urlencode "state=$state" --data-urlencode "name=$2" "$worker/link/test")"
-  [[ "$back" == kanna-cloud://joined*\?proof=* ]] || { echo "the sign-in didn't come back to the app: $back"; return 1; }
+  [[ "$back" == "$3"\?proof=* ]] || { echo "the sign-in didn't come back to $3: $back"; return 1; }
   echo "${back#*proof=}"
 }
 
@@ -121,9 +121,11 @@ cloud_app() {
 
   local started start proof finished
   started="$(raw '{"id":1,"cmd":"cloud","args":{"action":"join","app":true}}')"
+  [[ "$(echo "$started" | field callback)" == kanna-cloud ]] || { echo "cloud_app: join for an app with no associated domains: $started"; return 1; }
+  started="$(raw '{"id":1,"cmd":"cloud","args":{"action":"join","app":true,"callback":"https"}}')"
   start="$(echo "$started" | field start)"
-  [[ "$start" == "$worker/link/app?ticket="* && "$(echo "$started" | field callback)" == kanna-cloud ]] || { echo "cloud_app: join for the app: $started"; return 1; }
-  proof="$(cloud_app_browser "$start" jerome)" || { echo "cloud_app: $proof"; return 1; }
+  [[ "$start" == "$worker/link/app?ticket="* && "$(echo "$started" | field callback)" == "$worker/link/back" ]] || { echo "cloud_app: join for the app: $started"; return 1; }
+  proof="$(cloud_app_browser "$start" jerome "$worker/link/back")" || { echo "cloud_app: $proof"; return 1; }
   finished="$(raw "{\"id\":1,\"cmd\":\"cloud\",\"args\":{\"action\":\"finish\",\"proof\":\"$proof\"}}")"
   [[ "$(echo "$finished" | field status)" == joined ]] || { echo "cloud_app: finish: $finished"; return 1; }
 
