@@ -209,6 +209,8 @@ describe("signing in from the app", () => {
 					"EA4J68749Z.build.kanna.app",
 					"EA4J68749Z.build.kanna.app.staging",
 					"EA4J68749Z.dev.kanna.phone",
+					"EA4J68749Z.dev.kanna.app",
+					"EA4J68749Z.dev.kanna.app.staging",
 				],
 			},
 		});

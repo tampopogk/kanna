@@ -68,6 +68,7 @@ preflight_credentials() {
   [[ -n "$identity" ]] || fail "no \"Developer ID Application\" identity in the keychain: install the certificate and its private key (security find-identity -v -p codesigning)"
   sign_hash="${identity%% *}"
   sign_name="${identity#* }"
+  mac_profile="$(kanna_mac_profile "$1" "$sign_hash")" || fail "Kanna Cloud's sign-in needs the app's Associated Domains, which need a Developer ID profile (docs/specs/cloud-service.md §3)"
   echo "    signing as $sign_name"
 
   [[ -f "$release_env" ]] || fail "$release_env is missing: it names the notary credential (APPLE_KEYCHAIN_PROFILE, APPLE_KEYCHAIN_PATH); run Kanna v2's ./kd release setup-notarization"
@@ -276,7 +277,7 @@ notarize() {
 }
 
 build_and_package() {
-  local arch triple built built_commit stage app binary rel stripped zip stray dmg linux update_tools update_protocol macos_target signature
+  local arch triple built built_commit stage app binary rel stripped zip stray dmg linux update_tools update_protocol macos_target signature domains
   : >"$verify_output"
   for arch in "${archs[@]}"; do
     step "Build $app_name $version for $arch at $(short "$commit")"
@@ -313,8 +314,12 @@ build_and_package() {
     step "Sign $arch"
     stray="$(find "$app/Contents" -type f ! -regex '.*/Contents/Helpers/[^/]*' ! -path "*/Contents/MacOS/Kanna" ! -path "*/Contents/Frameworks/Sparkle.framework/*" -exec sh -c 'file -b "$1" | grep -q Mach-O && echo "$1"' _ {} \;)"
     [[ -z "$stray" ]] || fail "Mach-O files other than Contents/MacOS/Kanna, Sparkle.framework and those directly in Contents/Helpers would go unsigned: $stray"
+    domains="$src/apps/kanna/Resources/KannaCloud.entitlements"
+    [[ ! -f "$domains" ]] || cp "$mac_profile" "$app/Contents/embedded.provisionprofile"
     kanna_sign_app "$src" "$app" "$sign_hash" --options runtime --timestamp || fail "signing $app failed"
     codesign --verify --strict --deep --verbose=2 "$app"
+    [[ ! -f "$domains" ]] || codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q "webcredentials:cloud.kanna.build" ||
+      fail "$app isn't signed with Kanna Cloud's Associated Domains"
 
     step "DMG $arch"
     ln -s /Applications "$stage/Applications"
@@ -504,7 +509,7 @@ run_staging() {
   tag="v$version"
   settle_problems
 
-  preflight_credentials
+  preflight_credentials dev.kanna.app.staging
   if $tag_exists; then
     ! github release view "$tag" --repo "$repo" >/dev/null 2>&1 || fail "nothing new to soak: $branch is still at $tag's commit, $(short "$commit") (release.sh --pick brings fixes from main)"
     echo "    $tag is already on origin at $(short "$commit") without a release: carrying on with it"
@@ -607,7 +612,7 @@ run_promote() {
   phone_cutoff "$commit"
   settle_problems
 
-  preflight_credentials
+  preflight_credentials dev.kanna.app
   github release view "$candidate" --repo "$repo" >/dev/null 2>&1 || fail "$repo has no pre-release $candidate: only a candidate release.sh --staging published can be promoted"
   if $tag_exists; then
     ! github release view "$tag" --repo "$repo" >/dev/null 2>&1 || fail "$repo already has a release $tag"

@@ -1,5 +1,6 @@
 import AppKit
 import AuthenticationServices
+import Security
 
 enum CloudSummary: Equatable {
     case none
@@ -49,8 +50,30 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         MainActor.assumeIsolated { window ?? NSApp.keyWindow ?? ASPresentationAnchor() }
     }
 
-    func start(page: URL, scheme: String) {
-        let session = ASWebAuthenticationSession(url: page, callbackURLScheme: scheme) { [weak self] url, error in
+    static let webCredentials: Set<String> = {
+        guard let task = SecTaskCreateFromSelf(nil),
+              let domains = SecTaskCopyValueForEntitlement(task, "com.apple.developer.associated-domains" as CFString, nil) as? [String] else { return [] }
+        return Set(domains.compactMap { $0.hasPrefix("webcredentials:") ? String($0.dropFirst("webcredentials:".count)) : nil })
+    }()
+
+    struct Refused: Error {
+        let message: String
+    }
+
+    static func callback(_ given: String?) throws(Refused) -> ASWebAuthenticationSession.Callback {
+        guard let given else { throw Refused(message: "Kanna Cloud didn't say where its page comes back to.") }
+        if webCredentials.isEmpty { return .customScheme(given) }
+        guard let back = URL(string: given), back.scheme == "https", let host = back.host() else {
+            throw Refused(message: "Kanna Cloud's page would come back on \(given), which other apps could catch.")
+        }
+        guard webCredentials.contains(host) else {
+            throw Refused(message: "This Kanna signs in only to \(webCredentials.sorted().joined(separator: " or ")), not \(host).")
+        }
+        return .https(host: host, path: back.path())
+    }
+
+    func start(page: URL, callback: ASWebAuthenticationSession.Callback) {
+        let session = ASWebAuthenticationSession(url: page, callback: callback) { [weak self] url, error in
             Task { @MainActor in self?.back(url, error) }
         }
         session.presentationContextProvider = self
@@ -98,13 +121,21 @@ extension AppController {
         guard cloudSignIn == nil else { return }
         cloudSummary = .working("Opening Kanna Cloud's sign-in…")
         refresh()
-        request("cloud", ["action": "join", "app": true]) { [weak self] reply in
+        var join: [String: JSON] = ["action": "join", "app": true]
+        if !CloudSignIn.webCredentials.isEmpty { join["callback"] = "https" }
+        request("cloud", join) { [weak self] reply in
             guard let self else { return }
-            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let scheme = reply["callback"]?.string,
-                  let url = URL(string: start) else {
+            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let url = URL(string: start) else {
                 if reply["error"]?["code"]?.string != "joined" {
                     cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a page to sign in on.", over: window)
                 }
+                return loadCloud()
+            }
+            let callback: ASWebAuthenticationSession.Callback
+            do throws(CloudSignIn.Refused) {
+                callback = try CloudSignIn.callback(reply["callback"]?.string)
+            } catch {
+                cloudProblem(error.message, over: window)
                 return loadCloud()
             }
             cloudSummary = .working("Sign in on Kanna Cloud's page.")
@@ -118,7 +149,7 @@ extension AppController {
                 loadCloud()
             })
             cloudSignIn = signIn
-            signIn.start(page: url, scheme: scheme)
+            signIn.start(page: url, callback: callback)
         }
     }
 
