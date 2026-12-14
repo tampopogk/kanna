@@ -2166,6 +2166,7 @@ dependencies = [
  "mdns-sd",
  "n0-future",
  "reqwest",
+ "ring",
  "rustls",
  "serde_json",
  "sha2 0.10.9",
