@@ -249,6 +249,8 @@ export type Passkey = {
 	added_by: string | null;
 	added: number;
 	link: Proof | null;
+	statement: string | null;
+	way: string | null;
 	removed: number | null;
 	removed_by: string | null;
 	removed_statement: string | null;
@@ -261,7 +263,7 @@ function passkeyOf<T extends PasskeyRow>(row: T): Omit<T, "link"> & { link: Proo
 }
 
 const PASSKEY_COLUMNS =
-	"credential, public_key, alg, name, added_by, added, link, removed, removed_by, removed_statement";
+	"credential, public_key, alg, name, added_by, added, link, statement, way, removed, removed_by, removed_statement";
 
 export async function passkeys(db: D1Database, account: string): Promise<Passkey[]> {
 	const rows = await db
@@ -305,6 +307,8 @@ export type NewPasskey = {
 	name: string;
 	addedBy: string | null;
 	link: Proof | null;
+	statement: string | null;
+	way: string | null;
 };
 
 export async function addPasskey(
@@ -325,7 +329,7 @@ export async function addPasskey(
 	statements.push(
 		db
 			.prepare(
-				"INSERT INTO passkeys (credential, account, public_key, alg, name, added_by, added, link) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO passkeys (credential, account, public_key, alg, name, added_by, added, link, statement, way) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
 			.bind(
 				key.credential,
@@ -336,6 +340,8 @@ export async function addPasskey(
 				key.addedBy,
 				now,
 				key.link && JSON.stringify(key.link),
+				key.statement,
+				key.way,
 			),
 	);
 	try {

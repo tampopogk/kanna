@@ -301,7 +301,12 @@ impl Link {
                     return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the new passkey's signature over this machine's key")));
                 }
                 let name = string(&args, "name").unwrap_or("Passkey");
+                let at = args["at"].as_u64().or_else(|| string(&args, "at").and_then(|a| a.parse().ok()));
                 let body = json!({ "r": r, "clientDataJSON": client, "attestationObject": attestation, "link": args["link"], "name": name });
+                let body = match self.vouched(&url, json!({ "at": at, "phone": false }), body) {
+                    Ok(body) => body,
+                    Err(failure) => return responder.reply(Err(error(failure))),
+                };
                 (self.call)(&url, "POST", "/v1/passkey/add".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
             }
             "passkey_remove" => {

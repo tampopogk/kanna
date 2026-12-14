@@ -50,9 +50,13 @@ final class PasskeySheet: NSObject, ASAuthorizationControllerDelegate, ASAuthori
         }
     }
 
-    static func assertion(rpId: String, challenge: Data) -> [ASAuthorizationRequest] {
+    static func assertion(rpId: String, challenge: Data, allow: Data? = nil) -> [ASAuthorizationRequest] {
         let platform = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpId).createCredentialAssertionRequest(challenge: challenge)
         platform.userVerificationPreference = .required
+        if let allow {
+            platform.allowedCredentials = [ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: allow)]
+            return [platform]
+        }
         let key = ASAuthorizationSecurityKeyPublicKeyCredentialProvider(relyingPartyIdentifier: rpId).createCredentialAssertionRequest(challenge: challenge)
         key.userVerificationPreference = .required
         return [platform, key]

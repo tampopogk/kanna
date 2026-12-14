@@ -13,6 +13,7 @@ import {
 	verifyAssertion,
 	verifyRegistration,
 	wayRemovedStatement,
+	wayStatement,
 } from "./webauthn.ts";
 
 export const CHALLENGE_SECONDS = 300;
@@ -177,7 +178,7 @@ export async function add(
 	db: D1Database,
 	key: string,
 	onAccount: string | null,
-	body: { r?: unknown; name?: unknown; link?: unknown },
+	body: { r?: unknown; name?: unknown; link?: unknown; signature?: unknown; way?: unknown },
 	registration: Registration,
 	at: Relying,
 	now: number,
@@ -205,13 +206,33 @@ export async function add(
 		if (linking.credential !== created.credential) {
 			throw new Refused(400, "no_link", "the link was signed by another passkey");
 		}
+		const way = typeof body.way === "string" && body.way.length <= 200 ? body.way : "";
+		const statement = wayStatement(created.credential, created.publicKey, way);
+		if (
+			!way ||
+			typeof body.signature !== "string" ||
+			!(await verify(key, body.signature, statement))
+		) {
+			throw new Refused(
+				400,
+				"bad_statement",
+				"adding a passkey needs this device's signature over it, naming its own way in",
+			);
+		}
 		const row = await take(db, given.r, key, "get", now);
 		await verifyAssertion(linking, created.publicKey, await challengeOf(row), at);
 		await accounts.addPasskey(
 			db,
 			account,
 			null,
-			{ ...created, name, addedBy: key, link: proofOf(row, linking) },
+			{
+				...created,
+				name,
+				addedBy: key,
+				link: proofOf(row, linking),
+				statement: body.signature,
+				way,
+			},
 			now,
 		);
 	} else {
@@ -219,7 +240,7 @@ export async function add(
 			db,
 			account,
 			{ handle: challenge.handle! },
-			{ ...created, name, addedBy: null, link: null },
+			{ ...created, name, addedBy: null, link: null, statement: null, way: null },
 			now,
 		);
 	}

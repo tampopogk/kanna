@@ -2,6 +2,7 @@ import { base64url, unbase64url, unhex, utf8 } from "./bytes.ts";
 import { Refused } from "./identity.ts";
 
 export const CHALLENGE_DOMAIN = "kanna/cloud/passkey/1";
+export const WAY_DOMAIN = "kanna/cloud/way/1";
 export const WAY_REMOVED_DOMAIN = "kanna/cloud/way-removed/1";
 
 export const ES256 = -7;
@@ -361,6 +362,10 @@ export function registrationOf(body: unknown): Registration {
 		clientDataJSON: given.clientDataJSON as string,
 		attestationObject: given.attestationObject as string,
 	};
+}
+
+export function wayStatement(credential: string, publicKey: string, way: string): string {
+	return [WAY_DOMAIN, credential, publicKey, way].join("\n");
 }
 
 export function wayRemovedStatement(account: string, credential: string): string {

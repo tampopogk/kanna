@@ -128,30 +128,52 @@ final class Cloud {
         problem = Self.said(error)
     }
 
-    private func signInWithPasskey(_ key: String) async throws {
+    private static func challenge(key: String, r: String, at: Int) -> Data? {
+        func bytes(_ hex: String) -> [UInt8]? {
+            var out: [UInt8] = []
+            var index = hex.startIndex
+            while index < hex.endIndex {
+                let next = hex.index(index, offsetBy: 2, limitedBy: hex.endIndex) ?? hex.endIndex
+                guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+                out.append(byte)
+                index = next
+            }
+            return out
+        }
+        guard let k = bytes(key), k.count == 32, let random = bytes(r), random.count == 32, at >= 0 else { return nil }
+        let time = withUnsafeBytes(of: UInt64(at).bigEndian, Array.init)
+        return Data(SHA256.hash(data: Data(Array("kanna/cloud/passkey/1".utf8) + k + random + [1] + time)))
+    }
+
+    private func signWithPasskey(_ key: String, allow: Data? = nil) async throws -> [String: Any] {
         let begun = try await call("POST", "/v1/passkey/begin", ["key": key, "name": name(), "kind": "phone"])
-        guard let rpId = begun["rpId"] as? String, let r = begun["r"] as? String,
-              let challenge = (begun["challenge"] as? String).flatMap(Base64URL.decode) else {
+        guard let rpId = begun["rpId"] as? String, let r = begun["r"] as? String, let at = begun["at"] as? Int,
+              let challenge = Self.challenge(key: key, r: r, at: at) else {
             throw Refused(code: "bad_reply", message: "Kanna Cloud didn't give a passkey challenge.")
         }
-        let authorization = try await sheet.perform(PasskeySheet.assertion(rpId: rpId, challenge: challenge))
+        let authorization = try await sheet.perform(PasskeySheet.assertion(rpId: rpId, challenge: challenge, allow: allow))
         guard let assertion = authorization.credential as? ASAuthorizationPublicKeyCredentialAssertion else {
-            throw Refused(code: "bad_passkey", message: "The passkey didn't sign in.")
+            throw Refused(code: "bad_passkey", message: "The passkey didn't sign.")
         }
-        _ = try await call("POST", "/v1/passkey/finish", [
-            "key": key, "name": name(), "kind": "phone", "r": r,
+        return [
+            "r": r,
             "credential": Base64URL.encode(assertion.credentialID),
             "clientDataJSON": Base64URL.encode(assertion.rawClientDataJSON),
             "authenticatorData": Base64URL.encode(assertion.rawAuthenticatorData),
             "signature": Base64URL.encode(assertion.signature),
             "userHandle": Base64URL.encode(assertion.userID),
-        ])
+        ]
+    }
+
+    private func signInWithPasskey(_ key: String) async throws {
+        let signed = try await signWithPasskey(key)
+        _ = try await call("POST", "/v1/passkey/finish", signed.merging(["key": key, "name": name(), "kind": "phone"]) { _, given in given })
     }
 
     private func makePasskey(_ key: String) async throws -> Bool {
-        let begun = try await call("POST", "/v1/passkey/new", ["key": key])
-        guard let rpId = begun["rpId"] as? String, let r = begun["r"] as? String, let account = begun["account"] as? String,
-              let challenge = (begun["challenge"] as? String).flatMap(Base64URL.decode),
+        let begun = try await call("POST", "/v1/passkey/new", ["key": key, "kind": "phone"])
+        guard let rpId = begun["rpId"] as? String, let r = begun["r"] as? String, let at = begun["at"] as? Int,
+              let challenge = Self.challenge(key: key, r: r, at: at),
               let handle = (begun["handle"] as? String).flatMap(Base64URL.decode) else {
             throw Refused(code: "bad_reply", message: "Kanna Cloud didn't give a passkey challenge.")
         }
@@ -162,12 +184,15 @@ final class Cloud {
               let attestation = registration.rawAttestationObject else {
             throw Refused(code: "bad_passkey", message: "The passkey wasn't made.")
         }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "r": r, "name": "\(name()), \(Date.now.formatted(.dateTime.day().month()))",
             "clientDataJSON": Base64URL.encode(registration.rawClientDataJSON),
             "attestationObject": Base64URL.encode(attestation),
         ]
-        _ = try await call("POST", "/v1/passkey/add", body, sign: made ? nil : ["account": account])
+        if !made {
+            body["link"] = try await signWithPasskey(key, allow: registration.credentialID)
+        }
+        _ = try await call("POST", "/v1/passkey/add", body, sign: made ? nil : ["at": at])
         return made
     }
 

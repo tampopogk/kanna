@@ -249,11 +249,18 @@ extension AppController {
                 return loadCloud()
             }
             let name = "\(Host.current().localizedName ?? "Mac"), \(Date.now.formatted(.dateTime.day().month()))"
-            let adding = CloudSignIn(window: window, needs: "attestationObject", finishWith: { [weak self] given, answer in
+            let adding = CloudSignIn(window: window, needs: "link_signature", finishWith: { [weak self] given, answer in
                 self?.request("cloud", [
                     "action": "passkey_add", "account": .string(account), "name": .string(name),
                     "r": .string(given["r"] ?? ""), "clientDataJSON": .string(given["clientDataJSON"] ?? ""),
                     "attestationObject": .string(given["attestationObject"] ?? ""),
+                    "at": .string(given["at"] ?? ""),
+                    "link": [
+                        "r": .string(given["link_r"] ?? ""), "credential": .string(given["link_credential"] ?? ""),
+                        "clientDataJSON": .string(given["link_clientDataJSON"] ?? ""),
+                        "authenticatorData": .string(given["link_authenticatorData"] ?? ""),
+                        "signature": .string(given["link_signature"] ?? ""),
+                    ],
                 ]) { answer($0) }
             }, done: { [weak self] problem in
                 guard let self else { return }

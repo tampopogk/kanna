@@ -131,6 +131,8 @@ pub struct Passkey {
     pub public_key: String,
     pub added_by: Option<String>,
     pub link: Value,
+    pub statement: Option<String>,
+    pub way: Option<String>,
 }
 
 fn passkeys_of(reply: &Value) -> Vec<Passkey> {
@@ -145,6 +147,8 @@ fn passkeys_of(reply: &Value) -> Vec<Passkey> {
                 public_key: p["public_key"].as_str()?.to_string(),
                 added_by: p["added_by"].as_str().filter(|k| is_key(k)).map(String::from),
                 link: p["link"].clone(),
+                statement: p["statement"].as_str().map(String::from),
+                way: p["way"].as_str().map(String::from),
             })
         })
         .collect()
@@ -295,35 +299,35 @@ impl Account {
                 }
             }
         }
-        for passkey in &passkeys {
-            let Some(by) = &passkey.added_by else { continue };
-            if let Some(checked) = checking(by, &passkey.link).ok().filter(|c| c.account == format!("passkey:{}", passkey.credential)) {
-                proven.entry(by.clone()).or_default().push(checked);
-            }
-        }
+        let ties: Vec<(String, String)> = passkeys
+            .iter()
+            .filter_map(|passkey| {
+                let (by, statement, way) = (passkey.added_by.as_deref()?, passkey.statement.as_deref()?, passkey.way.as_deref()?);
+                let ours = format!("passkey:{}", passkey.credential);
+                let linked = checking(by, &passkey.link).ok()?.account == ours;
+                let vouched = log::verify(by, statement, crate::cloud_proof::way_statement(&passkey.credential, &passkey.public_key, way).as_bytes()).is_ok();
+                let holds = proven.get(by).is_some_and(|checks| checks.iter().any(|c| c.account == way));
+                (linked && vouched && holds).then(|| (way.to_string(), ours))
+            })
+            .collect();
         let mut ways: BTreeSet<String> = BTreeSet::from([own.account.clone()]);
-        let mut held: BTreeSet<String> = BTreeSet::from([me.to_string()]);
         loop {
-            let mut grew = false;
-            for (key, checks) in &proven {
-                if !held.contains(key) && checks.iter().any(|c| ways.contains(&c.account)) {
-                    held.insert(key.clone());
-                    grew = true;
-                }
-                if held.contains(key) {
-                    for checked in checks {
-                        grew |= ways.insert(checked.account.clone());
-                    }
+            let before = ways.len();
+            for (a, b) in &ties {
+                if ways.contains(a) || ways.contains(b) {
+                    ways.insert(a.clone());
+                    ways.insert(b.clone());
                 }
             }
-            if !grew {
+            if ways.len() == before {
                 break;
             }
         }
+        let proven: BTreeMap<String, Vec<Checked>> = proven.into_iter().map(|(key, checks)| (key, checks.into_iter().filter(|c| ways.contains(&c.account)).collect::<Vec<_>>())).filter(|(_, checks)| !checks.is_empty()).collect();
         let mut candidates = vec![];
         for row in rows.iter().filter(|d| d["key"] != me) {
             let Some(mut device) = listed(row) else { continue };
-            match proven.get(&device.key).filter(|_| held.contains(&device.key)) {
+            match proven.get(&device.key) {
                 Some(checks) => {
                     device.phone = checks.iter().any(|c| c.phone);
                     device.iat = checks.iter().map(|c| c.iat).max().unwrap_or(0);
@@ -565,6 +569,14 @@ mod tests {
         fn row(&self, added_by: Option<&str>, link: Value) -> Value {
             json!({ "credential": self.credential, "public_key": self.cose, "added_by": added_by, "link": link, "removed": null })
         }
+
+        fn added(&self, by: &SecretKey, way: &str) -> Value {
+            let key = by.public().to_string();
+            let mut row = self.row(Some(&key), self.sign_in(&key, false, 5));
+            row["way"] = way.into();
+            row["statement"] = log::sign(by, crate::cloud_proof::way_statement(&self.credential, &self.cose, way).as_bytes()).into();
+            row
+        }
     }
 
     fn named(account: &Account) -> Vec<&str> {
@@ -596,25 +608,57 @@ mod tests {
     }
 
     #[test]
-    fn a_passkey_its_own_signature_ties_to_an_apple_device_counts_both_ways() {
-        let (mbp, v) = seeded();
+    fn a_passkey_tied_both_ways_to_an_apple_device_counts_both_ways() {
+        let (mbp_secret, v) = seeded();
         let keys = Keys { apple: vec![], test: Some(vec![v["jwk"].clone()]) };
-        let mbp = mbp.public().to_string();
+        let mbp = mbp_secret.public().to_string();
         let passkey = Authenticator::new("p1");
         let box_ = "bb".repeat(32);
-        let reply = json!({
-            "service": SERVICE,
-            "passkeys": [passkey.row(Some(&mbp), passkey.sign_in(&mbp, false, 5))],
-            "devices": [
-                { "key": mbp, "name": "mbp", "since": 1, "proof": proof(&v, v["token"].as_str().unwrap()) },
-                { "key": v["vm"]["key"], "name": "vm", "since": 2, "proof": proof(&v, v["vm"]["token"].as_str().unwrap()) },
-                { "key": box_, "name": "box", "since": 3, "proof": passkey.sign_in(&box_, false, 20) },
-            ],
-        });
+        let devices = json!([
+            { "key": mbp, "name": "mbp", "since": 1, "proof": proof(&v, v["token"].as_str().unwrap()) },
+            { "key": v["vm"]["key"], "name": "vm", "since": 2, "proof": proof(&v, v["vm"]["token"].as_str().unwrap()) },
+            { "key": box_, "name": "box", "since": 3, "proof": passkey.sign_in(&box_, false, 20) },
+        ]);
+        let reply = json!({ "service": SERVICE, "passkeys": [passkey.added(&mbp_secret, "test:jerome")], "devices": devices });
         let from_apple = Account::from_reply(&mbp, &reply, &keys, &BTreeSet::new()).unwrap();
         assert_eq!(named(&from_apple), ["vm", "box"]);
         let from_passkey = Account::from_reply(&box_, &reply, &keys, &BTreeSet::new()).unwrap();
         assert_eq!(named(&from_passkey), ["mbp", "vm"]);
+
+        let mut unvouched = reply.clone();
+        unvouched["passkeys"][0]["statement"] = Value::Null;
+        assert!(named(&Account::from_reply(&box_, &unvouched, &keys, &BTreeSet::new()).unwrap()).is_empty());
+        assert_eq!(named(&Account::from_reply(&mbp, &unvouched, &keys, &BTreeSet::new()).unwrap()), ["vm"]);
+        let elsewhere = json!({ "service": SERVICE, "passkeys": [passkey.added(&mbp_secret, "test:someone")], "devices": devices });
+        assert!(named(&Account::from_reply(&box_, &elsewhere, &keys, &BTreeSet::new()).unwrap()).is_empty());
+        let mut unlinked = reply.clone();
+        unlinked["passkeys"][0]["link"] = passkey.sign_in(&box_, false, 5);
+        assert!(named(&Account::from_reply(&box_, &unlinked, &keys, &BTreeSet::new()).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_device_listed_again_with_a_strangers_proof_brings_in_no_new_way() {
+        let (mbp_secret, v) = seeded();
+        let keys = Keys { apple: vec![], test: Some(vec![v["jwk"].clone()]) };
+        let mbp = mbp_secret.public().to_string();
+        let stranger = Authenticator::new("theirs");
+        let (vm, intruder) = (v["vm"]["key"].as_str().unwrap().to_string(), "ee".repeat(32));
+        let reply = json!({
+            "service": SERVICE,
+            "passkeys": [stranger.row(None, Value::Null)],
+            "devices": [
+                { "key": mbp, "name": "mbp", "since": 1, "proof": proof(&v, v["token"].as_str().unwrap()) },
+                { "key": vm, "name": "vm", "since": 2, "proof": proof(&v, v["vm"]["token"].as_str().unwrap()) },
+                { "key": vm, "name": "vm", "since": 2, "proof": stranger.sign_in(&vm, false, 9) },
+                { "key": mbp, "name": "mbp", "since": 1, "proof": stranger.sign_in(&mbp, false, 9) },
+                { "key": intruder, "name": "intruder", "since": 3, "proof": stranger.sign_in(&intruder, false, 10) },
+            ],
+        });
+        let account = Account::from_reply(&mbp, &reply, &keys, &BTreeSet::new()).unwrap();
+        assert!(!account.devices.is_empty() && account.devices.iter().all(|d| d.key == vm));
+        assert_eq!(account.id, "test:jerome");
+        assert!(account.device(&intruder).is_none());
+        assert!(account.unchecked.contains_key(&intruder));
     }
 
     #[test]

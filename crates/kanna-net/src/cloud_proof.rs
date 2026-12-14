@@ -5,12 +5,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const CHALLENGE_DOMAIN: &str = "kanna/cloud/passkey/1";
+pub const WAY_DOMAIN: &str = "kanna/cloud/way/1";
 pub const WAY_REMOVED_DOMAIN: &str = "kanna/cloud/way-removed/1";
 
 const ES256: i64 = -7;
 const EDDSA: i64 = -8;
 const UP: u8 = 0x01;
 const UV: u8 = 0x04;
+const AT: u8 = 0x40;
 
 pub struct Relying<'a> {
     pub rp_id: &'a str,
@@ -37,6 +39,10 @@ pub fn challenge(key: &[u8], r: &[u8], phone: bool, at: u64) -> String {
     hash.update([u8::from(phone)]);
     hash.update(at.to_be_bytes());
     BASE64URL_NOPAD.encode(&hash.finalize())
+}
+
+pub fn way_statement(credential: &str, public_key: &str, way: &str) -> String {
+    [WAY_DOMAIN, credential, public_key, way].join("\n")
 }
 
 pub fn way_removed_statement(account: &str, credential: &str) -> String {
@@ -180,6 +186,31 @@ pub fn check_passkey(proof: &Value, device_key: &str, public_key: &str, relying:
     good.map(|()| (phone, at)).map_err(|_| "bad_signature")
 }
 
+pub struct Made {
+    pub credential: String,
+    pub public_key: String,
+}
+
+pub fn read_registration(client_data: &str, attestation: &str, device_key: &[u8], r: &[u8], phone: bool, at: u64, relying: &Relying) -> Result<Made, &'static str> {
+    let client = BASE64URL_NOPAD.decode(client_data.as_bytes()).map_err(|_| "bad_proof")?;
+    check_client(&client, "webauthn.create", &challenge(device_key, r, phone, at), relying)?;
+    let object = BASE64URL_NOPAD.decode(attestation.as_bytes()).map_err(|_| "bad_proof")?;
+    let mut start = 0;
+    let Some(Cbor::Map(map)) = cbor(&object, &mut start) else { return Err("bad_proof") };
+    let Some(Cbor::Bytes(data)) = field(&map, &Cbor::Text("authData".into())) else { return Err("bad_proof") };
+    check_auth(data, relying)?;
+    if data[32] & AT == 0 || data.len() < 55 {
+        return Err("bad_proof");
+    }
+    let length = usize::from(u16::from_be_bytes([data[53], data[54]]));
+    let id = data.get(55..55 + length).ok_or("bad_proof")?;
+    let mut end = 55 + length;
+    cbor(data, &mut end).ok_or("bad_public_key")?;
+    let cose = &data[55 + length..end];
+    cose_key(cose)?;
+    Ok(Made { credential: BASE64URL_NOPAD.encode(id), public_key: BASE64URL_NOPAD.encode(cose) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,7 +259,37 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_registration_made_for_this_device() {
+        let v = vectors();
+        let public_key = BASE64URL_NOPAD.decode(v["public_key"].as_str().unwrap().as_bytes()).unwrap();
+        let (key, r, at) = ([7u8; 32], [9u8; 32], 1_797_000_000);
+        let relying = Relying { rp_id: "localhost", origin: "http://localhost:8797" };
+        let client = serde_json::json!({ "type": "webauthn.create", "challenge": challenge(&key, &r, false, at), "origin": relying.origin }).to_string();
+        let mut data = Sha256::digest(b"localhost").to_vec();
+        data.extend([UP | UV | AT, 0, 0, 0, 0]);
+        data.extend([0u8; 16]);
+        data.extend([0, 4, 1, 2, 3, 4]);
+        data.extend(&public_key);
+        let mut object = vec![0xa3, 0x63];
+        object.extend(b"fmt");
+        object.push(0x64);
+        object.extend(b"none");
+        object.push(0x67);
+        object.extend(b"attStmt");
+        object.extend([0xa0, 0x68]);
+        object.extend(b"authData");
+        object.extend([0x59, (data.len() >> 8) as u8, data.len() as u8]);
+        object.extend(&data);
+        let (client, object) = (BASE64URL_NOPAD.encode(client.as_bytes()), BASE64URL_NOPAD.encode(&object));
+        let made = read_registration(&client, &object, &key, &r, false, at, &relying).unwrap();
+        assert_eq!((made.credential.as_str(), made.public_key.as_str()), ("AQIDBA", v["public_key"].as_str().unwrap()));
+        assert_eq!(read_registration(&client, &object, &[8u8; 32], &r, false, at, &relying).err(), Some("wrong_challenge"));
+        assert_eq!(read_registration(&client, &object, &key, &r, true, at, &relying).err(), Some("wrong_challenge"));
+    }
+
+    #[test]
     fn statements_match_the_workers() {
+        assert_eq!(way_statement("Y3JlZA", "a2V5", "apple:001"), "kanna/cloud/way/1\nY3JlZA\na2V5\napple:001");
         assert_eq!(way_removed_statement("acct-1", "Y3JlZA"), "kanna/cloud/way-removed/1\nacct-1\npasskey\nY3JlZA");
     }
 }

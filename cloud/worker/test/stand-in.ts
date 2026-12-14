@@ -21,10 +21,26 @@ async function make(): Promise<unknown> {
 		{ challenge: attr(page, "challenge"), rpId: attr(page, "rp"), handle: attr(page, "handle") },
 		start.origin,
 	);
-	const back = await fetch(new URL("/link/passkey/add", start.origin), {
+	const confirm = await (
+		await fetch(new URL("/link/passkey/add", start.origin), {
+			method: "POST",
+			body: new URLSearchParams({ r, ...made }),
+		})
+	).text();
+	const carried = Object.fromEntries(
+		[...confirm.matchAll(/name="(made_[A-Za-z]+|r|back)" value="([^"]*)"/g)].map((m) => [
+			m[1],
+			m[2],
+		]),
+	);
+	const link = await passkey.get(
+		{ challenge: attr(confirm, "challenge"), rpId: attr(confirm, "rp") },
+		start.origin,
+	);
+	const back = await fetch(new URL("/link/passkey/added", start.origin), {
 		method: "POST",
 		redirect: "manual",
-		body: new URLSearchParams({ r, ...made }),
+		body: new URLSearchParams({ ...carried, ...link, userHandle: "" }),
 	});
 	writeFileSync(file, await passkey.save());
 	return Object.fromEntries(new URL(back.headers.get("Location") ?? "").searchParams);

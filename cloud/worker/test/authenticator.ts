@@ -70,6 +70,10 @@ export class Authenticator {
 		this.handle = handle;
 	}
 
+	get publicKey(): string {
+		return base64url(this.cose);
+	}
+
 	async save(): Promise<string> {
 		return JSON.stringify({
 			credential: base64url(this.credential),

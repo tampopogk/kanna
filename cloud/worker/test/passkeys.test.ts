@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { wayRemovedStatement } from "../src/webauthn.ts";
+import { wayRemovedStatement, wayStatement } from "../src/webauthn.ts";
 import { Authenticator } from "./authenticator.ts";
 import { Browser, Device, ORIGIN } from "./device.ts";
 
@@ -107,6 +107,8 @@ describe("passkeys", () => {
 		const refused = await mac.call("POST", "/v1/passkey/add", {
 			r: again.body.r,
 			link: { ...wrong, r: theirs.body.r },
+			way: "test:alice",
+			signature: await mac.signText(wayStatement(passkey.id, passkey.publicKey, "test:alice")),
 			...remade,
 		});
 		expect(refused.body.error).toBe("bad_challenge");
@@ -115,27 +117,47 @@ describe("passkeys", () => {
 		const made3 = await passkey.create(third.body, ORIGIN);
 		const linking = await mac.call("POST", "/v1/passkey/begin", mac.about());
 		const link = await passkey.get(linking.body, ORIGIN);
-		const added = await mac.call("POST", "/v1/passkey/add", {
+		const unvouched = await mac.call("POST", "/v1/passkey/add", {
 			r: third.body.r,
 			link: { ...link, r: linking.body.r },
-			name: "Mac, 14 Dec",
+			way: "test:alice",
+			signature: await mac.signText(wayStatement(passkey.id, "other", "test:alice")),
 			...made3,
 		});
+		expect(unvouched.body.error).toBe("bad_statement");
+		const fourth = await mac.call("POST", "/v1/passkey/new", mac.about());
+		const made4 = await passkey.create(fourth.body, ORIGIN);
+		const relinking = await mac.call("POST", "/v1/passkey/begin", mac.about());
+		const relink = await passkey.get(relinking.body, ORIGIN);
+		const signature = await mac.signText(wayStatement(passkey.id, passkey.publicKey, "test:alice"));
+		const added = await mac.call("POST", "/v1/passkey/add", {
+			r: fourth.body.r,
+			link: { ...relink, r: relinking.body.r },
+			way: "test:alice",
+			signature,
+			name: "Mac, 14 Dec",
+			...made4,
+		});
 		expect(added.status).toBe(200);
-		const account = third.body.account;
+		const account = fourth.body.account;
 		expect(added.body.account).toBe(account);
 
 		const joined = await signIn(box, passkey);
 		expect(joined.body.account).toBe(account);
 
 		const listed = await mac.call("GET", "/v1/account");
-		expect(listed.body.passkeys[0]).toMatchObject({ name: "Mac, 14 Dec", added_by: mac.key });
+		expect(listed.body.passkeys[0]).toMatchObject({
+			name: "Mac, 14 Dec",
+			added_by: mac.key,
+			statement: signature,
+			way: "test:alice",
+		});
 		expect(listed.body.passkeys[0].link).toMatchObject({
 			provider: "passkey",
 			credential: passkey.id,
-			r: linking.body.r,
+			r: relinking.body.r,
 			phone: false,
-			at: linking.body.at,
+			at: relinking.body.at,
 		});
 
 		const forged = await mac.signText(wayRemovedStatement("acct-other", passkey.id));
@@ -319,8 +341,11 @@ describe("adding a passkey from an app", () => {
 		const location = new URL(back.headers.get("Location")!);
 		expect(location.protocol).toBe("kanna-cloud:");
 		const returned = Object.fromEntries(location.searchParams);
+		expect(Number(returned.at)).toBe(begun.body.at);
 		const added = await mac.call("POST", "/v1/passkey/add", {
 			r: returned.r,
+			way: "test:carol",
+			signature: await mac.signText(wayStatement(passkey.id, passkey.publicKey, "test:carol")),
 			clientDataJSON: returned.clientDataJSON,
 			attestationObject: returned.attestationObject,
 			link: {

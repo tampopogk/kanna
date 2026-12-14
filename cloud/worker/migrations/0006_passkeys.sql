@@ -10,6 +10,8 @@ CREATE TABLE passkeys (
 	added_by TEXT,
 	added INTEGER NOT NULL,
 	link TEXT,
+	statement TEXT,
+	way TEXT,
 	removed INTEGER,
 	removed_by TEXT,
 	removed_statement TEXT

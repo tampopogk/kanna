@@ -676,6 +676,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 				back: given.get("back") === "https" ? "https" : undefined,
 				carry: {
 					made_r: challenge.r,
+					made_at: String(challenge.at),
 					made_clientDataJSON: registration.clientDataJSON,
 					made_attestationObject: registration.attestationObject,
 				},
@@ -687,6 +688,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		const given = await form(request);
 		const back = new URLSearchParams({
 			r: given.get("made_r") ?? "",
+			at: given.get("made_at") ?? "",
 			clientDataJSON: given.get("made_clientDataJSON") ?? "",
 			attestationObject: given.get("made_attestationObject") ?? "",
 			link_r: given.get("r") ?? "",

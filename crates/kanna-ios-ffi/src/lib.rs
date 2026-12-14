@@ -137,7 +137,14 @@ fn cloud(request: *const c_char) -> Result<Value, Value> {
     let path = request["path"].as_str().filter(|p| p.starts_with("/v1/")).ok_or_else(|| failure("bad_request", "a Kanna Cloud path starts with /v1/"))?;
     let mut body = request.get("body").filter(|b| !b.is_null()).cloned();
     if let (Some(sign), Some(body)) = (request.get("sign"), body.as_mut()) {
-        service.vouch(sign, body).map_err(|f| failure(&f.code, f.message))?;
+        let mut sign = sign.clone();
+        if sign["removed"].is_null() {
+            let keys = kanna_net::cloud::Keys::from_json(&request["keys"]);
+            let (account, _, _) = runtime.block_on(kanna_net::cloud::checked_account(&service, keys, false)).map_err(|f| failure(&f.code, f.message))?;
+            sign["way"] = Value::String(account.id);
+            sign["phone"] = Value::Bool(true);
+        }
+        service.vouch(&sign, body).map_err(|f| failure(&f.code, f.message))?;
     }
     runtime.block_on(service.call(method, path, body.as_ref())).map_err(|f| failure(&f.code, f.message))
 }
