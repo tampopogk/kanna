@@ -387,7 +387,7 @@ const APPLE_TEAM = "EA4J68749Z";
 const APPS = [
 	"build.kanna.app",
 	"build.kanna.app.staging",
-	"dev.kanna.phone",
+	"build.kanna.app.dev",
 	"dev.kanna.app",
 	"dev.kanna.app.staging",
 ];

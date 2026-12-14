@@ -34,7 +34,7 @@ The phone has an app per channel, as the Mac does. `scripts/release-ios.sh` take
 
 | App | Bundle ID | Xcode configuration | Kanna Cloud Worker | Built by | Goes to |
 |---|---|---|---|---|---|
-| Kanna Dev | `dev.kanna.phone` | Debug | staging's | Xcode | a phone, from Xcode |
+| Kanna Dev | `build.kanna.app.dev` | Debug | staging's | Xcode | a phone, from Xcode |
 | Kanna Staging | `build.kanna.app.staging` | Staging | staging's | a candidate, `vX.Y.Z-staging.N` | the paired phones, from this Mac |
 | Kanna | `build.kanna.app` | Release | production's | a release, `vX.Y.Z` | TestFlight, then the App Store |
 
@@ -64,7 +64,7 @@ The phone has an app per channel, as the Mac does. `scripts/release-ios.sh` take
 
 | Needs | Now | To do |
 |---|---|---|
-| Bundle ID and team | `dev.kanna.phone`, `EA4J68749Z` | R2: Release config `build.kanna.app`, *Kanna*; Staging config `build.kanna.app.staging`, *Kanna Staging*; Debug stays |
+| Bundle ID and team | `dev.kanna.phone`, `EA4J68749Z` | R2: Release config `build.kanna.app`, *Kanna*; Staging config `build.kanna.app.staging`, *Kanna Staging*; Debug `build.kanna.app.dev`, *Kanna Dev* |
 | Distribution signing | Apple Development identities only, on this Mac | R5: an Apple Distribution certificate in the login keychain |
 | Icon | light, dark, tinted, 1024 px, opaque ([app icon](ios-app-icon.md)) | Kanna Staging's has a STAGING band |
 | Launch screen | `UILaunchScreen: {}` | none |
@@ -172,9 +172,11 @@ Kanna ships through TestFlight from now on. Its first upload waits for these ste
 8. [ ] **Internal testers.** Same app → TestFlight → Internal Testing → **+** → a group (e.g. "Kanna team") with automatic distribution on → add your Apple ID; testers must be users in Users and Access. On the iPhone, install TestFlight from the App Store and accept the invitation email.
 9. [ ] **The device check.** On Jerome's iPhone 15, the TestFlight build pairs with the Mac and shows the demo from the pairing screen; Kanna Staging, installed from this Mac, signs in to Kanna Cloud's staging Worker.
 
-### Kanna Staging's Apple user ID
+### The App IDs' group
 
-`build.kanna.app.staging` has Sign in with Apple as a primary App ID of its own, outside `build.kanna.app`'s group, which the user accepted (2026-12-15): if Apple gives it another user ID than the Mac's sign-in page gets, signing in with Apple on Kanna Staging makes an account of its own, and a passkey is the way into the Mac's ([cloud service §5](cloud-service.md#5-apple)).
+Only the user can do this, once for each of `build.kanna.app.staging` and `build.kanna.app.dev`:
+
+1. [ ] [Identifiers](https://developer.apple.com/account/resources/identifiers/list) → the App ID → Sign in with Apple → Edit → *Group with an existing primary App ID* → `build.kanna.app`. Outside the group, the app may get another Apple user ID than the Mac's sign-in page, and so an account of its own ([cloud service §5](cloud-service.md#5-apple)).
 
 ## 9. Rejected
 

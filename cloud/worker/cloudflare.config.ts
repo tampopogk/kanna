@@ -15,7 +15,7 @@ const channels = {
 		name: "kanna-cloud-staging",
 		domain: "cloud-staging.kanna.build",
 		database: "kanna-cloud-staging",
-		audiences: "dev.kanna.app.staging,build.kanna.app.staging,dev.kanna.phone",
+		audiences: "dev.kanna.app.staging,build.kanna.app.staging,build.kanna.app.dev",
 		limits: "1002",
 		appleServicesId: "build.kanna.cloud.staging",
 		relay: "https://relay.kanna.build:8446",
@@ -45,7 +45,7 @@ export default defineConfig(({ mode }) => {
 					simple: { limit: 120, period: 60 },
 				}),
 				APPLE_AUDIENCES: bindings.text<string>(
-					channel?.audiences ?? "dev.kanna.app.dev,dev.kanna.phone",
+					channel?.audiences ?? "dev.kanna.app.dev,build.kanna.app.dev",
 				),
 				APPLE_SERVICES_ID: bindings.text<string>(channel?.appleServicesId ?? ""),
 				RELAY_URL: bindings.text<string>(channel?.relay ?? ""),
