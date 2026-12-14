@@ -2,13 +2,20 @@ import SwiftUI
 
 @main
 struct KannaApp: App {
-    @State private var store = Store.launch()
+    @State private var live = Store.launch()
+    @State private var demo: Store?
     @Environment(\.scenePhase) private var phase
+
+    private var store: Store { demo ?? live }
 
     var body: some Scene {
         WindowGroup {
             Root()
                 .environment(store)
+                .environment(\.demo) { on in
+                    demo = on ? Store.demo() : nil
+                    store.foreground(true)
+                }
                 .tint(K.accent)
                 .onChange(of: phase, initial: true) {
                     if phase != .inactive { store.foreground(phase == .active) }
@@ -17,12 +24,16 @@ struct KannaApp: App {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var demo: (Bool) -> Void = { _ in }
+}
+
 struct MainTabs: View {
     @Environment(Store.self) private var store
 
     var body: some View {
         @Bindable var s = store
-        TabView(selection: $s.tab) {
+        TabView(selection: Binding(get: { store.tab }, set: { store.select($0) })) {
             Tab("Chat", systemImage: "bubble.left", value: AppTab.chat) {
                 NavigationStack { ChatView() }
             }

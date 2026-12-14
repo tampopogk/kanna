@@ -21,6 +21,7 @@ printf '.worktrees/\ntarget/\n' >"$work/.gitignore"
 commit() { echo "$1" >"$work/$1.txt" && g add -A && g commit -q -m "$2" && g rev-parse HEAD; }
 commit a "first" >/dev/null
 g tag -a v4.1.0 -m "Kanna v4.1.0"
+mkdir -p "$work/crates/kanna-net/src" && echo 'pub const VERSION: u64 = 3;' >"$work/crates/kanna-net/src/phone.rs"
 b="$(commit b "second")"
 g push -q origin main refs/tags/v4.1.0
 
@@ -156,6 +157,14 @@ said "this Mac now has rustc 2.0" || fail "soak report: doesn't say the toolchai
 [[ -z "$(on_origin refs/tags/v4.1.1)" ]] || fail "promote, dry run: tagged"
 release --promote --dry-run || { fail "promote of a young candidate, dry run: exit $?"; show; }
 said "warning: v4.1.1-staging.2 is 1d 0h old" || fail "promote of a young candidate, dry run: no warning"
+! said "the App Store's phone" || fail "promote with no phone on the App Store: warned about it"
+g tag -a ios/v4.1.0 -m "phone" -m "Phone: 1" "v4.1.0^{}"
+release --promote --dry-run || { fail "promote that cuts off the App Store's phone, dry run: exit $?"; show; }
+said "warning: this serves phone stream 3 and the App Store's phone (4.1.0) speaks 1" || { fail "promote that cuts off the App Store's phone: no warning"; show; }
+g tag -d ios/v4.1.0 >/dev/null && g tag -a ios/v4.1.0 -m "phone" -m "Phone: 2" "v4.1.0^{}"
+release --promote --dry-run || { fail "promote the App Store's phone still talks to, dry run: exit $?"; show; }
+! said "the App Store's phone" || fail "promote the App Store's phone still talks to: warned"
+g tag -d ios/v4.1.0 >/dev/null
 
 release --fail v4.1.1-staging.1 --dry-run the Desk loses focus || { fail "fail, dry run: exit $?"; show; }
 [[ -z "$(on_origin refs/tags/failed/v4.1.1-staging.1)" ]] || fail "fail, dry run: tagged"

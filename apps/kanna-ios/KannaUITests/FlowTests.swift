@@ -373,6 +373,29 @@ final class FlowTests: XCTestCase {
         shot("no-network")
     }
 
+    func testTheDemoRunsOnSampleDataAndEnds() {
+        app.launch()
+        tap("Try the demo")
+        shot("after-demo-tap")
+        see("Demo")
+        tabBar("Shelf")
+        see("Demo")
+        app.buttons["chip"].tap()
+        see("no machine is connected")
+        shot("demo")
+        app.buttons["end-demo"].tap()
+        see("Pair with one of your machines")
+    }
+
+    func testAPhoneTooOldForItsMacSaysToUpdate() {
+        chip("lan", more: ["-outdated", "YES"])
+        see("Kanna versions don't match")
+        see("update this phone's app")
+        app.buttons["chip"].tap()
+        see("speaks phone stream 3")
+        shot("outdated")
+    }
+
     func testADayOldMessageAsksBeforeItGoes() {
         chip("lan", more: ["-dayOld", "kanna"])
         see("A day old, not sent")
@@ -529,6 +552,31 @@ final class FlowTests: XCTestCase {
         say("And now?")
         see("Schedule history page is out of date", 8)
         shot("two-planners")
+    }
+
+    func testTappingTheChatTabShowsTheLatestMessage() {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna", "-longChat", "YES"]
+        app.launch()
+        let last = app.staticTexts["Earlier note 40 of 40."]
+        XCTAssertTrue(last.waitForExistence(timeout: 15))
+        XCTAssertTrue(last.isHittable, "the chat opens at the latest message")
+        for _ in 0..<4 { app.swipeDown() }
+        XCTAssertTrue(app.staticTexts["Earlier note 1 of 40."].waitForExistence(timeout: 5))
+        XCTAssertFalse(last.exists && last.isHittable)
+        tabBar("Chat")
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        let shown = NSPredicate(format: "isHittable == true")
+        wait(for: [expectation(for: shown, evaluatedWith: last)], timeout: 5)
+        shot("chat-tab-to-latest")
+        for _ in 0..<4 { app.swipeDown() }
+        tabBar("Shelf")
+        tabBar("Chat")
+        wait(for: [expectation(for: shown, evaluatedWith: app.staticTexts["Earlier note 40 of 40."])], timeout: 5)
+        tabBar("Shelf")
+        tap("Keep terminal output")
+        see("On studio's Desk")
+        tabBar("Shelf")
+        see("2 of 3")
     }
 
     func testTheRepoSwitcherMovesTheLink() {

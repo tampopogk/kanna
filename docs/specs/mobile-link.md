@@ -62,7 +62,7 @@ sequenceDiagram
 - **`kanna phone pair`** shows the same QR in a terminal, for a Linux machine you're logged in to. Adding still takes a gesture in a Kanna.app, so a machine with no app refuses (`gesture_required`).
 - **The gesture stays on the Mac.** The phone waits on *Confirm on the Mac*.
 - **Pair with another machine,** at the foot of the repo sheet, forgets this machine, its chat and the key, and goes back to pairing. Revoking from the Mac does the same to a phone when it next dials.
-- **One log per install:** dev, staging and production Kannas are separate logs, so the phone app has a build per channel ([build channels](build-channels.md)).
+- **One log per install:** dev, staging and production Kannas are separate logs ([build channels](build-channels.md)), and an install pairs with one of them. The store's *Kanna* pairs with whichever the user runs, Staging included, and *Kanna Dev* installs beside it for a dev Kanna ([iPhone release](ios-release.md#1-decisions)).
 
 Mockup of the Mac's side: `#pair-mac` in [`mobile.html`](../../references/mockups/mobile.html).
 

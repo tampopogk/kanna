@@ -33,6 +33,10 @@ enum Rust {
         try object(request.withCString { try take(kanna_phone_open($0)) })
     }
 
+    static func cloud(_ request: String) throws -> [String: Any] {
+        try object(request.withCString { try take(kanna_phone_cloud($0)) })
+    }
+
     static func write(_ stream: UInt64, _ line: String) throws {
         _ = try line.withCString { try take(kanna_phone_write(stream, $0)) }
     }

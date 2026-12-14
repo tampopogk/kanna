@@ -1980,6 +1980,7 @@ dependencies = [
  "libc",
  "qrcode",
  "regex",
+ "rusqlite",
  "serde_json",
  "tokio",
 ]
@@ -2005,14 +2006,6 @@ name = "kanna-client"
 version = "0.0.0"
 dependencies = [
  "libc",
- "serde_json",
-]
-
-[[package]]
-name = "kanna-cloud"
-version = "0.0.0"
-dependencies = [
- "kanna-net",
  "serde_json",
 ]
 
@@ -2172,6 +2165,8 @@ dependencies = [
  "kanna-build",
  "mdns-sd",
  "n0-future",
+ "reqwest",
+ "rustls",
  "serde_json",
  "sha2 0.10.9",
  "spake2",

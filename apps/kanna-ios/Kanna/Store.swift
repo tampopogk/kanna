@@ -17,6 +17,7 @@ final class Store {
     private static let reviveLimit = Duration.seconds(3)
     private static let slowAfter = Duration.milliseconds(1500)
     @ObservationIgnored let backend: Backend
+    @ObservationIgnored let cloud: Cloud?
     @ObservationIgnored private let keep: Keep
     @ObservationIgnored private var items: [String: [Item]] = [:]
     @ObservationIgnored private var queued: [Queued] = []
@@ -41,6 +42,7 @@ final class Store {
     @ObservationIgnored private var linkKey = ""
 
     let fixture: Bool
+    var demo = false
     var paired: Bool
     var pairStep = PairStep.start
     var pairError: String?
@@ -58,8 +60,10 @@ final class Store {
     var statsPages: [String: StatsPage] = [:]
     var moving = false
     var noNetwork = false
+    var outdated: String?
     var roundTrip = 0
     var tab = AppTab.chat
+    var toLatest = 0
     var shelfPath: [String] = []
     var pendingPick: String?
     var pickFull: String?
@@ -86,9 +90,16 @@ final class Store {
         return Store(backend: LiveBackend(), fixture: false)
     }
 
+    static func demo() -> Store {
+        let store = Store(backend: FixtureBackend(paired: true, planner: "idle"), fixture: true)
+        store.demo = true
+        return store
+    }
+
     init(backend: Backend, fixture: Bool) {
         self.backend = backend
         self.fixture = fixture
+        cloud = fixture ? nil : Cloud.configured.map { service in Cloud(service: service) { [weak backend] in backend?.phoneName ?? "iPhone" } }
         keep = Keep(memory: fixture)
         paired = backend.paired != nil
         backend.onNotice = { [weak self] in self?.notice($0) }
@@ -270,6 +281,7 @@ final class Store {
                 let target = reach(repo.plannerKey)
                 let hello = try await dial(target, mine)
                 guard mine == generation else { return }
+                outdated = nil
                 arrived(hello, on: hello.key)
                 if let target, hello.key != target.key, hello.key != repo.plannerKey { step(.failed) }
                 await measure()
@@ -281,6 +293,7 @@ final class Store {
                 forgetPairing()
             } catch {
                 guard mine == generation else { return }
+                outdated = (error as? Refused).flatMap { $0.code == "other_phone_version" ? $0.message : nil }
                 unlinked()
                 step(.failed)
                 retry()
@@ -961,6 +974,11 @@ final class Store {
         afterTabChange()
     }
 
+    func select(_ new: AppTab) {
+        if new == tab, new == .chat { toLatest += 1 }
+        tab = new
+    }
+
     func afterTabChange() {
         switch tab {
         case .shelf: refreshShelf()
@@ -969,7 +987,7 @@ final class Store {
             askedStats = .distantPast
             refreshStats()
         case .quiz: openQuiz()
-        case .chat: break
+        case .chat: toLatest += 1
         }
     }
 

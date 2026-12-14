@@ -1,0 +1,11 @@
+{
+	"seed": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+	"key": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+	"method": "POST",
+	"path": "/v1/link",
+	"time": "1765400000",
+	"nonce": "00112233445566778899aabbccddeeff",
+	"body": "{\"key\":\"79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664\",\"name\":\"Studio\",\"kind\":\"mac\"}",
+	"message": "kanna/cloud/1\nPOST\n/v1/link\n1765400000\n00112233445566778899aabbccddeeff\n66ac36201ac8359568486fa4a77adeefb55162338d6b37f47caaeccd2469ae61",
+	"signature": "dcb6ab81fb67a73d8d289cb351e05ae25870234e6c040bb00b1c9f89a400dc38e9e770be35d9ede6f30efdadad52e15d60e9d873ed47796eed7c3c223297e508"
+}
