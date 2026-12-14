@@ -11,6 +11,8 @@ export type Proof =
 	| {
 			provider: "passkey";
 			r: string;
+			phone: boolean;
+			at: number;
 			credential: string;
 			clientDataJSON: string;
 			authenticatorData: string;

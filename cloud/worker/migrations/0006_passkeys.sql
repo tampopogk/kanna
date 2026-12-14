@@ -9,7 +9,7 @@ CREATE TABLE passkeys (
 	name TEXT NOT NULL,
 	added_by TEXT,
 	added INTEGER NOT NULL,
-	statement TEXT,
+	link TEXT,
 	removed INTEGER,
 	removed_by TEXT,
 	removed_statement TEXT
@@ -22,6 +22,8 @@ CREATE TABLE passkey_challenges (
 	purpose TEXT NOT NULL,
 	account TEXT,
 	handle TEXT,
+	phone INTEGER NOT NULL DEFAULT 0,
+	at INTEGER NOT NULL,
 	expires INTEGER NOT NULL
 );
 CREATE INDEX passkey_challenges_key ON passkey_challenges(key);

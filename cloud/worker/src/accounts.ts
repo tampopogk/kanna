@@ -248,32 +248,38 @@ export type Passkey = {
 	name: string;
 	added_by: string | null;
 	added: number;
-	statement: string | null;
+	link: Proof | null;
 	removed: number | null;
 	removed_by: string | null;
 	removed_statement: string | null;
 };
 
+type PasskeyRow = Omit<Passkey, "link"> & { link: string | null };
+
+function passkeyOf<T extends PasskeyRow>(row: T): Omit<T, "link"> & { link: Proof | null } {
+	return { ...row, link: parse(row.link) };
+}
+
+const PASSKEY_COLUMNS =
+	"credential, public_key, alg, name, added_by, added, link, removed, removed_by, removed_statement";
+
 export async function passkeys(db: D1Database, account: string): Promise<Passkey[]> {
 	const rows = await db
-		.prepare(
-			"SELECT credential, public_key, alg, name, added_by, added, statement, removed, removed_by, removed_statement FROM passkeys WHERE account = ? ORDER BY added",
-		)
+		.prepare(`SELECT ${PASSKEY_COLUMNS} FROM passkeys WHERE account = ? ORDER BY added`)
 		.bind(account)
-		.all<Passkey>();
-	return rows.results;
+		.all<PasskeyRow>();
+	return rows.results.map(passkeyOf);
 }
 
 export async function passkey(
 	db: D1Database,
 	credential: string,
 ): Promise<(Passkey & { account: string }) | null> {
-	return db
-		.prepare(
-			"SELECT credential, account, public_key, alg, name, added_by, added, statement, removed, removed_by, removed_statement FROM passkeys WHERE credential = ?",
-		)
+	const row = await db
+		.prepare(`SELECT account, ${PASSKEY_COLUMNS} FROM passkeys WHERE credential = ?`)
 		.bind(credential)
-		.first<Passkey & { account: string }>();
+		.first<PasskeyRow & { account: string }>();
+	return row && passkeyOf(row);
 }
 
 export async function handleOf(db: D1Database, account: string): Promise<string> {
@@ -298,7 +304,7 @@ export type NewPasskey = {
 	alg: number;
 	name: string;
 	addedBy: string | null;
-	statement: string | null;
+	link: Proof | null;
 };
 
 export async function addPasskey(
@@ -319,7 +325,7 @@ export async function addPasskey(
 	statements.push(
 		db
 			.prepare(
-				"INSERT INTO passkeys (credential, account, public_key, alg, name, added_by, added, statement) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO passkeys (credential, account, public_key, alg, name, added_by, added, link) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 			)
 			.bind(
 				key.credential,
@@ -329,7 +335,7 @@ export async function addPasskey(
 				key.name,
 				key.addedBy,
 				now,
-				key.statement,
+				key.link && JSON.stringify(key.link),
 			),
 	);
 	try {

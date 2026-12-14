@@ -12,7 +12,7 @@ import {
 import * as links from "./links.ts";
 import * as pages from "./pages.ts";
 import * as passkeys from "./passkeys.ts";
-import { assertionOf, challengeFor, registrationOf } from "./webauthn.ts";
+import { assertionOf, registrationOf } from "./webauthn.ts";
 import * as proofs from "./proofs.ts";
 import { remoteOf } from "./remote.ts";
 import { check, failed } from "./sign.ts";
@@ -286,7 +286,8 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who instanceof Response) {
 			return who;
 		}
-		const issued = await passkeys.issue(env.DB, who.key, "get", now);
+		const phone = (who.body as { kind?: unknown } | null)?.kind === "phone";
+		const issued = await passkeys.issue(env.DB, who.key, "get", phone, now);
 		return json({ rpId: url.hostname, ...issued });
 	}
 	if (path === "/v1/passkey/finish" && request.method === "POST") {
@@ -311,8 +312,8 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who instanceof Response) {
 			return who;
 		}
-		const begun = await passkeys.begin(env.DB, who.key, who.account, now);
-		const asked = (who.body ?? {}) as { app?: unknown; callback?: unknown };
+		const asked = (who.body ?? {}) as { app?: unknown; callback?: unknown; kind?: unknown };
+		const begun = await passkeys.begin(env.DB, who.key, asked.kind === "phone", who.account, now);
 		const https = asked.callback === "https";
 		return json({
 			rpId: url.hostname,
@@ -598,7 +599,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (link instanceof Response) {
 			return link;
 		}
-		const issued = await passkeys.issue(env.DB, link.key, "get", now);
+		const issued = await passkeys.issue(env.DB, link.key, "get", link.kind === "phone", now);
 		return pages.passkey(
 			{ mode: "get", state: link.state, rp: url.hostname, ...issued },
 			link.name,
@@ -625,14 +626,19 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (link instanceof Response) {
 			return link;
 		}
-		const begun = await passkeys.begin(env.DB, link.key, null, now);
+		const begun = await passkeys.begin(env.DB, link.key, link.kind === "phone", null, now);
 		return pages.passkey(
 			{ mode: "create", state: link.state, rp: url.hostname, ...begun },
 			link.name,
 		);
 	}
 	if (path === "/link/passkey/add" && request.method === "GET") {
-		const challenge = await passkeys.pending(env.DB, url.searchParams.get("r") ?? "", now);
+		const challenge = await passkeys.pending(
+			env.DB,
+			url.searchParams.get("r") ?? "",
+			"create",
+			now,
+		);
 		if (!challenge) {
 			return pages.problem("This has expired", "Go back to Kanna and add the passkey again.", 410);
 		}
@@ -643,7 +649,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 				state: "",
 				rp: url.hostname,
 				r: challenge.r,
-				challenge: await challengeFor(challenge.key, challenge.r),
+				challenge: await passkeys.challengeOf(challenge),
 				handle: challenge.handle ?? "",
 				back: url.searchParams.get("back") === "https" ? "https" : undefined,
 			},
@@ -652,10 +658,42 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 	}
 	if (path === "/link/passkey/add" && request.method === "POST") {
 		const given = await form(request);
+		const challenge = await passkeys.pending(env.DB, given.get("r") ?? "", "create", now);
+		if (!challenge) {
+			return pages.problem("This has expired", "Go back to Kanna and add the passkey again.", 410);
+		}
+		const registration = registrationOf(Object.fromEntries(given));
+		const created = await passkeys.made(challenge, registration, passkeys.relying(url));
+		const issued = await passkeys.issue(env.DB, challenge.key, "get", challenge.phone === 1, now);
+		return pages.passkey(
+			{
+				mode: "get",
+				action: "/link/passkey/added",
+				state: "",
+				rp: url.hostname,
+				...issued,
+				allow: created.credential,
+				back: given.get("back") === "https" ? "https" : undefined,
+				carry: {
+					made_r: challenge.r,
+					made_clientDataJSON: registration.clientDataJSON,
+					made_attestationObject: registration.attestationObject,
+				},
+			},
+			"your account",
+		);
+	}
+	if (path === "/link/passkey/added" && request.method === "POST") {
+		const given = await form(request);
 		const back = new URLSearchParams({
-			r: given.get("r") ?? "",
-			clientDataJSON: given.get("clientDataJSON") ?? "",
-			attestationObject: given.get("attestationObject") ?? "",
+			r: given.get("made_r") ?? "",
+			clientDataJSON: given.get("made_clientDataJSON") ?? "",
+			attestationObject: given.get("made_attestationObject") ?? "",
+			link_r: given.get("r") ?? "",
+			link_credential: given.get("credential") ?? "",
+			link_clientDataJSON: given.get("clientDataJSON") ?? "",
+			link_authenticatorData: given.get("authenticatorData") ?? "",
+			link_signature: given.get("signature") ?? "",
 		});
 		const to =
 			given.get("back") === "https"
