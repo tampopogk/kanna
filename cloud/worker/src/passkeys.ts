@@ -1,6 +1,7 @@
 import * as accounts from "./accounts.ts";
 import { random } from "./bytes.ts";
 import { type Identity, Refused } from "./identity.ts";
+import type { Proof } from "./proofs.ts";
 import { verify } from "./sign.ts";
 import {
 	type Assertion,
@@ -97,7 +98,7 @@ export async function signIn(
 	assertion: Assertion,
 	at: Relying,
 	now: number,
-): Promise<Identity> {
+): Promise<{ identity: Identity; proof: Proof }> {
 	await take(db, r, key, "get", now);
 	const found = await accounts.passkey(db, assertion.credential);
 	if (!found || found.removed !== null) {
@@ -111,17 +112,15 @@ export async function signIn(
 	}
 	await verifyAssertion(assertion, found.public_key, await challengeFor(key, r as string), at);
 	return {
-		provider: "passkey",
-		subject: assertion.credential,
-		email: null,
-		proof: JSON.stringify({
-			type: "passkey",
-			r,
+		identity: { provider: "passkey", subject: assertion.credential, email: null },
+		proof: {
+			provider: "passkey",
+			r: r as string,
 			credential: assertion.credential,
 			clientDataJSON: assertion.clientDataJSON,
 			authenticatorData: assertion.authenticatorData,
 			signature: assertion.signature,
-		}),
+		},
 	};
 }
 

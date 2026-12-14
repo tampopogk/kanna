@@ -132,7 +132,7 @@ final class Links: TerminalLink {
         } else {
             relayToken = .null
         }
-        let wanted = status["paired"]?.bool == true && status["broken"] == .null ? peers.filter { peer in
+        let wanted = (status["paired"]?.bool == true || status["account"]?.string != nil) && status["broken"] == .null ? peers.filter { peer in
             peer["trusted"]?.bool == true && peer["revoked"]?.bool != true && peer["conflict"]?.bool != true && peer["name"]?.string != nil
         } : []
         if !wanted.isEmpty, appKey == nil, let keyPath {

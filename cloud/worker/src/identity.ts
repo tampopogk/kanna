@@ -4,7 +4,6 @@ export type Identity = {
 	provider: "apple" | "test" | "passkey";
 	subject: string;
 	email: string | null;
-	proof?: string | null;
 };
 
 export class Refused extends Error {

@@ -25,6 +25,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastSeen: [String: Date] = [:]
     var cloudSummary = CloudSummary.none
     var cloudSignIn: CloudSignIn?
+    var cloudKnown: Set<String>?
+    var cloudJoined: String?
+    var cloudTimer: Timer?
     private var server: SocketServer?
     private var signalSources: [DispatchSourceSignal] = []
     private var ownerSource: DispatchSourceProcess?
@@ -763,6 +766,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.machinesPage.revoke = { [weak self, weak controller] name in self?.revokePhone(name, over: controller?.window) }
         controller.machinesPage.signIn = { [weak self, weak controller] in self?.signInToCloud(over: controller?.window) }
         controller.machinesPage.signOut = { [weak self, weak controller] in self?.signOutOfCloud(over: controller?.window) }
+        controller.machinesPage.remove = { [weak self, weak controller] device in self?.removeFromCloud(device, over: controller?.window) }
+        controller.machinesPage.dismiss = { [weak self] in self?.dismissCloudNotice() }
         controller.machinesPage.addPasskey = { [weak self, weak controller] in self?.addCloudPasskey(over: controller?.window) }
         controller.onFrameChange = { [weak self] in
             self?.recordFrame(id)

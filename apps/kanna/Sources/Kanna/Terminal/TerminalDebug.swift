@@ -43,12 +43,30 @@ enum TerminalDebug {
                 "gridWidth": .number(Double(view.canvas.frame.width)), "scale": .number(Double(view.window?.backingScaleFactor ?? 0)),
                 "marginColor": view.marginColor.map { .string($0) } ?? .null,
             ]
+            if let row = args["fonts"]?.number {
+                let fonts = (0..<size.columns).map { Self.font(surface, column: $0, row: UInt16(row)) }
+                reply["fonts"] = .array(fonts)
+                reply["fontLanguages"] = .object(Dictionary(fonts.compactMap(\.string).map { ($0, Self.cjkLanguages($0)) }, uniquingKeysWith: { a, _ in a }))
+            }
             if let grid = view.grid { reply["grid"] = [.number(Double(grid.cols)), .number(Double(grid.rows))] }
             if let progress = view.progress {
                 reply["progress"] = ["state": .number(Double(progress.state.rawValue)), "value": .number(Double(progress.progress))]
             }
             return reply
         }
+    }
+
+    private static func font(_ surface: ghostty_surface_t, column: UInt16, row: UInt16) -> JSON {
+        var buffer = [CChar](repeating: 0, count: 256)
+        let length = ghostty_surface_cell_font(surface, column, row, &buffer, buffer.count)
+        guard length > 0 else { return .null }
+        return .string(String(decoding: buffer[0..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self))
+    }
+
+    private static func cjkLanguages(_ postScriptName: String) -> JSON {
+        let font = CTFontCreateWithName(postScriptName as CFString, 12, nil)
+        let languages = (CTFontCopyAttribute(font, kCTFontLanguagesAttribute) as? [String]) ?? []
+        return .array(languages.filter { ["ja", "zh", "ko"].contains($0.split(separator: "-").first.map(String.init) ?? "") }.map { .string($0) })
     }
 
     private static func click(_ view: TerminalSurfaceView, _ click: [String: JSON]) throws {

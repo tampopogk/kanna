@@ -1,6 +1,5 @@
 ALTER TABLE accounts ADD COLUMN handle TEXT;
 CREATE UNIQUE INDEX accounts_handle ON accounts(handle);
-ALTER TABLE devices ADD COLUMN proof TEXT;
 
 CREATE TABLE passkeys (
 	credential TEXT PRIMARY KEY,

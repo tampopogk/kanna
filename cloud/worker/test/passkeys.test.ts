@@ -47,7 +47,7 @@ describe("passkeys", () => {
 		expect(account.body.passkeys[0].statement).toBeNull();
 		const box = account.body.devices.find((d: { key: string }) => d.key === linux.key);
 		expect(box.approved_by).toBe(`passkey:${passkey.id}`);
-		expect(box.proof.type).toBe("passkey");
+		expect(box.proof.provider).toBe("passkey");
 		expect(box.proof.credential).toBe(passkey.id);
 	});
 
@@ -134,13 +134,6 @@ describe("passkeys", () => {
 		const late = await Device.make("late");
 		expect((await signIn(late, passkey)).body.error).toBe("no_passkey");
 	});
-
-	it("a test sign-in carries no proof", async () => {
-		const mac = await Device.make("Mac");
-		await mac.signIn("bob");
-		const account = await mac.call("GET", "/v1/account");
-		expect(account.body.devices[0].proof).toBeNull();
-	});
 });
 
 function step(html: string): {
@@ -200,7 +193,7 @@ describe("the link page's passkeys", () => {
 
 		const account = await linux.call("GET", "/v1/account");
 		expect(account.body.devices[0].proof).toMatchObject({
-			type: "passkey",
+			provider: "passkey",
 			credential: passkey.id,
 		});
 
@@ -318,5 +311,28 @@ describe("adding a passkey from an app", () => {
 		expect(added.status).toBe(200);
 		const box = await Device.make("box", "linux");
 		expect((await signIn(box, passkey)).body.account).toBe(begun.body.account);
+	});
+});
+
+describe("adding a passkey from an app with Kanna's own address", () => {
+	it("comes back on /link/back, which only Kanna's apps can catch", async () => {
+		const mac = await Device.make("Mac");
+		await mac.signIn("erin");
+		const begun = await mac.call("POST", "/v1/passkey/new", {
+			...mac.about(),
+			app: true,
+			callback: "https",
+		});
+		expect(begun.body.callback).toBe(`${ORIGIN}/link/back`);
+		const start = new URL(begun.body.start);
+		const page = await (await new Browser().go("GET", start.pathname + start.search)).text();
+		expect(page).toContain('name="back" value="https"');
+		const back = await new Browser().go("POST", "/link/passkey/add", {
+			r: begun.body.r,
+			back: "https",
+			clientDataJSON: "e30",
+			attestationObject: "oA",
+		});
+		expect(back.headers.get("Location")).toMatch(/^http:\/\/localhost\/link\/back\?r=/);
 	});
 });

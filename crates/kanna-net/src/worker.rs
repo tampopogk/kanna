@@ -28,6 +28,21 @@ pub fn base(text: &str) -> Option<String> {
     (fine && (scheme == "https" || (scheme == "http" && loopback))).then(|| text.to_string())
 }
 
+pub async fn fetch_keys(url: &str) -> Result<Vec<Value>, Failure> {
+    tls();
+    let client = reqwest::Client::builder().timeout(WAIT).user_agent(concat!("kanna/", env!("CARGO_PKG_VERSION"))).build().map_err(unreachable)?;
+    let reply = client.get(url).send().await.map_err(unreachable)?;
+    if !reply.status().is_success() {
+        return Err(Failure::new("unreachable", format!("{url} answered {}", reply.status())));
+    }
+    let bytes = reply.bytes().await.map_err(unreachable)?;
+    if bytes.len() > MAX_REPLY {
+        return Err(Failure::new("unreachable", format!("{url} answered too much")));
+    }
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| Failure::new("unreachable", format!("{url} didn't answer JSON: {e}")))?;
+    Ok(value["keys"].as_array().cloned().unwrap_or_default())
+}
+
 #[derive(Clone)]
 pub struct Service {
     base: String,

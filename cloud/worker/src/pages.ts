@@ -71,6 +71,7 @@ export type PasskeyStep = {
 	challenge: string;
 	r: string;
 	handle?: string;
+	back?: "https";
 };
 
 export async function passkey(step: PasskeyStep, deviceName: string): Promise<Response> {
@@ -103,7 +104,7 @@ export async function passkey(step: PasskeyStep, deviceName: string): Promise<Re
 <p>${lead}</p>
 <p class="bad" id="problem"></p>
 <button class="primary" id="passkey" type="button" data-mode="${step.mode}" data-rp="${escape(step.rp)}" data-challenge="${escape(step.challenge)}" data-handle="${escape(step.handle ?? "")}">${step.mode === "get" ? "Use my passkey" : "Make a passkey"}</button>
-<form id="result" method="post" action="${action}">${step.state ? `<input type="hidden" name="state" value="${escape(step.state)}">` : ""}<input type="hidden" name="r" value="${escape(step.r)}">${fields}</form>
+<form id="result" method="post" action="${action}">${step.state ? `<input type="hidden" name="state" value="${escape(step.state)}">` : ""}${step.back ? `<input type="hidden" name="back" value="${step.back}">` : ""}<input type="hidden" name="r" value="${escape(step.r)}">${fields}</form>
 ${step.mode === "get" && step.state ? `<a class="button" href="/link/passkey/new?state=${escape(step.state)}">I have no Kanna passkey: make one</a>` : ""}
 <script>${PASSKEY_SCRIPT}</script>`,
 	);

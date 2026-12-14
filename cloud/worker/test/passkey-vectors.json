@@ -6,7 +6,7 @@
 	"public_key": "pQECAyYgASFYIEMgYKi4r_8sSWxvt263fOBmMwsLFIzgVlOUWcnxgLLYIlggpHvZdG4YpboF-oywKVDDFCB4PZSiEP2GzU4Mblqxr20",
 	"alg": -7,
 	"proof": {
-		"type": "passkey",
+		"provider": "passkey",
 		"r": "20ddbc2d624afa46b4e30f6c45a0ee2c89bb5cfe552af1ea950ab1bce32c76a6",
 		"credential": "DUM4e1g8NhwkUP7OAdpRK3tDF43G7H49UtMfg5oTyzE",
 		"clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiNnc3RVZISlEyaXJLV00xeDRpUWRNdmstQWNXSTVjeTI5d1RDOWQyTVN5byIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6ODc5NyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",

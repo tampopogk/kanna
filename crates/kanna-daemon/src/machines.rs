@@ -71,6 +71,10 @@ impl Host for DaemonHost {
     fn bundle(&self, _from: String, path: String, stream: std::os::unix::net::UnixStream) {
         let _ = std::thread::Builder::new().name("kanna.bundle.send".into()).spawn(move || crate::ios_apps::serve(&path, stream));
     }
+
+    fn nudged(&self) {
+        crate::cloud::nudged();
+    }
 }
 
 #[derive(Clone)]
@@ -325,18 +329,90 @@ impl Machines {
         Roster { me, peers }
     }
 
-    pub fn ask_worker(&self, url: &str, method: &'static str, path: String, mut body: Option<Value>, sign: Option<Value>, done: crate::cloud::Done) {
+    pub fn ask_worker(&self, url: &str, method: &'static str, path: String, body: Option<Value>, done: crate::cloud::Done) {
         let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
         let service = match node.worker(url) {
             Ok(service) => service,
             Err(failure) => return done(Err(failure)),
         };
-        if let (Some(sign), Some(body)) = (sign, body.as_mut()) {
-            if let Err(failure) = service.vouch(&sign, body) {
-                return done(Err(failure));
-            }
-        }
         self.runtime.spawn(async move { done(service.call(method, &path, body.as_ref()).await) });
+    }
+
+    pub fn cloud_vouch(&self, url: &str, sign: &Value, body: &mut Value) -> Result<(), kanna_net::Failure> {
+        let Ok(node) = &self.node else { return Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint")) };
+        node.worker(url)?.vouch(sign, body)
+    }
+
+    pub fn cloud_ask(&self, url: String, method: &'static str, path: String, body: Option<Value>, test: bool, done: crate::cloud::Done) {
+        let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
+        let service = match node.worker(&url) {
+            Ok(service) => service,
+            Err(failure) => return done(Err(failure)),
+        };
+        let node = node.clone();
+        self.runtime.spawn(async move {
+            let reply = match service.call(method, &path, body.as_ref()).await {
+                Ok(reply) => reply,
+                Err(failure) => {
+                    if failure.code == "signed_out" {
+                        node.set_account(None);
+                    }
+                    return done(Err(failure));
+                }
+            };
+            match node.take_account(&reply, &url, test).await {
+                Ok((account, fresh)) => {
+                    let status = node.status();
+                    let name = |key: &str| status["peers"].as_array().into_iter().flatten().find(|p| p["key"] == key).and_then(|p| p["name"].as_str().map(String::from));
+                    done(Ok(crate::cloud::annotate(&reply, &account, &node.key(), &name)));
+                    for key in fresh {
+                        let _ = node.nudge(&key).await;
+                    }
+                }
+                Err(failure) => {
+                    log!("kanna-daemon: Kanna Cloud's devices can't be checked here: {} [{}]", failure.message, failure.code);
+                    let mut reply = reply;
+                    reply["trust"] = json!(failure.message);
+                    if let Some(fields) = reply.as_object_mut() {
+                        fields.remove("removals");
+                    }
+                    for device in reply["devices"].as_array_mut().into_iter().flatten() {
+                        if let Some(fields) = device.as_object_mut() {
+                            fields.remove("proof");
+                        }
+                    }
+                    done(Ok(reply))
+                }
+            }
+        });
+    }
+
+    pub fn cloud_clear(&self) {
+        if let Ok(node) = &self.node {
+            node.set_account(None);
+        }
+    }
+
+    pub fn cloud_remove(&self, host: &str) -> Result<(String, String, Value), kanna_net::Failure> {
+        match &self.node {
+            Ok(node) => node.cloud_remove(host),
+            Err(reason) => Err(kanna_net::Failure::new("unavailable", reason.clone())),
+        }
+    }
+
+    pub fn cloud_nudger(&self, also: Option<String>) -> Box<dyn FnOnce() + Send> {
+        let Ok(node) = &self.node else { return Box::new(|| {}) };
+        let node = node.clone();
+        let mut keys = node.account_machines();
+        keys.extend(also);
+        let handle = self.runtime.handle().clone();
+        Box::new(move || {
+            handle.spawn(async move {
+                for key in keys {
+                    let _ = node.nudge(&key).await;
+                }
+            });
+        })
     }
 
     pub fn whereabouts(&self) -> Option<Value> {

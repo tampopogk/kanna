@@ -1,5 +1,5 @@
 import { exports } from "cloudflare:workers";
-import { hex, random, unhex } from "../src/bytes.ts";
+import { hex, random, unhex, utf8 } from "../src/bytes.ts";
 import { sign } from "../src/sign.ts";
 
 export const ORIGIN = "http://localhost";
@@ -42,7 +42,7 @@ export class Device {
 		const signature = await sign(this.secret, method, path, time, nonce, text);
 		return new Request(`${options.origin ?? ORIGIN}${path}`, {
 			method,
-			body: method === "GET" || method === "DELETE" ? undefined : text,
+			body: method === "GET" || body === undefined ? undefined : text,
 			headers: {
 				"Kanna-Key": this.key,
 				"Kanna-Time": String(time),
@@ -66,6 +66,19 @@ export class Device {
 
 	async signText(text: string): Promise<string> {
 		return hex(await crypto.subtle.sign("Ed25519", this.secret, new TextEncoder().encode(text)));
+	}
+
+	async removal(key: string, until: number): Promise<unknown> {
+		const body = {
+			at: now(),
+			domain: "kanna/cloud-devices/1",
+			key,
+			kind: "remove",
+			signer: this.key,
+			until,
+		};
+		const signature = await crypto.subtle.sign("Ed25519", this.secret, utf8(JSON.stringify(body)));
+		return { body, signature: hex(signature) };
 	}
 
 	about(): { key: string; name: string; kind: string } {

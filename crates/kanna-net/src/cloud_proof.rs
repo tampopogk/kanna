@@ -163,7 +163,7 @@ fn check_client(client: &[u8], kind: &str, challenge: &str, relying: &Relying) -
 }
 
 pub fn check_passkey(proof: &Value, device_key: &str, public_key: &str, relying: &Relying) -> Result<(), &'static str> {
-    if proof.get("type").and_then(Value::as_str) != Some("passkey") {
+    if proof.get("provider").and_then(Value::as_str) != Some("passkey") {
         return Err("bad_proof");
     }
     let key = unhex(device_key).filter(|k| k.len() == 32).ok_or("bad_proof")?;

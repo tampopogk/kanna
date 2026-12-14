@@ -142,6 +142,20 @@ fn cloud(request: *const c_char) -> Result<Value, Value> {
     runtime.block_on(service.call(method, path, body.as_ref())).map_err(|f| failure(&f.code, f.message))
 }
 
+fn cloud_machines(request: *const c_char) -> Result<Value, Value> {
+    let runtime = runtime()?;
+    let request: Value = text(request).and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| failure("bad_request", "the request isn't JSON"))?;
+    let secret = secret_of(Some(request["secret"].as_str().ok_or_else(|| failure("bad_request", "a Kanna Cloud request needs the device key"))?.to_string()))?;
+    let service = kanna_net::worker::Service::new(request["service"].as_str().unwrap_or_default(), secret).map_err(|f| failure(&f.code, f.message))?;
+    let keys = kanna_net::cloud::Keys::from_json(&request["keys"]);
+    let (account, keys, _) = runtime.block_on(kanna_net::cloud::checked_account(&service, keys, false)).map_err(|f| failure(&f.code, f.message))?;
+    let mut machines: Vec<&kanna_net::cloud::Device> = account.devices.iter().filter(|d| !d.phone).collect();
+    machines.sort_by_key(|d| std::cmp::Reverse(d.seen.unwrap_or(0)));
+    let listed: Vec<Value> = machines.iter().map(|d| json!({ "name": d.name, "key": d.key, "addrs": d.addrs, "relay": d.relay.clone().or(account.relay.clone()), "seen": d.seen })).collect();
+    let unchecked: Vec<Value> = account.unchecked.iter().map(|(key, (name, why))| json!({ "key": key, "name": name, "why": why })).collect();
+    Ok(json!({ "account": account.id, "machines": listed, "relay": account.relay, "unchecked": unchecked, "keys": keys.to_json() }))
+}
+
 fn answer(result: Result<Value, Value>) -> *mut c_char {
     give(result.unwrap_or_else(|error| error))
 }
@@ -189,6 +203,11 @@ pub extern "C" fn kanna_phone_link(state: *const c_char, event: *const c_char) -
 #[no_mangle]
 pub extern "C" fn kanna_phone_cloud(request: *const c_char) -> *mut c_char {
     answer(cloud(request))
+}
+
+#[no_mangle]
+pub extern "C" fn kanna_phone_cloud_machines(request: *const c_char) -> *mut c_char {
+    answer(cloud_machines(request))
 }
 
 #[no_mangle]

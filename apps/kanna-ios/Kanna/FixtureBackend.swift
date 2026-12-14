@@ -478,6 +478,8 @@ final class FixtureBackend: Backend {
     func askLocalNetwork() {}
 
     func forget() { paired = nil }
+    func adopt(_ machine: Paired) { paired = machine }
+    func leave() { paired = nil }
 
     func link() async -> Link {
         if down { return Link(path: .off, milliseconds: 0) }
