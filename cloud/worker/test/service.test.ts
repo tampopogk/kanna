@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { base64url, hex, sha256, utf8 } from "../src/bytes.ts";
+import { base64url, sha256, unbase64url, utf8 } from "../src/bytes.ts";
 import { APPLE_ISSUER, appleNonce, verifyAppleToken } from "../src/identity.ts";
 import { env } from "cloudflare:workers";
 import * as links from "../src/links.ts";
@@ -132,10 +132,77 @@ describe("accounts", () => {
 			addrs: ["192.0.2.4:7000"],
 		});
 
-		const removed = await studio.call("DELETE", `/v1/devices/${phone.key}`);
+		const unsigned = await studio.call("DELETE", `/v1/devices/${phone.key}`);
+		expect([unsigned.status, unsigned.body.error]).toEqual([400, "bad_request"]);
+		const removal = await studio.removal(phone.key, 1234);
+		const removed = await studio.call("DELETE", `/v1/devices/${phone.key}`, { removal });
 		expect(removed.status).toBe(200);
 		const gone = await phone.call("GET", "/v1/account");
 		expect(gone.body.error).toBe("signed_out");
+		const kept = await studio.call("POST", "/v1/where", { relay: null, addrs: [] });
+		expect(kept.body.removals).toEqual([removal]);
+		expect(kept.body.me.key).toBe(studio.key);
+	});
+
+	it("refuses a removal signed by another device or for another key", async () => {
+		const studio = await Device.make("Studio");
+		const laptop = await Device.make("MacBook");
+		await studio.signIn("gina");
+		await laptop.signIn("gina");
+		const theirs = await laptop.removal(laptop.key, 1);
+		const borrowed = await studio.call("DELETE", `/v1/devices/${laptop.key}`, { removal: theirs });
+		expect(borrowed.status).toBe(400);
+		const other = await studio.removal(studio.key, 1);
+		const wrong = await studio.call("DELETE", `/v1/devices/${laptop.key}`, { removal: other });
+		expect(wrong.status).toBe(400);
+		const left = await laptop.call("DELETE", `/v1/devices/${laptop.key}`);
+		expect(left.status).toBe(200);
+	});
+
+	it("keeps each device's proof, Apple's or the test issuer's token made for its own key", async () => {
+		const studio = await Device.make("Studio");
+		const phone = await Device.make("iPhone", "phone");
+		await studio.signIn("hana");
+		await phone.signIn("hana");
+		const account = await studio.call("GET", "/v1/account");
+		const keys = (await send(new Request("http://localhost/v1/test/keys"))).json() as Promise<{
+			keys: (JsonWebKey & { kid: string })[];
+		}>;
+		const published = (await keys).keys;
+		for (const device of account.body.devices as {
+			key: string;
+			kind: string;
+			proof: { provider: string; token: string; random: string };
+		}[]) {
+			expect(device.proof.provider).toBe("test");
+			const [head, body, sig] = device.proof.token.split(".");
+			const claims = JSON.parse(new TextDecoder().decode(unbase64url(body)!));
+			const header = JSON.parse(new TextDecoder().decode(unbase64url(head)!));
+			expect(claims).toMatchObject({
+				iss: "https://kanna.test",
+				aud: device.kind === "phone" ? "kanna.test.phone" : "kanna.test",
+				sub: "hana",
+				nonce: await appleNonce(device.key, device.proof.random),
+			});
+			const jwk = published.find((k) => k.kid === header.kid)!;
+			const key = await crypto.subtle.importKey(
+				"jwk",
+				{ kty: jwk.kty, n: jwk.n, e: jwk.e },
+				{ name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+				false,
+				["verify"],
+			);
+			expect(
+				await crypto.subtle.verify(
+					"RSASSA-PKCS1-v1_5",
+					key,
+					unbase64url(sig)!,
+					utf8(`${head}.${body}`),
+				),
+			).toBe(true);
+		}
+		const away = await send(new Request("https://cloud.kanna.build/v1/test/keys"));
+		expect(away.status).toBe(404);
 	});
 });
 
@@ -268,6 +335,10 @@ describe("linking a machine with no app", () => {
 		expect(polled.body).toMatchObject({ status: "joined" });
 		const account = await owner.call("GET", "/v1/account");
 		expect(account.body.devices.map((d: { name: string }) => d.name)).toEqual(["Studio", "r720-1"]);
+		const proof = account.body.devices[1].proof;
+		const claims = JSON.parse(new TextDecoder().decode(unbase64url(proof.token.split(".")[1])!));
+		expect(claims.nonce).toBe(await appleNonce(linux.key, proof.random));
+		expect(claims.sub).toBe("frank");
 		expect((await mine.go("POST", "/link/confirm", { state })).status).toBe(410);
 	});
 
@@ -378,15 +449,12 @@ describe("the relay's check", () => {
 		return [response.status, await response.text()];
 	}
 
-	it("admits a device on an account and the app keys it reported, and nothing else", async () => {
+	it("admits a device on an account, and nothing else", async () => {
 		const mac = await Device.make("Studio");
-		const app = hex(crypto.getRandomValues(new Uint8Array(32)));
 		const stranger = await Device.make("Stranger");
 		expect(await admit(mac.key)).toEqual([403, "false"]);
 		await mac.signIn("grace");
-		await mac.call("POST", "/v1/where", { relay: null, addrs: [], apps: [app] });
 		expect(await admit(mac.key)).toEqual([200, "true"]);
-		expect(await admit(app)).toEqual([200, "true"]);
 		expect(await admit(stranger.key)).toEqual([403, "false"]);
 		expect(await admit(mac.key, "wrong")).toEqual([401, "false"]);
 	});

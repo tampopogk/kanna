@@ -598,7 +598,8 @@ fn run() -> Result<(), String> {
             Some(machines) => machines.ask_worker(url, method, path, body, done),
             None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
         });
-        let link = cloud::Link::new(url, call, Box::new(move || locating.as_ref().and_then(|m| m.upgrade()).and_then(|m| m.whereabouts())));
+        let owner = machines.as_ref().map(Rc::downgrade);
+        let link = cloud::Link::new(url, call, Box::new(move || locating.as_ref().and_then(|m| m.upgrade()).and_then(|m| m.whereabouts())), owner, dev);
         link.install(&core);
         *tasks.cloud.borrow_mut() = Some(link);
     }

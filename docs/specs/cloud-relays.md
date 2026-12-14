@@ -36,7 +36,7 @@ For each key that connects, iroh-relay's `access.http` POSTs to the Worker with 
 The Worker answers `true` for:
 
 - a device on any account;
-- an app key a device reported in the last 30 days;
+- an app key that signed, in the last 30 days, for a device on an account ([app keys](cloud-app-keys.md));
 - once there are VMs for tasks, a VM that exists, from just before it dials out until it is released.
 
 A removed device is refused at its next connection. Its open connection lasts until it drops, but its peers drop it from their pairings at once ([the service §3](cloud-service.md#3-accounts-and-devices)), so it reaches no one. If the relay can't reach the Worker, it refuses everyone. Devices on one LAN, or with a direct path, still reach each other.

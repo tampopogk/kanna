@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import * as accounts from "./accounts.ts";
+import * as apps from "./apps.ts";
 import { random, same, sha256 } from "./bytes.ts";
 import {
 	appleNonce,
@@ -11,6 +12,9 @@ import {
 } from "./identity.ts";
 import * as links from "./links.ts";
 import * as pages from "./pages.ts";
+import * as passkeys from "./passkeys.ts";
+import { assertionOf, registrationOf } from "./webauthn.ts";
+import * as proofs from "./proofs.ts";
 import { remoteOf } from "./remote.ts";
 import { check, failed } from "./sign.ts";
 
@@ -115,7 +119,8 @@ async function identify(
 		verifier?: unknown;
 	},
 	key: string,
-): Promise<Identity> {
+	phone: boolean,
+): Promise<{ identity: Identity; proof: proofs.Proof }> {
 	const now = seconds();
 	switch (body.provider) {
 		case "apple": {
@@ -131,19 +136,26 @@ async function identify(
 				);
 			}
 			const audiences = env.APPLE_AUDIENCES.split(",").filter(Boolean);
-			return verifyAppleToken(
+			const identity = await verifyAppleToken(
 				body.token,
 				audiences,
 				await appleNonce(key, body.random),
 				now,
 				fetchAppleKeys,
 			);
+			return { identity, proof: { provider: "apple", token: body.token, random: body.random } };
 		}
 		case "test": {
 			if (!testing(url) || typeof body.token !== "string") {
 				throw new Refused(400, "no_provider", "there's no test sign-in here");
 			}
-			return testIdentity(body.token);
+			const identity = testIdentity(body.token);
+			const given =
+				typeof body.random === "string" && body.random.length >= 16 ? body.random : null;
+			return {
+				identity,
+				proof: await proofs.testProof(env.DB, identity.subject, key, phone, given, now),
+			};
 		}
 		default:
 			throw new Refused(400, "no_provider", "provider is apple");
@@ -168,8 +180,13 @@ async function api(request: Request, url: URL): Promise<Response> {
 			return who;
 		}
 		const device = accounts.newDevice(who.body, who.key);
-		const identity = await identify(url, who.body as object, who.key);
-		const account = await accounts.join(env.DB, identity, device, now);
+		const { identity, proof } = await identify(
+			url,
+			who.body as object,
+			who.key,
+			device.kind === "phone",
+		);
+		const account = await accounts.join(env.DB, identity, device, now, proof);
 		return json({ account, identity: accounts.label(identity) });
 	}
 	if (path === "/v1/link" && request.method === "POST") {
@@ -242,7 +259,10 @@ async function api(request: Request, url: URL): Promise<Response> {
 			account: who.account,
 			me: who.key,
 			identities: await accounts.identities(env.DB, who.account!),
+			passkeys: await accounts.passkeys(env.DB, who.account!),
 			devices: await accounts.devices(env.DB, who.account!),
+			removals: await accounts.removals(env.DB, who.account!),
+			relay: env.RELAY_URL || null,
 		});
 	}
 	if (path === "/v1/where" && request.method === "POST") {
@@ -250,9 +270,90 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who instanceof Response) {
 			return who;
 		}
-		await accounts.report(env.DB, who.key, accounts.where(who.body), now);
+		const at = accounts.where(who.body);
+		const claims = apps.claims((who.body as { apps?: unknown } | null)?.apps);
+		await accounts.report(env.DB, who.key, at, now);
+		const refused = await apps.register(env.DB, who.key, who.account!, claims, now);
 		const devices = await accounts.devices(env.DB, who.account!);
-		return json({ account: who.account, devices: devices.filter((d) => d.key !== who.key) });
+		return json({
+			account: who.account,
+			me: devices.find((d) => d.key === who.key) ?? null,
+			identities: await accounts.identities(env.DB, who.account!),
+			passkeys: await accounts.passkeys(env.DB, who.account!),
+			devices: devices.filter((d) => d.key !== who.key),
+			removals: await accounts.removals(env.DB, who.account!),
+			relay: env.RELAY_URL || null,
+			apps_refused: refused,
+		});
+	}
+	if (path === "/v1/passkey/begin" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const phone = (who.body as { kind?: unknown } | null)?.kind === "phone";
+		const issued = await passkeys.issue(env.DB, who.key, "get", phone, now);
+		return json({ rpId: url.hostname, ...issued });
+	}
+	if (path === "/v1/passkey/finish" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const device = accounts.newDevice(who.body, who.key);
+		const { identity, proof } = await passkeys.signIn(
+			env.DB,
+			who.key,
+			(who.body as { r?: unknown }).r,
+			assertionOf(who.body),
+			passkeys.relying(url),
+			now,
+		);
+		const account = await accounts.join(env.DB, identity, device, now, proof);
+		return json({ account, identity: accounts.label(identity) });
+	}
+	if (path === "/v1/passkey/new" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const asked = (who.body ?? {}) as { app?: unknown; callback?: unknown; kind?: unknown };
+		const begun = await passkeys.begin(env.DB, who.key, asked.kind === "phone", who.account, now);
+		const https = asked.callback === "https";
+		return json({
+			rpId: url.hostname,
+			...begun,
+			...(asked.app === true
+				? {
+						start: `${url.origin}/link/passkey/add?r=${begun.r}${https ? "&back=https" : ""}`,
+						callback: https ? `${url.origin}${APP_RETURN}` : APP_CALLBACK,
+					}
+				: {}),
+		});
+	}
+	if (path === "/v1/passkey/add" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const added = await passkeys.add(
+			env.DB,
+			who.key,
+			who.account,
+			who.body as object,
+			registrationOf(who.body),
+			passkeys.relying(url),
+			now,
+		);
+		return json(added);
+	}
+	if (path === "/v1/passkey/remove" && request.method === "POST") {
+		const who = await signed(request, true);
+		if (who instanceof Response) {
+			return who;
+		}
+		await passkeys.remove(env.DB, who.key, who.account!, who.body as object, now);
+		return json({ removed: (who.body as { credential: string }).credential });
 	}
 	const removing = path.match(/^\/v1\/devices\/([0-9a-f]{64})$/);
 	if (removing && request.method === "DELETE") {
@@ -260,10 +361,17 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who instanceof Response) {
 			return who;
 		}
-		if (!(await accounts.remove(env.DB, who.account!, removing[1]))) {
+		const removal =
+			removing[1] === who.key
+				? null
+				: proofs.removal((who.body as { removal?: unknown } | null)?.removal, who.key, removing[1]);
+		if (!(await accounts.remove(env.DB, who.account!, removing[1], removal, now))) {
 			return refusal(404, "no_device", "no such device on this account");
 		}
 		return json({ removed: removing[1] });
+	}
+	if (path === "/v1/test/keys" && request.method === "GET" && testing(url)) {
+		return json(await proofs.testKeys(env.DB));
 	}
 	return refusal(404, "not_found", "no such request");
 }
@@ -326,9 +434,15 @@ function movedAway(): Response {
 	);
 }
 
-async function finishSignIn(link: links.Link, identity: Identity, url: URL): Promise<Response> {
+async function finishSignIn(
+	link: links.Link,
+	identity: Identity,
+	signed: proofs.Proof,
+	url: URL,
+): Promise<Response> {
 	const proof = link.ticket ? random(32) : null;
-	if (!(await links.signedIn(env.DB, link, identity, proof && (await sha256(proof))))) {
+	const record = { ...identity, proof: signed };
+	if (!(await links.signedIn(env.DB, link, record, proof && (await sha256(proof))))) {
 		return movedAway();
 	}
 	if (proof) {
@@ -347,11 +461,13 @@ async function joinFrom(link: links.Link): Promise<string | null> {
 	}
 	let account: string;
 	try {
+		const record = JSON.parse(link.signed_in!) as Identity & { proof?: proofs.Proof };
 		account = await accounts.join(
 			env.DB,
-			JSON.parse(link.signed_in!) as Identity,
+			{ provider: record.provider, subject: record.subject, email: record.email },
 			{ key: link.key, name: link.name, kind: link.kind },
 			seconds(),
+			record.proof ?? null,
 		);
 	} catch (error) {
 		await links.release(env.DB, link);
@@ -416,7 +532,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		await links.bindBrowser(env.DB, link.state, await sha256(secret));
 		const chosen = url.searchParams.get("with");
 		const response =
-			chosen === "apple" && providers.apple
+			(chosen === "apple" && providers.apple) || chosen === "passkey"
 				? new Response(null, {
 						status: 302,
 						headers: { Location: `${url.origin}/link/${chosen}?state=${link.state}` },
@@ -442,7 +558,16 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (link instanceof Response) {
 			return link;
 		}
-		return finishSignIn(link, testIdentity(given.get("name") ?? ""), url);
+		const identity = testIdentity(given.get("name") ?? "");
+		const proof = await proofs.testProof(
+			env.DB,
+			identity.subject,
+			link.key,
+			link.kind === "phone",
+			link.browser!,
+			now,
+		);
+		return finishSignIn(link, identity, proof, url);
 	}
 	if (path === "/link/apple" && request.method === "GET" && providers.apple) {
 		const link = await owned(request, url.searchParams.get("state") ?? "");
@@ -456,7 +581,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 			response_type: "code id_token",
 			response_mode: "form_post",
 			state: link.state,
-			nonce: link.browser!,
+			nonce: await appleNonce(link.key, link.browser!),
 		}).toString();
 		return Response.redirect(to.toString(), 302);
 	}
@@ -470,14 +595,141 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		if (link instanceof Response) {
 			return link;
 		}
+		const token = given.get("id_token") ?? "";
 		const identity = await verifyAppleToken(
-			given.get("id_token") ?? "",
+			token,
 			[env.APPLE_SERVICES_ID],
-			link.browser!,
+			await appleNonce(link.key, link.browser!),
 			now,
 			fetchAppleKeys,
 		);
-		return finishSignIn(link, identity, url);
+		return finishSignIn(link, identity, { provider: "apple", token, random: link.browser! }, url);
+	}
+	if (path === "/link/passkey" && request.method === "GET") {
+		const link = await owned(request, url.searchParams.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		const issued = await passkeys.issue(env.DB, link.key, "get", link.kind === "phone", now);
+		return pages.passkey(
+			{ mode: "get", state: link.state, rp: url.hostname, ...issued },
+			link.name,
+		);
+	}
+	if (path === "/link/passkey" && request.method === "POST") {
+		const given = await form(request);
+		const link = await owned(request, given.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		const { identity, proof } = await passkeys.signIn(
+			env.DB,
+			link.key,
+			given.get("r"),
+			assertionOf(Object.fromEntries(given)),
+			passkeys.relying(url),
+			now,
+		);
+		return finishSignIn(link, identity, proof, url);
+	}
+	if (path === "/link/passkey/new" && request.method === "GET") {
+		const link = await owned(request, url.searchParams.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		const begun = await passkeys.begin(env.DB, link.key, link.kind === "phone", null, now);
+		return pages.passkey(
+			{ mode: "create", state: link.state, rp: url.hostname, ...begun },
+			link.name,
+		);
+	}
+	if (path === "/link/passkey/add" && request.method === "GET") {
+		const challenge = await passkeys.pending(
+			env.DB,
+			url.searchParams.get("r") ?? "",
+			"create",
+			now,
+		);
+		if (!challenge) {
+			return pages.problem("This has expired", "Go back to Kanna and add the passkey again.", 410);
+		}
+		return pages.passkey(
+			{
+				mode: "create",
+				action: "/link/passkey/add",
+				state: "",
+				rp: url.hostname,
+				r: challenge.r,
+				challenge: await passkeys.challengeOf(challenge),
+				handle: challenge.handle ?? "",
+				back: url.searchParams.get("back") === "https" ? "https" : undefined,
+			},
+			"your account",
+		);
+	}
+	if (path === "/link/passkey/add" && request.method === "POST") {
+		const given = await form(request);
+		const challenge = await passkeys.pending(env.DB, given.get("r") ?? "", "create", now);
+		if (!challenge) {
+			return pages.problem("This has expired", "Go back to Kanna and add the passkey again.", 410);
+		}
+		const registration = registrationOf(Object.fromEntries(given));
+		const created = await passkeys.made(challenge, registration, passkeys.relying(url));
+		const issued = await passkeys.issue(env.DB, challenge.key, "get", challenge.phone === 1, now);
+		return pages.passkey(
+			{
+				mode: "get",
+				action: "/link/passkey/added",
+				state: "",
+				rp: url.hostname,
+				...issued,
+				allow: created.credential,
+				back: given.get("back") === "https" ? "https" : undefined,
+				carry: {
+					made_r: challenge.r,
+					made_at: String(challenge.at),
+					made_clientDataJSON: registration.clientDataJSON,
+					made_attestationObject: registration.attestationObject,
+				},
+			},
+			"your account",
+		);
+	}
+	if (path === "/link/passkey/added" && request.method === "POST") {
+		const given = await form(request);
+		const back = new URLSearchParams({
+			r: given.get("made_r") ?? "",
+			at: given.get("made_at") ?? "",
+			clientDataJSON: given.get("made_clientDataJSON") ?? "",
+			attestationObject: given.get("made_attestationObject") ?? "",
+			link_r: given.get("r") ?? "",
+			link_credential: given.get("credential") ?? "",
+			link_clientDataJSON: given.get("clientDataJSON") ?? "",
+			link_authenticatorData: given.get("authenticatorData") ?? "",
+			link_signature: given.get("signature") ?? "",
+		});
+		const to =
+			given.get("back") === "https"
+				? `${url.origin}${APP_RETURN}?${back.toString()}`
+				: `${APP_CALLBACK}://passkey?${back.toString()}`;
+		return new Response(null, { status: 303, headers: { Location: to } });
+	}
+	if (path === "/link/passkey/made" && request.method === "POST") {
+		const given = await form(request);
+		const link = await owned(request, given.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		await passkeys.add(
+			env.DB,
+			link.key,
+			null,
+			{ r: given.get("r"), name: `Made for ${link.name}` },
+			registrationOf(Object.fromEntries(given)),
+			passkeys.relying(url),
+			now,
+		);
+		return Response.redirect(`${url.origin}/link/passkey?state=${link.state}`, 303);
 	}
 	if (path === "/link/confirm") {
 		const state =
@@ -496,7 +748,11 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		}
 		const identity = JSON.parse(link.signed_in) as Identity;
 		if (request.method !== "POST") {
-			return pages.confirm(link, accounts.label(identity), now);
+			return pages.confirm(
+				link,
+				identity.provider === "passkey" ? "your passkey" : accounts.label(identity),
+				now,
+			);
 		}
 		if (!(await joinFrom(link))) {
 			return movedAway();

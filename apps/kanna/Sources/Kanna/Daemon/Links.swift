@@ -57,11 +57,13 @@ final class Links: TerminalLink {
     private var cert: JSON?
     private var relayToken: JSON = .null
     private var certifying = false
+    private var claimed: Date?
     private var timer: Timer?
     private let keyPath: String?
     private let commands: Commands
 
     static let refreshInterval: TimeInterval = 10
+    static let claimInterval: TimeInterval = 3600
 
     init(local: DaemonLink, commands: Commands, keyPath: String?) {
         self.local = local
@@ -132,7 +134,7 @@ final class Links: TerminalLink {
         } else {
             relayToken = .null
         }
-        let wanted = status["paired"]?.bool == true && status["broken"] == .null ? peers.filter { peer in
+        let wanted = (status["paired"]?.bool == true || status["account"]?.string != nil) && status["broken"] == .null ? peers.filter { peer in
             peer["trusted"]?.bool == true && peer["revoked"]?.bool != true && peer["conflict"]?.bool != true && peer["name"]?.string != nil
         } : []
         if !wanted.isEmpty, appKey == nil, let keyPath {
@@ -147,6 +149,13 @@ final class Links: TerminalLink {
                     self.cert = cert
                     refresh()
                 }
+            }
+        }
+        if let appKey, let device = status["key"]?.string, claimed.map({ Date().timeIntervalSince($0) >= Self.claimInterval }) ?? true {
+            claimed = Date()
+            let claim = Self.call { kanna_machines_claim(device) }
+            if claim["key"]?.string == appKey {
+                local.request("cloud", ["action": "app", "claim": claim])
             }
         }
         let nearby = Dictionary((status["nearby"]?.array ?? []).compactMap { n in n["key"]?.string.map { ($0, n["addrs"]?.array ?? []) } }, uniquingKeysWith: { a, _ in a })
