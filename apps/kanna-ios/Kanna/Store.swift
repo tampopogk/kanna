@@ -119,6 +119,35 @@ final class Store {
         kept = keep.page("quiz/kept") ?? QuizKept()
         plays = kept.plays
         if paired { step(.dial) }
+        cloud?.onSignedIn = { [weak self] in await self?.joinFromCloud() }
+        cloud?.onSignedOut = { [weak self] in self?.leftCloud() }
+    }
+
+    func joinFromCloud() async {
+        guard backend.paired == nil, let cloud else { return }
+        pairStep = .confirm
+        do {
+            let found = try await cloud.machines()
+            let machines = found["machines"] as? [[String: Any]] ?? []
+            guard let chosen = machines.first, let key = chosen["key"] as? String else {
+                throw Refused(code: "no_machine", message: "None of your machines is signed in to Kanna Cloud yet. Sign in on your Mac too, or pair with a code.")
+            }
+            backend.adopt(Paired(name: backend.phoneName, machine: chosen["name"] as? String ?? "", key: key, addrs: chosen["addrs"] as? [String] ?? [], good: nil, known: nil, relay: chosen["relay"] as? String, cloud: true))
+            let hello = try await backend.connect(to: nil)
+            arrived(hello, on: hello.key)
+            step(.answered(.lan))
+            pairStep = .done
+            await measure()
+        } catch {
+            backend.leave()
+            pairError = error.localizedDescription
+            pairStep = .start
+        }
+    }
+
+    func leftCloud() {
+        guard backend.paired?.cloud == true else { return }
+        forgetPairing(keepingKey: true)
     }
 
     var repo: Repo {
@@ -1078,9 +1107,9 @@ final class Store {
         }
     }
 
-    func forgetPairing() {
+    func forgetPairing(keepingKey: Bool = false) {
         generation += 1
-        backend.forget()
+        if keepingKey { backend.leave() } else { backend.forget() }
         keep.wipe()
         items = [:]
         queued = []

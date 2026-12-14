@@ -1,5 +1,6 @@
 import { random } from "./bytes.ts";
 import { type Identity, Refused } from "./identity.ts";
+import { parse, type Proof, type Removal } from "./proofs.ts";
 
 export const KINDS = ["mac", "linux", "phone"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -16,6 +17,7 @@ export type Device = {
 	last_seen: number | null;
 	relay: string | null;
 	addrs: string[];
+	proof: Proof | null;
 };
 
 export function newDevice(body: unknown, key: string): NewDevice {
@@ -50,6 +52,7 @@ export async function join(
 	identity: Identity,
 	device: NewDevice,
 	now: number,
+	proof: Proof | null = null,
 ): Promise<string> {
 	const found = await db
 		.prepare("SELECT account FROM identities WHERE provider = ? AND subject = ?")
@@ -82,24 +85,36 @@ export async function join(
 	statements.push(
 		db
 			.prepare(
-				"INSERT INTO devices (key, account, name, kind, approved_by, since) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name, kind = excluded.kind",
+				"INSERT INTO devices (key, account, name, kind, approved_by, since, proof) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET name = excluded.name, kind = excluded.kind, proof = excluded.proof, since = excluded.since",
 			)
-			.bind(device.key, account, device.name, device.kind, label(identity), now),
+			.bind(
+				device.key,
+				account,
+				device.name,
+				device.kind,
+				label(identity),
+				now,
+				proof && JSON.stringify(proof),
+			),
 	);
 	await db.batch(statements);
 	return account;
 }
 
-type DeviceRow = Omit<Device, "addrs"> & { addrs: string | null };
+type DeviceRow = Omit<Device, "addrs" | "proof"> & { addrs: string | null; proof: string | null };
 
 function device(row: DeviceRow): Device {
-	return { ...row, addrs: row.addrs ? (JSON.parse(row.addrs) as string[]) : [] };
+	return {
+		...row,
+		addrs: row.addrs ? (JSON.parse(row.addrs) as string[]) : [],
+		proof: parse(row.proof),
+	};
 }
 
 export async function devices(db: D1Database, account: string): Promise<Device[]> {
 	const rows = await db
 		.prepare(
-			"SELECT key, name, kind, approved_by, since, last_seen, relay, addrs FROM devices WHERE account = ? ORDER BY since",
+			"SELECT key, name, kind, approved_by, since, last_seen, relay, addrs, proof FROM devices WHERE account = ? ORDER BY since",
 		)
 		.bind(account)
 		.all<DeviceRow>();
@@ -163,16 +178,40 @@ export async function report(db: D1Database, key: string, at: Where, now: number
 	await db.batch(statements);
 }
 
-export async function remove(db: D1Database, account: string, key: string): Promise<boolean> {
+export async function remove(
+	db: D1Database,
+	account: string,
+	key: string,
+	signed: Removal | null,
+	now: number,
+): Promise<boolean> {
 	const owner = await accountOf(db, key);
 	if (owner !== account) {
 		return false;
 	}
-	await db.batch([
+	const statements = [
 		db.prepare("DELETE FROM apps WHERE device = ?").bind(key),
 		db.prepare("DELETE FROM devices WHERE key = ?").bind(key),
-	]);
+	];
+	if (signed) {
+		statements.push(
+			db
+				.prepare(
+					"INSERT INTO removals (account, key, until, removal, made) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+				)
+				.bind(account, key, signed.body.until, JSON.stringify(signed), now),
+		);
+	}
+	await db.batch(statements);
 	return true;
+}
+
+export async function removals(db: D1Database, account: string): Promise<Removal[]> {
+	const rows = await db
+		.prepare("SELECT removal FROM removals WHERE account = ? ORDER BY made")
+		.bind(account)
+		.all<{ removal: string }>();
+	return rows.results.map((r) => JSON.parse(r.removal) as Removal);
 }
 
 export async function admitted(db: D1Database, key: string, now: number): Promise<boolean> {

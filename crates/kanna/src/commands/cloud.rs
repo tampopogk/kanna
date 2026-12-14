@@ -9,13 +9,14 @@ use std::time::Duration;
 pub const COMMAND: super::Command = super::Command {
     name: "cloud",
     group: "Information",
-    summary: "Your Kanna Cloud account: sign this machine in, see the account, or leave it.",
-    usage: "kanna cloud [status]\n       kanna cloud join\n       kanna cloud leave",
+    summary: "Your Kanna Cloud account: sign this machine in, see the account, remove a device from it, or leave it.",
+    usage: "kanna cloud [status]\n       kanna cloud join\n       kanna cloud remove NAME\n       kanna cloud leave",
     options: &[],
-    notes: "join shows a code and a web address: open it in any browser, your phone's say, type the code, sign in with Apple and confirm that this is your machine. join waits until you have, for up to 10 minutes. Every machine signed in to the same account is on it; the account's devices are its machines and phones. leave takes this machine off the account. A dev build talks to the Worker that cloud.service in ~/.kanna-v4/config.json names (scripts/cloud/dev-worker.sh runs one). See docs/specs/cloud-service.md.",
+    notes: "join shows a code and a web address: open it in any browser, your phone's say, type the code, sign in with Apple and confirm that this is your machine. join waits until you have, for up to 10 minutes. Every machine signed in to the same account is on it, and they are each other's machines with no pairing: each one checks Apple's proof of the others' sign-ins itself. remove signs a removal of another device on the account: your machines drop it now, and its sign-in no longer counts (signing in again on it brings it back, and every device shows it joining). leave takes this machine off the account. A dev build talks to the Worker that cloud.service in ~/.kanna-v4/config.json names (scripts/cloud/dev-worker.sh runs one). See docs/specs/cloud-service.md.",
     examples: &[
         ("kanna cloud join", "Sign this machine in to Kanna Cloud from a browser."),
         ("kanna cloud", "The account, how it signed in, and its devices."),
+        ("kanna cloud remove air", "Take the device air off the account; your machines drop it now."),
         ("kanna cloud leave", "Take this machine off the account."),
     ],
     parse,
@@ -38,7 +39,11 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
         None | Some("status") => json!({ "action": "status" }),
         Some("join") => json!({ "action": "join" }),
         Some("leave") => json!({ "action": "leave" }),
-        Some(other) => return Err(usage("cloud", &format!("unknown action \"{other}\" (status, join or leave)"))),
+        Some("remove") => match args.positional() {
+            Some(host) => json!({ "action": "remove", "host": host }),
+            None => return Err(usage("cloud", "remove needs the device's name")),
+        },
+        Some(other) => return Err(usage("cloud", &format!("unknown action \"{other}\" (status, join, remove or leave)"))),
     })
 }
 
@@ -71,6 +76,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
     match request["action"].as_str() {
         Some("joined") => "this machine is on Kanna Cloud: kanna cloud shows the account".to_string(),
         Some("leave") => "this machine has left Kanna Cloud".to_string(),
+        Some("remove") => format!("{} is off your Kanna Cloud account; your machines drop it now{}", reply["removed"].as_str().unwrap_or("?"), if reply["told"] == false { " (Kanna Cloud wasn't told yet: it will be when it can be reached)" } else { "" }),
         _ if reply["unreachable"].is_string() => format!("Kanna Cloud at {} can't be reached: {}", reply["service"].as_str().unwrap_or("?"), reply["unreachable"].as_str().unwrap_or_default()),
         _ if reply["joined"] != true => "not on Kanna Cloud: kanna cloud join".to_string(),
         _ => {
@@ -82,7 +88,15 @@ pub fn show(request: &Value, reply: &Value) -> String {
             for device in &devices {
                 let key = device["key"].as_str().unwrap_or("?");
                 let this = if key == me { "  (this one)" } else { "" };
-                out.push(format!("  {:<20} {:<6} {}{this}", device["name"].as_str().unwrap_or("?"), device["kind"].as_str().unwrap_or("?"), short(key)));
+                let called = device["machine"].as_str().filter(|m| Some(*m) != device["name"].as_str()).map(|m| format!("  as {m}")).unwrap_or_default();
+                let unchecked = match (device["checked"].as_bool(), device["why"].as_str()) {
+                    (Some(false), Some(why)) => format!("  can't be checked: {why}"),
+                    _ => String::new(),
+                };
+                out.push(format!("  {:<20} {:<6} {}{this}{called}{unchecked}", device["name"].as_str().unwrap_or("?"), device["kind"].as_str().unwrap_or("?"), short(key)));
+            }
+            if let Some(trust) = reply["trust"].as_str() {
+                out.push(format!("its devices can't be checked here: {trust}"));
             }
             out.join("\n")
         }
@@ -103,6 +117,8 @@ mod tests {
         assert_eq!(parsed(&[]).ok().unwrap()["action"], "status");
         assert_eq!(parsed(&["join"]).ok().unwrap()["action"], "join");
         assert_eq!(parsed(&["leave"]).ok().unwrap()["action"], "leave");
+        assert_eq!(parsed(&["remove", "air"]).ok().unwrap(), json!({ "action": "remove", "host": "air" }));
+        assert!(parsed(&["remove"]).is_err());
         assert!(parsed(&["pay"]).is_err());
     }
 
@@ -137,9 +153,11 @@ mod tests {
     #[test]
     fn the_account_shows_its_devices() {
         let me = "a".repeat(64);
-        let reply = json!({ "joined": true, "me": me, "identities": ["apple:001234.abcd"], "devices": [{ "key": me, "name": "studio", "kind": "mac" }, { "key": "b".repeat(64), "name": "box", "kind": "linux" }] });
+        let reply = json!({ "joined": true, "me": me, "identities": ["apple:001234.abcd"], "devices": [{ "key": me, "name": "studio", "kind": "mac", "checked": true }, { "key": "b".repeat(64), "name": "box", "kind": "linux", "checked": false, "why": "its sign-in was made for another device's key" }] });
         let shown = show(&json!({ "action": "status" }), &reply);
         assert!(shown.contains("signed in with apple:001234.abcd") && shown.contains("2 devices") && shown.contains("(this one)") && shown.contains("box"), "{shown}");
+        assert!(shown.lines().any(|l| l.contains("box") && l.contains("can't be checked: its sign-in was made for another device's key")), "{shown}");
+        assert_eq!(show(&json!({ "action": "remove" }), &json!({ "removed": "air", "told": true })), "air is off your Kanna Cloud account; your machines drop it now");
         assert_eq!(show(&json!({ "action": "status" }), &json!({ "joined": false })), "not on Kanna Cloud: kanna cloud join");
         assert!(show(&json!({ "action": "status" }), &json!({ "unreachable": "refused", "service": "http://127.0.0.1:1" })).contains("can't be reached"));
     }
