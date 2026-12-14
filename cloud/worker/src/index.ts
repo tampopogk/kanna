@@ -479,7 +479,7 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		await links.bindBrowser(env.DB, link.state, await sha256(secret));
 		const chosen = url.searchParams.get("with");
 		const response =
-			chosen === "apple" && providers.apple
+			(chosen === "apple" && providers.apple) || chosen === "passkey"
 				? new Response(null, {
 						status: 302,
 						headers: { Location: `${url.origin}/link/${chosen}?state=${link.state}` },
@@ -542,6 +542,61 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		);
 		return finishSignIn(link, identity, url);
 	}
+	if (path === "/link/passkey" && request.method === "GET") {
+		const link = await owned(request, url.searchParams.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		const issued = await passkeys.issue(env.DB, link.key, "get", now);
+		return pages.passkey(
+			{ mode: "get", state: link.state, rp: url.hostname, ...issued },
+			link.name,
+		);
+	}
+	if (path === "/link/passkey" && request.method === "POST") {
+		const given = await form(request);
+		const link = await owned(request, given.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		const identity = await passkeys.signIn(
+			env.DB,
+			link.key,
+			given.get("r"),
+			assertionOf(Object.fromEntries(given)),
+			passkeys.relying(url),
+			now,
+		);
+		return finishSignIn(link, identity, url);
+	}
+	if (path === "/link/passkey/new" && request.method === "GET") {
+		const link = await owned(request, url.searchParams.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		const begun = await passkeys.begin(env.DB, link.key, null, now);
+		return pages.passkey(
+			{ mode: "create", state: link.state, rp: url.hostname, ...begun },
+			link.name,
+		);
+	}
+	if (path === "/link/passkey/made" && request.method === "POST") {
+		const given = await form(request);
+		const link = await owned(request, given.get("state") ?? "");
+		if (link instanceof Response) {
+			return link;
+		}
+		await passkeys.add(
+			env.DB,
+			link.key,
+			null,
+			{ r: given.get("r"), name: `Made for ${link.name}` },
+			registrationOf(Object.fromEntries(given)),
+			passkeys.relying(url),
+			now,
+		);
+		return Response.redirect(`${url.origin}/link/passkey?state=${link.state}`, 303);
+	}
 	if (path === "/link/confirm") {
 		const state =
 			request.method === "POST"
@@ -559,7 +614,11 @@ async function browser(request: Request, url: URL, ctx: Ctx): Promise<Response> 
 		}
 		const identity = JSON.parse(link.signed_in) as Identity;
 		if (request.method !== "POST") {
-			return pages.confirm(link, accounts.label(identity), now);
+			return pages.confirm(
+				link,
+				identity.provider === "passkey" ? "your passkey" : accounts.label(identity),
+				now,
+			);
 		}
 		if (!(await joinFrom(link))) {
 			return movedAway();
