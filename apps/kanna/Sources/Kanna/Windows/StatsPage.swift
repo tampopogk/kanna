@@ -200,6 +200,7 @@ final class StatsPage: NSView {
     private(set) var hiddenPipelines: Set<String> = []
     private(set) var tableView = false
     private var tables: [String: StatsTable] = [:]
+    private var holders: [String: SideScrollView] = [:]
     private var statusLine: NSTextField?
     private(set) var loadings = 0
 
@@ -267,6 +268,7 @@ final class StatsPage: NSView {
         lists = [:]
         chips = [:]
         tables = [:]
+        holders = [:]
         let left: CGFloat = 32, gap: CGFloat = 22
         let width = max(280, min(980, scroller.contentSize.width - left * 2))
         var y: CGFloat = 28
@@ -425,12 +427,13 @@ final class StatsPage: NSView {
         }
         let table = StatsTable(chart: tile.chart, hidden: hiddenPipelines, width: width)
         tables[tile.id] = table
-        let holder = NSScrollView(frame: NSRect(x: origin.x, y: y, width: width, height: table.frame.height))
+        let holder = SideScrollView(frame: NSRect(x: origin.x, y: y, width: width, height: table.frame.height))
         holder.drawsBackground = false
         holder.hasHorizontalScroller = table.frame.width > width
         holder.autohidesScrollers = true
         holder.verticalScrollElasticity = .none
         holder.documentView = table
+        holders[tile.id] = holder
         document.addSubview(holder)
         y = holder.frame.maxY
         if !tile.note.isEmpty {
@@ -526,6 +529,18 @@ final class StatsPage: NSView {
                  "frame": tileFrames[tile.id].map { ["x": .number($0.minX), "y": .number($0.minY), "width": .number($0.width), "height": .number($0.height)] } ?? .null]
             }
         }
+    }
+
+    var top: CGFloat { scroller.contentView.bounds.origin.y }
+
+    func tableLeft(_ tile: String) -> CGFloat? { holders[tile]?.contentView.bounds.origin.x }
+
+    func tableSpot(_ tile: String) -> NSPoint? {
+        guard let holder = holders[tile] else { return nil }
+        let room = document.frame.height - scroller.contentView.bounds.height
+        scroller.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, room), max(0, holder.frame.midY - scroller.contentView.bounds.height / 2))))
+        scroller.reflectScrolledClipView(scroller.contentView)
+        return holder.convert(NSPoint(x: holder.bounds.midX, y: holder.bounds.midY), to: nil)
     }
 
     func scrollToPipelines() {
