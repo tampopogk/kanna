@@ -207,6 +207,9 @@ describe("the link page's passkeys", () => {
 		expect(signInPage.headers.get("Content-Security-Policy")).toMatch(
 			/script-src 'sha256-[A-Za-z0-9+/=]+'/,
 		);
+		expect(signInPage.headers.get("Content-Security-Policy")).toContain(
+			"form-action 'self' kanna-cloud:;",
+		);
 		expect(await signInPage.text()).toContain("I have no Kanna passkey");
 
 		const newPage = await (await browser.go("GET", `/link/passkey/new?state=${state}`)).text();
