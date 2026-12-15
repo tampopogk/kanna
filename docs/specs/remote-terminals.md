@@ -53,7 +53,7 @@ sequenceDiagram
 
 ## 3. Your relay
 
-- **`kanna machine relay URL [--token-file FILE]`** names the iroh-relay this machine meets the others through; `none` turns it off. It takes effect at once (`Endpoint::insert_relay`), is kept with the machine state in kanna.db, goes in this machine's descriptor, and shows in `kanna machine list` with whether the machine is connected to it.
+- **`kanna machine relay URL [--token-file FILE]`** names the iroh-relay this machine meets the others through; `none` turns it off. It takes effect at once (`Endpoint::insert_relay`), is kept with the machine state in kanna.db, goes in this machine's descriptor, and shows in `kanna machine list` as connected, not connected yet, or refused with the relay's reason (iroh's `home_relay_status`; `--json`: `relay_connected`, `relay_denied`).
 - **Endpoints start with an empty relay map,** not n0's: no third party's relay, as before.
 - **Peers are dialed with the relay set now and the one in their peer-log entry,** so moving every machine to a new relay works without pairing again.
 - **The app's endpoint** gets the relay from the local daemon's peer list and adds it before dialing; port tunnels use it too.

@@ -51,8 +51,10 @@ The entry's state is `testing` from its turn to the run's end, whatever the pipe
 |---|---|
 | it `merges after` a task whose work isn't in main yet | which task, and that the task hears when it lands ([`base-merged`](task-events.md)) |
 | its worktree has uncommitted changes to tracked files | the files, since they wouldn't land |
-| the repo has no pipeline: no `.kanna/pipelines/merge-queue.kojo`, and no `merge.test` for the default one ([default pipeline §1](merge-queue-pipeline.md#1-the-pipeline)) | how to set one |
+| main merged with the branch has no pipeline: no `.kanna/pipelines/merge-queue.kojo`, and no `merge.test` for the default one ([default pipeline §1](merge-queue-pipeline.md#1-the-pipeline)), as [3.2](#32-the-pipeline-interface) reads them | how to set one |
 | it's in the queue already, hasn't started, or has nothing that isn't in main | which |
+
+The pipeline that applies is the one the queue will run: the merge's, read as [3.2](#32-the-pipeline-interface) says, never the task's worktree's. A branch made before main had its `merge-queue.kojo` is queued and runs main's, without merging main first. A ready task whose merge would have no tests doesn't show `ready` but `no tests` ([stacked tasks](stacked-tasks.md#ready)), since `kanna task merge` would refuse it; the background check that says whether it merges cleanly reads the merge's two files too.
 
 Nothing else is checked: a branch that conflicts with main is queued like any other, and the pipeline finds the conflict when its turn comes. `main-conflicts` ([task events](task-events.md)) still tells a ready task early that main moved into a conflict with it; the task can fix it itself, or let the queue's pipeline deal with it.
 
@@ -87,7 +89,7 @@ The queue is the mechanism that lines a repo's tasks up and runs each through th
 - **Lands** the commit the run ended on, by fast-forward ([3.3](#33-landing)), or fails the entry ([4](#4-failure)).
 - **Shows** the entry's states on the Shelf and the Merge queue tab ([5](#5-seeing-the-queue)).
 
-Everything between is the pipeline's. The pipeline is the repo's `.kanna/pipelines/merge-queue.kojo` if it has one, so one project's queue can differ from another's; otherwise it's the [default merge-queue pipeline](merge-queue-pipeline.md), which merges, resolves a conflict, tests and judges a failure. Main itself moves only when an entry lands, so every entry starts on top of everything that landed before it.
+Everything between is the pipeline's. The pipeline is the repo's `.kanna/pipelines/merge-queue.kojo` if it has one ([3.2](#32-the-pipeline-interface) says which copy), so one project's queue can differ from another's; otherwise it's the [default merge-queue pipeline](merge-queue-pipeline.md), which merges, resolves a conflict, tests and judges a failure. Main itself moves only when an entry lands, so every entry starts on top of everything that landed before it.
 
 ### 3.1 The queue's worktree
 
@@ -105,11 +107,22 @@ flowchart LR
     P -->|"done at X, or failed;<br/>stages' labels, verdicts, answers, logs"| Q
 ```
 
+**Which pipeline:** the queue merges the branch into main and tests the result, so the pipeline that applies is the result's. When the entry's turn comes, before the run starts, the queue merges M0 and the entry's head with `git merge-tree --write-tree`, which touches no worktree, and reads from that tree `.kanna/pipelines/merge-queue.kojo`, `.kanna/config.json` (for `merge.test`) and `.kanna/prompts/*.md`. So:
+
+| The branch | Runs |
+|---|---|
+| doesn't touch the pipeline, even made before main had one | main's |
+| edits or adds it, and main didn't change it | its own |
+| changes it where main changed it too (a conflict) | its own: the file it committed, never one with conflict markers |
+| removes it, with no `merge.test` left | nothing: refused by `kanna task merge`, failed at its turn |
+
+`kanna task merge` asks the same question against main's head at that moment, so what it accepts is what the run gets, unless main changes its pipeline in between, when the run gets the newer one. The files are what's committed: an uncommitted `merge.test` in the main checkout doesn't count.
+
 **What a run gets:**
 
 - **The worktree,** on `queue/TASK-N` at M0, main's head when the entry's turn came.
-- **Variables** beside every run's own ([Kojo §2](kojo.md#2-stages)): `KANNA_MERGE_HEAD`, the commit `kanna task merge` recorded, `KANNA_MERGE_MESSAGE`, the merge commit's message (`-m`, or `Merge branch 'BRANCH': NAME`), and `KANNA_MERGE_TEST`, the repo's `merge.test` when it has one.
-- **Kanna's prompts** for its agent stages, unless the repo has its own in `.kanna/prompts/`: `merge-resolve` and `merge-judge` ([default pipeline](merge-queue-pipeline.md)). `kanna pipeline check merge-queue` counts them as there.
+- **Variables** beside every run's own ([Kojo §2](kojo.md#2-stages)): `KANNA_MERGE_HEAD`, the commit `kanna task merge` recorded, `KANNA_MERGE_MESSAGE`, the merge commit's message (`-m`, or `Merge branch 'BRANCH': NAME`), and `KANNA_MERGE_TEST`, the merge's `merge.test` when it has one.
+- **Kanna's prompts** for its agent stages, unless the merge has its own in `.kanna/prompts/`: `merge-resolve` and `merge-judge` ([default pipeline](merge-queue-pipeline.md)). `kanna pipeline check merge-queue` counts them as there.
 - **No time limit** but a stage's own `within` ([Kojo §3](kojo.md#3-attributes)). A stage that runs out of it ends the entry, whatever `fail` arrow leaves it.
 
 **What the run owes:** it ends `done` on a commit X that holds both M0 and the entry's head, with its last stage not failed. That's how the queue knows the branch was merged; a run that ends anywhere else fails the entry, saying the pipeline didn't merge the branch.
@@ -221,9 +234,11 @@ The e2e scenario `merge_queue` runs a private instance with a mock agent (`tools
 7. Across every entry, the queue's worktree found `target/` cold only once.
 8. H, under the repo's own `merge-queue.kojo`, runs that pipeline instead of the default.
 
+The e2e scenario `merge_queue_merged_pipeline` checks which pipeline applies ([3.2](#32-the-pipeline-interface)): a task claimed in a repo with no tests shows `no tests` and `kanna task merge` refuses it; once main commits a `merge-queue.kojo` its branch doesn't have, it shows `ready`, is queued and runs main's pipeline; a task whose branch edits the pipeline runs its own, which lands with it.
+
 The same scenario checks the app's tab ([Merge queue tab §5](merge-queue-tab.md#5-tests)).
 
-`cargo test -p kanna-daemon queue::` checks the queue's side: the repo's own pipeline taking precedence, a timeout ending the entry, the paused entry's news, the kept log's text, the reuse of the queue's worktree, landing only a commit that holds main and the head, the reasons read back from a failed run (an agent's answer, a timeout, a conflict left mid-merge, a stage's output), every agent's answer kept with its stage's label, and `resolved` read from git. `runs::` checks a stage's command and the feedback's log path ([run commands](run-commands.md#5-tests)). The default pipeline's own tests are in [default pipeline §8](merge-queue-pipeline.md#8-tests).
+`cargo test -p kanna-daemon queue::` checks the queue's side: the repo's own pipeline taking precedence, the merge's pipeline, `merge.test` and prompts read from the merged tree (main's for an old branch, the branch's when it edits or adds one, the branch's file when it conflicts, none when it removes it) and the background check reading the same, a timeout ending the entry, the paused entry's news, the kept log's text, the reuse of the queue's worktree, landing only a commit that holds main and the head, the reasons read back from a failed run (an agent's answer, a timeout, a conflict left mid-merge, a stage's output), every agent's answer kept with its stage's label, and `resolved` read from git. `runs::` checks a stage's command and the feedback's log path ([run commands](run-commands.md#5-tests)). The default pipeline's own tests are in [default pipeline §8](merge-queue-pipeline.md#8-tests).
 
 The e2e scenario `merge_claims_ready` checks that B, waiting for A, starts on A's branch while A, never claimed ready, is still testing, from a Shelf runner, and that B hears `base-merged` when A lands. `cargo test -p kanna-daemon merging_a_task_claims_it_ready` and `a_failed_or_cancelled_merge` check the claim the merge makes, a restart, landing, failure, cancel, the agent's own claim kept, and a dependent refused by the queue until its base lands.
 
@@ -242,6 +257,8 @@ Making the task Done at `kanna task merge` would mean bringing a Done task back 
 Keeping the merge in the daemon, ahead of the pipeline, kept a pipeline from landing anything but the merge it tested, but it left the queue no way to deal with a conflict but refuse it. The merge is now a stage, and the rule moved to landing: the queue lands only a commit that holds both main and the entry's head, and only the one the run finished on.
 
 The queue knowing the default pipeline's stage names, to word `merging`, `resolving conflicts` and `judging a failure` and to tell a resolver's answer from a judge's, tied every queue to one pipeline: a repo's own stages showed by bare names and their answers were lost. The pipeline labels its stages instead, the queue keeps every agent's answer, and whether a branch conflicted comes from git.
+
+Reading the pipeline from the task's worktree refused a branch made before main had its pipeline, which merges into a tree that has one, until its agent merged main by hand; reading it from main's head at the entry's turn ran main's pipeline on a branch that changes it. The merge's tree is what the run tests, so it's what says which pipeline runs. A `git merge-tree` per `kanna task merge` and per entry costs a fraction of a second.
 
 Landing by moving the ref alone (`git update-ref`) would leave the main checkout's files out of step with main.
 

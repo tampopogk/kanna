@@ -17,6 +17,7 @@ final class FixtureBackend: Backend {
     private let emptyQuiz: Bool
     private let writerFails: Bool
     private var unseen: Set<String> = []
+    private var crowded = 0
     private let slowDial = UserDefaults.standard.bool(forKey: "slowDial")
     private let outdated = UserDefaults.standard.bool(forKey: "outdated")
     private var slowAnswer = UserDefaults.standard.bool(forKey: "slowAnswer")
@@ -36,6 +37,11 @@ final class FixtureBackend: Backend {
         busy = planner == "busy"
         statuses = ["kanna": planner == "busy" ? "elsewhere" : "idle", "kmux": "not_running"]
         let defaults = UserDefaults.standard
+        crowded = defaults.integer(forKey: "projects")
+        for project in Self.crowd {
+            planners[project.repo] = project.planner
+            statuses[project.repo] = project.status
+        }
         down = defaults.bool(forKey: "gone")
         writerSeconds = defaults.bool(forKey: "slowWriter") ? nil : defaults.bool(forKey: "writerFails") ? 8 : 3
         emptyQuiz = defaults.bool(forKey: "emptyQuiz")
@@ -46,6 +52,9 @@ final class FixtureBackend: Backend {
             ups["tests-1"] = true
             if defaults.bool(forKey: "plannerWakes") { unseen = ["studio"] }
         }
+        if defaults.bool(forKey: "longChat") {
+            for n in 1...40 { _ = put("kanna", "say", Doc(text: "Earlier note \(n) of 40.")) }
+        }
     }
 
     func pair(scanned: String) async throws -> Paired {
@@ -54,14 +63,38 @@ final class FixtureBackend: Backend {
         return Self.machine
     }
 
+    private static let projectNames = Dictionary(uniqueKeysWithValues: crowd.map { ($0.repo, $0.name) })
+
     private static let names = ["studio", "mbp", "dev-1", "tests-1", "pi"]
 
     private static func reach(_ name: String) -> Reach { Reach(name: name, key: "key-\(name)", addrs: []) }
 
+    static let crowd: [(repo: String, name: String, planner: String, status: String)] = [
+        ("pencilword", "pencilword", "studio", "working"),
+        ("tabo", "tabo", "studio", "asks"),
+        ("tampopomyoko-stay", "tampopomyoko-stay", "mbp", "idle"),
+        ("kanji-kongbu", "kanji-kongbu", "studio", "idle"),
+        ("kanna-mbp", "kanna", "mbp", "idle"),
+        ("tampopomyoko-stay-booking-site-for-the-summer", "tampopomyoko-stay-booking-site-for-the-summer", "studio", "idle"),
+        ("dotfiles", "dotfiles", "mbp", "idle"),
+        ("homelab", "homelab", "studio", "idle"),
+        ("r720-ansible", "r720-ansible", "studio", "not_running"),
+        ("recipes", "recipes", "mbp", "idle"),
+        ("sumi", "sumi", "studio", "idle"),
+        ("notes", "notes", "mbp", "idle"),
+        ("blog", "blog", "studio", "not_running"),
+        ("photo-sort", "photo-sort", "studio", "idle"),
+        ("ledger", "ledger", "mbp", "idle"),
+        ("kmux-themes", "kmux-themes", "studio", "idle"),
+        ("garden-log", "garden-log", "mbp", "not_running"),
+        ("tiny-term", "tiny-term", "studio", "idle"),
+    ]
+
     private func helloNow() -> Hello {
-        let projects = ["kanna", "kmux"].map { repo -> Project in
+        let names = Self.projectNames
+        let projects = (["kanna", "kmux"] + Self.crowd.prefix(max(0, crowded - 2)).map(\.repo)).map { repo -> Project in
             let planner = planners[repo] ?? "studio"
-            return Project(repo: repo, name: repo, planner: planner, plannerKey: "key-\(planner)", status: planner == linked ? statuses[repo] ?? "idle" : nil, since: Date().timeIntervalSince1970)
+            return Project(repo: repo, name: names[repo] ?? repo, planner: planner, plannerKey: "key-\(planner)", status: planner == linked ? statuses[repo] ?? "idle" : nil, since: Date().timeIntervalSince1970)
         }
         return Hello(name: linked, key: "key-\(linked)", addrs: [], projects: projects, machines: Self.names.map(Self.reach))
     }
@@ -291,6 +324,18 @@ final class FixtureBackend: Backend {
         spoken[task, default: []].append(Item(seq: (spoken[task]?.count ?? 0) + 1, at: Date().timeIntervalSince1970, kind: kind, doc: doc))
     }
 
+    func busy() async throws -> BusyPage {
+        let known = Set(helloNow().projects.map(\.repo))
+        return BusyPage(projects: [
+            Busy(repo: "kanna", machine: "studio", working: 2, needs: 0),
+            Busy(repo: "kanna", machine: "mbp", working: 0, needs: 1),
+            Busy(repo: "pencilword", machine: "studio", working: 1, needs: 0),
+            Busy(repo: "tampopomyoko-stay", machine: "mbp", working: 0, needs: 1),
+            Busy(repo: "tampopomyoko-stay-booking-site-for-the-summer", machine: "studio", working: 1, needs: 0),
+            Busy(repo: "homelab", machine: "r720-1", working: 1, needs: 0),
+        ].filter { known.contains($0.repo) })
+    }
+
     func tasks(repo: String) async throws -> ShelfPage {
         guard planners[repo] == linked else { throw Refused(code: "unknown_repo", message: "not here") }
         return repo == "kanna" ? shelf : ShelfPage(tasks: [], desks: shelf.desks, done: [])
@@ -475,6 +520,8 @@ final class FixtureBackend: Backend {
     func askLocalNetwork() {}
 
     func forget() { paired = nil }
+    func adopt(_ machine: Paired) { paired = machine }
+    func leave() { paired = nil }
 
     func link() async -> Link {
         if down { return Link(path: .off, milliseconds: 0) }

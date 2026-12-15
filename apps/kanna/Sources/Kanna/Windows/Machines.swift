@@ -93,7 +93,6 @@ extension AppController {
     }
 
     func machineName(_ machine: String?) -> String {
-        if links?.vms.contains(where: { $0["name"]?.string == machine }) == true { return "cloud" }
         return machine ?? links?.name ?? "this Mac"
     }
 
@@ -122,7 +121,7 @@ extension AppController {
     }
 
     var phoneNames: [String] {
-        (links?.phones ?? []).filter { $0["revoked"]?.bool != true }.compactMap { $0["name"]?.string }.sorted()
+        (links?.phones ?? []).filter { $0["revoked"]?.bool != true && $0["paired"]?.bool != false }.compactMap { $0["name"]?.string }.sorted()
     }
 
     func pairPhone(over window: NSWindow?) {

@@ -105,6 +105,7 @@ struct ShelfTask: Equatable {
         case "stale": return "stale · behind " + names("stale")
         case "after": return "merges after " + names("bases")
         case "conflicts": return "conflicts"
+        case "untested": return "no tests"
         case "ready": return "ready"
         default: return nil
         }
@@ -505,7 +506,6 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     private var chosen: String?
     private var chosenAt = 0
     private(set) var keyed = false
-    private var started: String?
     private var responderWatch: NSKeyValueObservation?
     private var ticker: Timer?
     private var deskKept: [String: DeskRow] = [:]
@@ -670,7 +670,6 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     private var firstRow: String? { found.first ?? (query.isEmpty ? shown?.tasks.first?.identity : nil) }
 
     func clearSearch() {
-        started = nil
         guard !query.isEmpty || !search.stringValue.isEmpty else { return }
         search.stringValue = ""
         searched()
@@ -779,10 +778,7 @@ final class DeskView: NSView, NSSearchFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool { perform(selector) }
 
-    private func start(_ task: String) {
-        if !query.isEmpty { started = task }
-        onStart?(task)
-    }
+    private func start(_ task: String) { onStart?(task) }
 
     var note: String { noteBar.isHidden ? "" : noteBar.text }
 
@@ -850,7 +846,6 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     func show(_ page: DeskPage) {
         if page == shown { return }
         shown = page
-        if let started, !page.shelf.contains(where: { $0.id == started }) { clearSearch() }
         if let chosen, let at = order.firstIndex(of: chosen) { chosenAt = at }
         lay(page, top: scrollTop)
     }

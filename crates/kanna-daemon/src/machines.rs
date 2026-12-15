@@ -1,6 +1,6 @@
 use crate::app_link::AppLink;
 use crate::db::Db;
-use crate::replica::{Peer, Roster, Tenancy, Vm};
+use crate::replica::{Peer, Roster};
 use crate::Event;
 use kanna_mux::json::{json, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
@@ -71,6 +71,10 @@ impl Host for DaemonHost {
     fn bundle(&self, _from: String, path: String, stream: std::os::unix::net::UnixStream) {
         let _ = std::thread::Builder::new().name("kanna.bundle.send".into()).spawn(move || crate::ios_apps::serve(&path, stream));
     }
+
+    fn nudged(&self) {
+        crate::cloud::nudged();
+    }
 }
 
 #[derive(Clone)]
@@ -135,11 +139,10 @@ impl Caller {
 
 pub fn refuse_remote(request: &Value) -> Option<Value> {
     let action = request.pointer("/args/action").and_then(Value::as_str).unwrap_or_default();
-    let machine = request.get("cmd").and_then(Value::as_str) == Some("machine");
     let refused = |message: &str| Some(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "local_only", "message": message } }));
-    match (machine, action) {
-        (true, "certify") => refused("only this machine's own Kanna.app can have its endpoint certified"),
-        (true, "tenant") => refused("only Kanna Cloud's provisioning makes this machine a tenant's VM"),
+    match (request.get("cmd").and_then(Value::as_str), action) {
+        (Some("machine"), "certify") => refused("only this machine's own Kanna.app can have its endpoint certified"),
+        (Some(crate::cloud::COMMAND), "app") => refused("only this machine's own Kanna.app can have its key reported to Kanna Cloud"),
         _ => None,
     }
 }
@@ -220,14 +223,6 @@ impl Machines {
         let needs_host = |host: Option<String>| host.ok_or_else(|| KmuxError::new("bad_request", format!("machine {action} needs a machine: its name or key")));
         match action.as_str() {
             "status" => responder.reply(object(node.status())),
-            "tenant" => {
-                let task = string(&args, "task").unwrap_or_default();
-                let devices: Vec<String> = args.get("devices").and_then(Value::as_array).map(|d| d.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-                match task.is_empty() {
-                    true => responder.reply(Err(KmuxError::new("bad_request", "machine tenant needs a task"))),
-                    false => responder.reply(node.become_tenant(task, devices).map_err(error).and_then(object)),
-                }
-            }
             "certify" => responder.reply(string(&args, "key").ok_or_else(|| KmuxError::new("bad_request", "machine certify needs the app's endpoint KEY")).and_then(|key| node.certify(key).map_err(error)).and_then(|cert| object(json!({ "cert": cert })))),
             "name" => responder.reply(string(&args, "name").ok_or_else(|| KmuxError::new("bad_request", "machine name needs a NAME")).and_then(|name| node.rename(name).map_err(error)).and_then(object)),
             "offer" => responder.reply(node.offer().map_err(error).and_then(object)),
@@ -331,26 +326,105 @@ impl Machines {
             .filter(|p| p["me"] != true && p["trusted"] == true && p["revoked"] != true && p["conflict"] != true)
             .map(|p| Peer { key: p["key"].as_str().unwrap_or_default().to_string(), name: p["name"].as_str().unwrap_or_default().to_string() })
             .collect();
-        let vms = status["cloud"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|v| Vm { key: v["key"].as_str().unwrap_or_default().to_string(), task: v["task"].as_str().unwrap_or_default().to_string() })
-            .collect();
-        let tenant = status["tenant"]["task"].as_str().zip(status["tenant"]["devices"][0].as_str()).map(|(task, home)| Tenancy { task: task.to_string(), home: home.to_string() });
-        Roster { me, peers, vms, tenant }
+        Roster { me, peers }
     }
 
-    pub fn vouch(&self, pinned: &str, voucher: &Value, name: &str, addrs: &[String]) -> Result<Value, String> {
-        let Ok(node) = &self.node else { return Err("this daemon has no endpoint".into()) };
-        node.vouch(pinned, voucher, name, addrs).map_err(|failure| format!("{} [{}]", failure.message, failure.code))
+    pub fn ask_worker(&self, url: &str, method: &'static str, path: String, body: Option<Value>, done: crate::cloud::Done) {
+        let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
+        let service = match node.worker(url) {
+            Ok(service) => service,
+            Err(failure) => return done(Err(failure)),
+        };
+        self.runtime.spawn(async move { done(service.call(method, &path, body.as_ref()).await) });
     }
 
-    pub fn withdraw_voucher(&self, key: &str) {
+    pub fn cloud_vouch(&self, url: &str, sign: &Value, body: &mut Value) -> Result<(), kanna_net::Failure> {
+        let Ok(node) = &self.node else { return Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint")) };
+        let mut sign = sign.clone();
+        if sign["removed"].is_null() {
+            let way = node.account().map(|a| a.id).ok_or_else(|| kanna_net::Failure::new("unchecked", "this machine hasn't checked its own sign-in yet: try again in a moment"))?;
+            sign["way"] = Value::String(way);
+        }
+        node.worker(url)?.vouch(&sign, body)
+    }
+
+    pub fn cloud_ask(&self, url: String, method: &'static str, path: String, body: Option<Value>, test: bool, done: crate::cloud::Done) {
+        let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
+        let service = match node.worker(&url) {
+            Ok(service) => service,
+            Err(failure) => return done(Err(failure)),
+        };
+        let node = node.clone();
+        self.runtime.spawn(async move {
+            let reply = match service.call(method, &path, body.as_ref()).await {
+                Ok(reply) => reply,
+                Err(failure) => {
+                    if failure.code == "signed_out" {
+                        node.set_account(None);
+                    }
+                    return done(Err(failure));
+                }
+            };
+            match node.take_account(&reply, &url, test).await {
+                Ok((account, fresh)) => {
+                    let status = node.status();
+                    let name = |key: &str| status["peers"].as_array().into_iter().flatten().find(|p| p["key"] == key).and_then(|p| p["name"].as_str().map(String::from));
+                    done(Ok(crate::cloud::annotate(&reply, &account, &node.key(), &name)));
+                    for key in fresh {
+                        let _ = node.nudge(&key).await;
+                    }
+                }
+                Err(failure) => {
+                    log!("kanna-daemon: Kanna Cloud's devices can't be checked here: {} [{}]", failure.message, failure.code);
+                    let mut reply = reply;
+                    reply["trust"] = json!(failure.message);
+                    if let Some(fields) = reply.as_object_mut() {
+                        fields.remove("removals");
+                    }
+                    for device in reply["devices"].as_array_mut().into_iter().flatten() {
+                        if let Some(fields) = device.as_object_mut() {
+                            fields.remove("proof");
+                        }
+                    }
+                    done(Ok(reply))
+                }
+            }
+        });
+    }
+
+    pub fn cloud_clear(&self) {
         if let Ok(node) = &self.node {
-            node.withdraw(key);
+            node.set_account(None);
         }
     }
+
+    pub fn cloud_remove(&self, host: &str) -> Result<(String, String, Value), kanna_net::Failure> {
+        match &self.node {
+            Ok(node) => node.cloud_remove(host),
+            Err(reason) => Err(kanna_net::Failure::new("unavailable", reason.clone())),
+        }
+    }
+
+    pub fn cloud_nudger(&self, also: Option<String>) -> Box<dyn FnOnce() + Send> {
+        let Ok(node) = &self.node else { return Box::new(|| {}) };
+        let node = node.clone();
+        let mut keys = node.account_machines();
+        keys.extend(also);
+        let handle = self.runtime.handle().clone();
+        Box::new(move || {
+            handle.spawn(async move {
+                for key in keys {
+                    let _ = node.nudge(&key).await;
+                }
+            });
+        })
+    }
+
+    pub fn whereabouts(&self) -> Option<Value> {
+        let status = self.node.as_ref().ok()?.status();
+        Some(json!({ "key": status["key"], "name": status["name"], "relay": status["home_relay"], "addrs": status["addrs"] }))
+    }
+
 
     pub fn exchange(&self, key: String, request: Value, done: Box<dyn FnOnce(Result<Value, String>) + Send>) {
         let Ok(node) = &self.node else { return done(Err("this daemon has no endpoint".into())) };

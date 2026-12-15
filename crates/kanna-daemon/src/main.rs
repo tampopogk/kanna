@@ -9,6 +9,7 @@ mod agent_stats;
 mod agents;
 mod app_link;
 mod builds;
+mod cloud;
 mod build_queue;
 mod cli;
 mod guests;
@@ -593,20 +594,19 @@ fn run() -> Result<(), String> {
             }
         }));
     }
-    if let Some(machines) = &machines {
-        let vouching = Rc::downgrade(machines);
-        *tasks.vouch.borrow_mut() = Some(Box::new(move |pinned, voucher, name, addrs| {
-            let machines = vouching.upgrade().ok_or("the daemon is stopping")?;
-            machines.vouch(pinned, voucher, name, addrs).map(|vouched| vouched["key"].as_str().unwrap_or_default().to_string())
-        }));
-        let supplying = accounts.clone();
-        *tasks.supply.borrow_mut() = Some(Arc::new(move |key| supplying.supply_now(key)));
-        let withdrawing = Rc::downgrade(machines);
-        *tasks.unvouch.borrow_mut() = Some(Box::new(move |key| {
-            if let Some(machines) = withdrawing.upgrade() {
-                machines.withdraw_voucher(key);
-            }
-        }));
+    {
+        let build = kanna_build::Build::current();
+        let dev = build.channel == kanna_build::Channel::Dev;
+        let url: cloud::Located = Box::new(move || cloud::service_url(kanna_build::CLOUD, dev, &agents::home().join(".kanna-v4/config.json")));
+        let (asking, locating) = (machines.as_ref().map(Rc::downgrade), machines.as_ref().map(Rc::downgrade));
+        let call: cloud::Call = Box::new(move |url, method, path, body, done| match asking.as_ref().and_then(|m| m.upgrade()) {
+            Some(machines) => machines.ask_worker(url, method, path, body, done),
+            None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
+        });
+        let owner = machines.as_ref().map(Rc::downgrade);
+        let link = cloud::Link::new(url, call, Box::new(move || locating.as_ref().and_then(|m| m.upgrade()).and_then(|m| m.whereabouts())), owner, dev);
+        link.install(&core);
+        *tasks.cloud.borrow_mut() = Some(link);
     }
     tasks.join();
     let moving = Rc::downgrade(&tasks);

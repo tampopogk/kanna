@@ -20,7 +20,7 @@ use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-mod cloud;
+mod addressing;
 mod comment_targets;
 mod holding;
 mod instance;
@@ -830,20 +830,6 @@ fn not_found(id: &str) -> KmuxError {
     KmuxError::new("not_found", format!("no task \"{id}\" on the Shelf"))
 }
 
-fn forwarded(reply: Result<Value, String>) -> Result<Map, KmuxError> {
-    match reply {
-        Ok(reply) => Ok(reply.as_object().cloned().map(|mut fields| {
-            fields.remove("ok");
-            fields.remove("id");
-            fields
-        }).unwrap_or_default()),
-        Err(why) => {
-            let (message, code) = why.rsplit_once(" [").map_or((why.as_str(), "failed"), |(message, code)| (message, code.trim_end_matches(']')));
-            Err(KmuxError::new(code, message))
-        }
-    }
-}
-
 pub(crate) fn failed(value: &Value) -> Option<KmuxError> {
     if value.get("ok") == Some(&Value::Bool(true)) {
         return None;
@@ -1149,11 +1135,7 @@ pub struct Tasks {
     pub roster: RefCell<Option<Box<dyn Fn() -> Roster>>>,
     pub exchange: RefCell<Option<Box<dyn Fn(String, Value, u64)>>>,
     pub payload: RefCell<Option<Box<dyn Fn(String, String, Value, PathBuf, u64)>>>,
-    pub vouch: RefCell<Option<Vouch>>,
-    pub unvouch: RefCell<Option<Box<dyn Fn(&str)>>>,
-    pub supply: RefCell<Option<Supply>>,
-    returning: RefCell<HashMap<String, Responder>>,
-    releasing: RefCell<HashMap<String, Instant>>,
+    pub cloud: RefCell<Option<Rc<crate::cloud::Link>>>,
     asked: RefCell<HashMap<u64, Asked>>,
     away: RefCell<HashMap<String, Away>>,
     refused: RefCell<HashMap<String, Instant>>,
@@ -1210,8 +1192,6 @@ impl Join {
     }
 }
 
-pub type Vouch = Box<dyn Fn(&str, &Value, &str, &[String]) -> Result<String, String>>;
-pub type Supply = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 enum Asked {
     Sync(String),
@@ -1223,13 +1203,6 @@ enum Asked {
     Packed(Box<moving::Moving>, String),
     Transfer(moving::Sending),
     Unbundled(moving::Taking),
-    Provisioned(String),
-    Supplied(String),
-    Forward(Responder),
-    Homing(String),
-    Homeward(Box<cloud::Homeward>),
-    Landed(Box<cloud::Landing>),
-    Released(String),
     Seek { id: String, owner: String },
     WorkSent(String),
     WorkBack(String),
@@ -1369,11 +1342,7 @@ impl Tasks {
             roster: RefCell::default(),
             exchange: RefCell::default(),
             payload: RefCell::default(),
-            vouch: RefCell::default(),
-            unvouch: RefCell::default(),
-            supply: RefCell::default(),
-            returning: RefCell::default(),
-            releasing: RefCell::default(),
+            cloud: RefCell::default(),
             asked: RefCell::default(),
             away: RefCell::default(),
             refused: RefCell::default(),
@@ -1579,6 +1548,16 @@ impl Tasks {
         (heads == conflict.heads && entry.folder.is_none()).then(|| conflict.why.clone())
     }
 
+    fn sender_label(&self, message: &Message) -> String {
+        let who = &message.sender;
+        match (message.origin.as_deref(), db::is_task_id(who)) {
+            (Some(origin), true) => format!("{} in {origin}", self.label(who)),
+            (None, true) => self.label(who),
+            (Some(origin), false) if who == PLANNER => format!("{}{origin}", addressing::PLANNER_OF),
+            _ => who.to_string(),
+        }
+    }
+
     fn label(&self, id: &str) -> String {
         let elsewhere = || self.replica.borrow().births(id).first().and_then(|r| r.text("name").map(String::from));
         match self.known(id).and_then(|e| e.name).or_else(elsewhere) {
@@ -1774,7 +1753,6 @@ impl Tasks {
     pub fn join(&self) {
         let me = self.machines().me;
         self.replica.borrow_mut().set_device(if me.key.is_empty() { "this" } else { &me.key });
-        self.forget_provisioning();
         self.hosting();
         self.publish_roles();
         let mut held: Vec<(Entry, Place, Option<String>)> = self.entries.borrow().iter().map(|e| (e.clone(), Place::Shelf, e.held.clone())).collect();
@@ -1948,9 +1926,10 @@ impl Tasks {
             self.syncing.borrow_mut().insert(peer.key.clone());
             self.send_to(&peer.key, json!({ "action": "sync", "vector": vector }), Asked::Sync(peer.key.clone()));
         }
-        self.sync_vms();
+        if let Some(link) = self.cloud.borrow().clone() {
+            link.report();
+        }
         self.resend_transfers();
-        self.release_again();
         self.publish_roles();
         self.resend_workers();
         self.seek_workers();
@@ -1968,11 +1947,6 @@ impl Tasks {
         let asked = match asked {
             Asked::Packed(moving, id) => return self.packed(*moving, id, reply),
             Asked::Unbundled(taking) => return self.unbundled(taking, reply),
-            Asked::Provisioned(id) => return self.provisioned(id, reply),
-            Asked::Supplied(id) => return self.supplied(id),
-            Asked::Homeward(homeward) => return self.homeward(*homeward, reply),
-            Asked::Landed(landing) => return self.cloud_landed(*landing, reply),
-            Asked::Released(task) => return self.released(task, reply),
             Asked::WorkUnbundled(taking) => return self.work_unbundled(taking, reply),
             other => other,
         };
@@ -1985,12 +1959,8 @@ impl Tasks {
                     Ok(reply) => {
                         self.came_back(&peer);
                         self.synced.borrow_mut().insert(peer.clone(), Instant::now());
-                        let vm = machines.vm(&peer).cloned();
-                        self.take_ops(Self::only_its_task(replica::ops_of(&reply["ops"]), vm.as_ref()));
-                        let ops = match &vm {
-                            Some(vm) => self.replica.borrow().task_ops_after(&self.db, &vm.task, &reply["vector"]).unwrap_or_default(),
-                            None => self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default(),
-                        };
+                        self.take_ops(replica::ops_of(&reply["ops"]));
+                        let ops = self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default();
                         if !ops.is_empty() {
                             self.send_to(&peer, json!({ "action": "ops", "ops": replica::ops_value(&ops) }), Asked::Ops);
                         }
@@ -2001,15 +1971,7 @@ impl Tasks {
                     }
                 }
             }
-            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) | Asked::Provisioned(_) | Asked::Supplied(_) | Asked::Homeward(_) | Asked::Landed(_) | Asked::Released(_) => {}
-            Asked::Forward(responder) => responder.reply(forwarded(reply)),
-            Asked::Homing(task) => {
-                if let Err(error) = forwarded(reply) {
-                    if let Some(responder) = self.returning.borrow_mut().remove(&task) {
-                        responder.reply(Err(error));
-                    }
-                }
-            }
+            Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) => {}
             Asked::Seek { id, owner } => self.sought(id, owner, reply),
             Asked::WorkSent(id) => self.worker_sent(id, reply),
             Asked::WorkBack(id) => self.worker_back(id, reply),
@@ -2184,9 +2146,6 @@ impl Tasks {
         self.came_back(&peer);
         let task = string(args, "task").unwrap_or_default();
         let birth = string(args, "birth").unwrap_or_default();
-        if self.machines().vm(&peer).is_some() && !["message", "home_failed"].contains(&action) {
-            return Err(KmuxError::new("not_vouched", format!("a Cloud task's VM can't ask for {action}")));
-        }
         match action {
             "sync" => {
                 let replica = self.replica.borrow();
@@ -2197,8 +2156,6 @@ impl Tasks {
                 self.take_ops(replica::ops_of(&args["ops"]));
                 Ok(Map::new())
             }
-            "message" => self.cloud_message(&peer, args),
-            "home_failed" => self.homing_failed(&peer, args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
             "ask" => self.grant_to(&peer, task, birth),
             "grant" => match self.take_grant(&peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
@@ -3304,7 +3261,6 @@ impl Tasks {
                 Some(this) if this.holds_for_move(&args) => responder.reply(Err(this.moving_refusal())),
                 Some(this) if string(&args, "action") == Some("transfer") && args.get("worker").is_some() => this.take_worker(&args, responder),
                 Some(this) if string(&args, "action") == Some("transfer") => this.take_transfer(&args, responder),
-                Some(this) if string(&args, "action") == Some("tasks") => this.from_home(&args, responder),
                 Some(this) => responder.reply(this.replica_command(&args)),
                 None => responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))),
             }),
@@ -3325,9 +3281,7 @@ impl Tasks {
                 if this.blocked_by_move(&args) {
                     return responder.reply(Err(this.moving_refusal()));
                 }
-                let Some(responder) = this.route(&args, responder) else { return };
                 match args.get("action").and_then(Value::as_str) {
-                    Some("new") if args.get("cloud") == Some(&Value::Bool(true)) => this.add_cloud(args, responder),
                     Some("new") => this.adding(args, responder),
                     Some("resolve") => responder.reply(this.find(&args)),
                     Some("locate") => responder.reply(this.locate(&args)),
@@ -3353,13 +3307,16 @@ impl Tasks {
                     Some("looked") => responder.reply(this.looked_at(&args)),
                     Some("show") => responder.reply(this.show(&args)),
                     Some("send") => responder.reply(this.send(&args)),
+                    Some("planner-of") => responder.reply(this.where_planner(&args)),
+                    Some("message") => responder.reply(this.message_state(&args)),
+                    Some("sent") => responder.reply(this.sent_copy(&args)),
                     Some("comment") => this.comment(&args, responder),
                     Some("thread_event") => responder.reply(this.thread_event(&args)),
                     Some("messages") => responder.reply(this.messages(&args)),
                     Some("subscribe") => responder.reply(this.subscribe(&args, true)),
                     Some("unsubscribe") => responder.reply(this.subscribe(&args, false)),
                     Some("hearing") => responder.reply(this.hearing(&args)),
-                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
+                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, planner-of, message, sent, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
                 }
             }),
         );
@@ -3604,7 +3561,7 @@ impl Tasks {
         let owner = record.text("owner").unwrap_or_default().to_string();
         out.insert("task".into(), task(record.text("name").map(String::from)));
         drop(replica);
-        if owner.is_empty() || owner == roster.me.key || roster.vm(&owner).is_some() {
+        if owner.is_empty() || owner == roster.me.key {
             out.insert("pane".into(), Value::Null);
             return Ok(out);
         }
@@ -3617,7 +3574,14 @@ impl Tasks {
     fn sending_as(&self, args: &Value) -> Result<Map, KmuxError> {
         let (from, repo) = self.sender(args);
         let mode = self.sender_mode(args, &from);
-        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref())), ("mode".to_string(), opt(mode))]))
+        let origin = repo.as_deref().filter(|_| from != USER).map(|repo| (addressing::name_of(repo), identity(repo).unwrap_or_else(|| repo.to_string())));
+        Ok(Map::from_iter([
+            ("from".to_string(), json!(from)),
+            ("repo".to_string(), opt(repo.as_deref())),
+            ("mode".to_string(), opt(mode)),
+            ("origin".to_string(), opt(origin.as_ref().map(|(name, _)| name.as_str()))),
+            ("originIdentity".to_string(), opt(origin.as_ref().map(|(_, id)| id.as_str()))),
+        ]))
     }
 
     fn sender_mode(&self, args: &Value, from: &str) -> Option<&'static str> {
@@ -3657,8 +3621,11 @@ impl Tasks {
             return Ok(sent);
         }
         let (recipient, repo, agent) = if to == PLANNER {
-            let repo = here.ok_or_else(|| bad("which repo's planner? run it in the repo"))?;
+            let repo = here.clone().ok_or_else(|| bad("which repo's planner? run it in the repo"))?;
             (PLANNER.to_string(), repo, None)
+        } else if let Some(word) = addressing::planner_address(to) {
+            let found = self.project_here(word)?.ok_or_else(|| KmuxError::new("not_found", format!("there's no clone of {word} on {}, so its planner isn't here", self.machines().me.name)))?;
+            (PLANNER.to_string(), found.path, None)
         } else {
             let id = self.resolve(to)?.ok_or_else(|| not_found(to))?;
             let entry = self.known(&id).ok_or_else(|| not_found(to))?;
@@ -3671,7 +3638,8 @@ impl Tasks {
             return self.note_for(&recipient, &from, text, client);
         }
         let mode = self.sender_mode(args, &from);
-        let message = self.queue(&recipient, &repo, &from, text, mode, None)?;
+        let origin = self.origin_of(args, &from, here.as_deref(), &repo);
+        let message = self.queue_from(&recipient, &repo, &from, text, mode, origin.as_deref())?;
         if let Some(client) = client {
             self.db.set_message_client(message.id, client).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
         }
@@ -3679,7 +3647,6 @@ impl Tasks {
         let state = match &pane {
             Some(pane) => self.core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.status).unwrap_or_else(|| "running".into()),
             None if recipient == PLANNER => "no-planner".into(),
-            None if self.known(&recipient).is_some_and(|e| e.asked.is_some()) => "stopped-asking".into(),
             None => "stopped".into(),
         };
         let status = pane.as_deref().and_then(|pane| self.core.upgrade()?.pane(pane)?.status).as_deref().and_then(Status::parse);
@@ -3696,8 +3663,13 @@ impl Tasks {
         if let Some(why) = &held {
             log!("kanna-daemon: warning: the message for {recipient} will be held: {why}");
         }
-        let to = if recipient == PLANNER { json!(PLANNER) } else { json!({ "id": recipient, "short": self.short(&recipient) }) };
-        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
+        let theirs = recipient == PLANNER && here.as_deref().is_none_or(|here| !same_folder(Path::new(here), Path::new(&repo)));
+        let to = match recipient.as_str() {
+            PLANNER if theirs => json!(self.addressed(&message)),
+            PLANNER => json!(PLANNER),
+            _ => json!({ "id": recipient, "short": self.short(&recipient), "name": opt(self.name_of(&recipient).as_deref()) }),
+        };
+        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("machine".to_string(), json!(self.machines().me.name)), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
     }
 
     fn comment(&self, args: &Value, responder: Responder) {
@@ -3792,7 +3764,7 @@ impl Tasks {
             return None;
         }
         let repo = core.pane(pane).and_then(|p| project(p.cwd.as_deref()))?.to_string_lossy().into_owned();
-        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None };
+        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None, origin: None, remote: None };
         (self.recipient_pane(&probe, &self.planners()).as_deref() == Some(pane)).then_some((PLANNER.into(), repo))
     }
 
@@ -3818,6 +3790,16 @@ impl Tasks {
                 log!("kanna-daemon: couldn't mark {}'s comment {} sent: {why}", comment.file, comment.thread);
             }
         }
+    }
+
+    fn queue_from(&self, recipient: &str, repo: &str, from: &str, text: &str, mode: Option<&str>, origin: Option<&str>) -> Result<Message, KmuxError> {
+        let Some(origin) = origin else { return self.queue(recipient, repo, from, text, mode, None) };
+        let mut message = self.db.put_message(recipient, repo, from, text, mode, None).and_then(|m| self.db.set_message_origin(m.id, origin).map(|_| m)).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
+        message.origin = Some(origin.to_string());
+        log!("kanna-daemon: a message from {from} in {origin} waits for {recipient}");
+        self.waiting.borrow_mut().push(message.clone());
+        self.refill();
+        Ok(message)
     }
 
     pub fn queue(&self, recipient: &str, repo: &str, from: &str, text: &str, mode: Option<&str>, comment: Option<&Comment>) -> Result<Message, KmuxError> {
@@ -3872,11 +3854,28 @@ impl Tasks {
         let list = self.db.messages(task.as_deref()).map_err(|error| KmuxError::new("failed", format!("couldn't read the messages: {error}")))?;
         let named = |who: &str| if db::is_task_id(who) { json!({ "id": who, "short": self.short(who) }) } else { json!(who) };
         let planners = self.planners();
-        let warning = |m: &Message| m.held.clone().or_else(|| m.delivered.is_none().then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
+        let warning = |m: &Message| m.held.clone().or_else(|| (m.delivered.is_none() && m.remote.is_none()).then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
+        let here = string(args, "repo").map(Path::new);
+        let to = |m: &Message| match m.recipient.as_str() {
+            _ if m.remote.is_some() => json!(self.addressed(m)),
+            PLANNER if here.is_some_and(|here| !same_folder(here, Path::new(&m.repo))) => json!(self.addressed(m)),
+            who => named(who),
+        };
+        let from = |m: &Message| {
+            let mut from = named(&m.sender);
+            match (&m.origin, from.as_object_mut()) {
+                (Some(origin), Some(task)) => {
+                    task.insert("project".into(), json!(origin));
+                }
+                (Some(origin), None) if m.sender == PLANNER => from = json!(format!("{}{origin}", addressing::PLANNER_OF)),
+                _ => {}
+            }
+            from
+        };
         let notes = task.as_deref().and_then(|id| self.entry(id)).filter(|e| !e.notes.is_empty()).map(|e| self.notes_listed(&e, &named));
         let mut list: Vec<Value> = list
             .iter()
-            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": named(&m.sender), "to": named(&m.recipient), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "text": m.text }))
+            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": from(m), "to": to(m), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "remote": m.remote.clone().unwrap_or(Value::Null), "text": m.text }))
             .collect();
         list.extend(notes.into_iter().flatten());
         Ok(Map::from_iter([("task".to_string(), opt(task.as_deref())), ("messages".to_string(), Value::Array(list))]))
@@ -4128,8 +4127,7 @@ impl Tasks {
     }
 
     fn hand_over(self: &Rc<Self>, pane: String, list: Vec<Message>, channel: Channel, idle: bool) {
-        let named = |who: &str| if db::is_task_id(who) { self.label(who) } else { who.to_string() };
-        let text = messages::prompt(&list.iter().map(|m| (m.comment.is_none().then(|| named(&m.sender)), m.text.clone())).collect::<Vec<_>>());
+        let text = messages::prompt(&list.iter().map(|m| (m.comment.is_none().then(|| self.sender_label(m)), m.text.clone())).collect::<Vec<_>>());
         let mode = self.mode(&pane, &list);
         let first = list.first().map_or(0, |m| m.id);
         self.delivering.borrow_mut().insert(pane.clone());
@@ -4505,9 +4503,6 @@ impl Tasks {
                 this.keep_session(&pane, session);
                 this.done(&args, responder)
             });
-        }
-        if let Some(entry) = entry.clone().filter(|e| self.goes_home(&e.id)) {
-            return self.go_home(entry, responder);
         }
         if let Some(entry) = &entry {
             if args.get("keep").and_then(Value::as_bool) == Some(true) {
@@ -5799,7 +5794,11 @@ impl Tasks {
         let claim = entry.claimed.as_ref()?;
         let merges = self.merges.borrow();
         let check = merges.get(&entry.id).filter(|c| c.tip == claim.head)?;
-        Some(if check.conflicts.is_empty() { "ready" } else { "conflicts" })
+        Some(match (check.conflicts.is_empty(), check.tests) {
+            (false, _) => "conflicts",
+            (true, false) => "untested",
+            (true, true) => "ready",
+        })
     }
 
     fn stack_fields(&self, entry: &Entry, value: &mut Value) {
@@ -6040,7 +6039,8 @@ impl Tasks {
             })
             .collect();
         let asked = sent_asks(&self.db.events(&id).map_err(failed)?);
-        Ok(Map::from_iter([("task".to_string(), json!(self.short(&id))), ("hears".to_string(), json!(entry.hears.names())), ("sent".to_string(), Value::Array(sent)), ("asked".to_string(), Value::Array(asked)), ("asking".to_string(), entry.asked.as_ref().map_or(Value::Null, Ask::to_value))]))
+        let open = self.core.upgrade().zip(self.pane_of(&id)).is_some_and(|(core, pane)| alive(&core, &pane));
+        Ok(Map::from_iter([("task".to_string(), json!(self.short(&id))), ("hears".to_string(), json!(entry.hears.names())), ("sent".to_string(), Value::Array(sent)), ("asked".to_string(), Value::Array(asked)), ("asking".to_string(), entry.asked.as_ref().map_or(Value::Null, Ask::to_value)), ("open".to_string(), json!(open))]))
     }
 
     fn watch(&self) {
@@ -7318,7 +7318,7 @@ esac"#, protocol.display()));
         let stopped_asking = Entry { asked: Some(Ask::reported(Some("permission"), None)), ..task("task-stopped-asking", 0.1, Some("/r/11")) };
         let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited, &stopped_asking];
         for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old"), (6, "task-stopped-asking")] {
-            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         }
         let handle = tasks.core.upgrade().unwrap();
         let mut waiting = tasks.candidates(&handle, "/r", &mine, &HashSet::new(), &tasks.machines(), true, &HashSet::new(), Instant::now());
@@ -7331,7 +7331,7 @@ esac"#, protocol.display()));
         }).collect();
         let wake = |id: &str| Candidate::Wake(task(id, 0.0, Some("/r/9")));
         assert!(tasks.told_by_you(&wake("task-stopped-new")), "what you typed passes the runners' limit");
-        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         assert!(!tasks.told_by_you(&wake("task-quiet")), "a task's message takes its turn");
         assert!(!tasks.told_by_you(&Candidate::Here(task("task-new-old", 0.0, None))));
         assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you, exited or stopped-while-asking task isn't in it");
@@ -7562,6 +7562,72 @@ esac"#, protocol.display()));
         assert_eq!(t.delivered(), 1);
         let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
         assert_eq!((listed[0].sender.as_str(), listed[0].mode.as_deref()), ("planner", Some(messages::BYPASS)));
+    }
+
+    fn other_project(t: &Inbox, name: &str, status: Option<&str>) -> (PathBuf, String) {
+        let repo = t.state.parent().unwrap().join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        let mut pane = Pane::new("term-8", None, kanna_mux::PaneType::Term);
+        pane.state = PaneState::Running;
+        pane.status = status.map(String::from);
+        pane.cwd = Some(repo.to_string_lossy().into_owned());
+        t.core.install_panes(vec![pane], 0, 9, 0);
+        t.tasks.status("term-8", status, false);
+        *t.tasks.planners.borrow_mut() = Some(Box::new(|| vec!["term-8".to_string()]));
+        let folder = repo.file_name().unwrap().to_string_lossy().into_owned();
+        (repo, folder)
+    }
+
+    #[test]
+    fn a_task_reaches_another_projects_planner_by_its_folders_name_and_both_sides_list_it() {
+        let t = Inbox::new("cross-project", Some("working"), messages::BYPASS);
+        let (other, name) = other_project(&t, "tabo", Some("idle"));
+        let reply = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": format!("planner:{name}"), "text": "deploy", "by": "term-7" } }));
+        assert_eq!(reply["to"], json!(format!("planner:{name}")), "{reply}");
+        let posted = t.posted();
+        let origin = t.state.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(posted, [format!("<cross-session-message from-mode=\"bypass\">\n[message from task-1dfb in {origin}] deploy\n</cross-session-message>")], "the header names the sending project");
+        let state = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "message", "message": reply["message"] } }));
+        assert_eq!((state["state"].clone(), state["to"].clone()), (json!("read"), json!(format!("planner:{name}"))), "an idle planner took it: {state}");
+        let mine = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2", "repo": t.state } }));
+        assert_eq!((mine["messages"][0]["to"].clone(), mine["messages"][0]["from"]["project"].clone()), (json!(format!("planner:{name}")), json!(origin)), "{mine}");
+        let theirs = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "repo": other } }));
+        assert_eq!((theirs["messages"][0]["to"].clone(), theirs["messages"][0]["from"]["id"].clone()), (json!("planner"), json!("task-1dfb12c2")), "{theirs}");
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn another_projects_planner_that_isnt_open_waits_and_an_unknown_project_is_refused() {
+        let t = Inbox::new("cross-closed", Some("working"), messages::BYPASS);
+        let (other, name) = other_project(&t, "shut", Some("idle"));
+        t.core.with_pane_mut("term-8", |p| p.state = PaneState::Exited);
+        t.tasks.db.touch_project(other.to_str().unwrap()).unwrap();
+        let reply = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": format!("planner:{name}"), "text": "later", "by": "term-7" } }));
+        let state = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "message", "message": reply["message"] } }));
+        assert_eq!(state["state"], json!("no-planner"), "{reply} {state}");
+        let unknown = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": "planner:nowhere", "text": "x", "by": "term-7" } }));
+        assert!(unknown["error"]["message"].as_str().is_some_and(|m| m.contains("no clone of nowhere")), "{unknown}");
+        let asked = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "planner-of", "project": "nowhere" } }));
+        assert!(asked["error"]["message"].as_str().is_some_and(|m| m.starts_with("no project called nowhere")), "{asked}");
+        let found = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "planner-of", "project": name } }));
+        assert_eq!((found["repo"].clone(), found["open"].clone(), found["machine"].clone()), (json!(other), json!(false), Value::Null), "a clone here with no planner open waits here: {found}");
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_message_sent_to_another_machine_is_kept_here_as_sent_there_and_never_delivered_here() {
+        let t = Inbox::new("sent-copy", Some("working"), messages::BYPASS);
+        let remote = json!({ "machine": "studio", "message": 41, "to": "planner:tabo", "state": "next-step" });
+        let kept = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "sent", "recipient": "planner:github.com/x/tabo", "text": "deploy", "by": "term-7", "remote": remote } }));
+        let copy = kept["copy"].as_i64().unwrap_or_else(|| panic!("{kept}"));
+        assert!(t.tasks.db.waiting_messages().unwrap().is_empty(), "it isn't this machine's to deliver");
+        let listed = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2" } }));
+        assert_eq!((listed["messages"][0]["to"].clone(), listed["messages"][0]["remote"]["machine"].clone(), listed["messages"][0]["delivered"].clone()), (json!("planner:tabo"), json!("studio"), Value::Null), "{listed}");
+        let read = json!({ "machine": "studio", "message": 41, "to": "planner:tabo", "state": "read", "read": 5.0 });
+        t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "sent", "copy": copy, "remote": read } }));
+        assert_eq!(t.tasks.db.message(copy).unwrap().unwrap().delivered, Some(5.0));
     }
 
     #[test]
@@ -7895,7 +7961,7 @@ esac"#, protocol.display()));
             let out = Command::new("/bin/sh").arg("-c").arg(script).current_dir(dir).env("GIT_AUTHOR_NAME", "e").env("GIT_AUTHOR_EMAIL", "e@e").env("GIT_COMMITTER_NAME", "e").env("GIT_COMMITTER_EMAIL", "e@e").output().unwrap();
             assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
         };
-        sh(&state, "git init -q -b main && git config user.name e && git config user.email e@e && git commit -q --allow-empty -m first");
+        sh(&state, "git init -q -b main && git config user.name e && git config user.email e@e && mkdir -p .kanna && echo '{\"merge\": {\"test\": \"true\"}}' >.kanna/config.json && git add . && git commit -q -m first");
         let core = kanna_mux::Core::default();
         let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
         let repo = state.to_str().unwrap();
@@ -8106,7 +8172,7 @@ esac"#, protocol.display()));
         let _ = fs::remove_dir_all(&state);
         fs::create_dir_all(&state).unwrap();
         let state = fs::canonicalize(&state).unwrap();
-        rig_sh(&state, &format!("git init -q -b main && git config user.name e && git config user.email e@e && for f in {tracked}; do echo base >$f; done && git add . && git commit -q -m first"));
+        rig_sh(&state, &format!("git init -q -b main && git config user.name e && git config user.email e@e && for f in {tracked}; do echo base >$f; done && mkdir -p .kanna && echo '{{\"merge\": {{\"test\": \"true\"}}}}' >.kanna/config.json && git add . && git commit -q -m first"));
         let core = kanna_mux::Core::default();
         let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
         (state, core, tasks)
@@ -8222,6 +8288,13 @@ esac"#, protocol.display()));
         rig_sh(&state, &format!("git merge -q --no-edit {}", git(&fc, &["rev-parse", "HEAD"]).unwrap()));
         listen(&tasks);
         assert_eq!(label(&calm), None, "merged: nothing left to merge");
+
+        let (bare, fb) = rig_task(&tasks, &state, "Bare");
+        rig_sh(&fb, "git rm -q .kanna/config.json && git commit -q -m bare");
+        tasks.mark(&json!({ "task": bare })).unwrap();
+        listen(&tasks);
+        assert_eq!(label(&bare), Some("untested"), "the merge would have no tests, so task merge would refuse it");
+        assert_eq!(tasks.described(&tasks.known(&bare).unwrap())["ready"], json!(false));
         let _ = fs::remove_dir_all(&state);
     }
 
@@ -8711,7 +8784,7 @@ esac"#, protocol.display()));
         let other = Entry { id: OTHER.into(), repo: repo.clone(), agent: "claude".into(), made_at: 1.0, folder: Some(repo.clone()), session: Some("theirs".into()), held: Some(pane.clone()), stopped: Some("finished".into()), ..Default::default() };
         t.tasks.store(&other, Place::Shelf, Some(&pane), None).unwrap();
         t.tasks.entries.borrow_mut().push(other);
-        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         t.tasks.refill();
         t.settle(|| t.tasks.contended.borrow().for_repo(&t.state.to_string_lossy()));
         pane
@@ -9148,6 +9221,7 @@ esac"#, protocol.display()));
             assert!(t.tasks.waiting_on_you.borrow().contains_key(&pane), "{agent}: it doesn't count as a runner");
             assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked).and_then(|a| a.what).as_deref(), Some("approve Bash: rm -f x/*"), "{agent}: what it asks is on the task");
             assert_eq!(t.tasks.db.events(&entry.id).unwrap().iter().filter(|e| e.what == "asked").count(), 1, "{agent}: said once");
+            assert_eq!(t.tasks.hearing(&json!({ "task": entry.id })).unwrap()["open"], json!(true), "{agent}: its dialog is open");
             t.status(&pane, "working");
             t.tasks.status(&pane, Some("working"), false);
             assert!(!t.tasks.waiting_on_you.borrow().contains_key(&pane), "{agent}: answered, it's a runner again");
@@ -9217,6 +9291,10 @@ esac"#, protocol.display()));
         t.tasks.quit(&pane, &entry, Status::NeedsYou);
         t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
         assert!(t.tasks.again(&t.tasks.pane_entry(&pane).unwrap()).contains("Kanna stopped you"));
+        assert_eq!(t.tasks.hearing(&json!({ "task": entry.id })).unwrap()["open"], json!(false));
+        let message = t.tasks.queue_from(&entry.id, &entry.repo, "user", "hello", None, None).unwrap();
+        let state = t.tasks.message_state(&json!({ "message": message.id })).unwrap();
+        assert_eq!((&state["state"], &state["why"]), (&json!("stopped"), &json!("asking")), "its sender hears that no runner starts it");
         t.tasks.started_again(&pane);
         assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked), None);
         let told = t.tasks.db.events(&entry.id).unwrap().into_iter().find(|e| e.what == "told").expect("a told event");

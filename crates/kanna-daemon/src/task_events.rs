@@ -146,6 +146,7 @@ pub struct Check {
     pub main: String,
     pub tip: String,
     pub conflicts: Vec<String>,
+    pub tests: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,7 +205,7 @@ fn check_merges(probe: &Probe, main: &Main) -> Vec<(String, Option<Check>)> {
     }
     let heads: Vec<String> = due.iter().map(|(_, tip)| tip.clone()).collect();
     match conflicts_all(&probe.repo, &main.head, &heads) {
-        Ok(found) => checks.extend(due.into_iter().zip(found).map(|((task, tip), conflicts)| (task.id.clone(), Some(Check { main: main.head.clone(), tip, conflicts })))),
+        Ok(found) => checks.extend(due.into_iter().zip(found).map(|((task, tip), merge)| (task.id.clone(), Some(Check { main: main.head.clone(), tip, conflicts: merge.conflicts, tests: merge.tests })))),
         Err(error) => log!("kanna-daemon: can't check {}'s tasks against {}: {error}", probe.repo.display(), main.branch),
     }
     checks
@@ -228,26 +229,113 @@ fn worktree_tips(repo: &Path) -> HashMap<PathBuf, Option<String>> {
 
 static QUARANTINES: AtomicU64 = AtomicU64::new(0);
 
-pub fn conflicts_all(repo: &Path, main: &str, tips: &[String]) -> Result<Vec<Vec<String>>, String> {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Merge {
+    pub conflicts: Vec<String>,
+    pub tests: bool,
+}
+
+pub fn conflicts_all(repo: &Path, main: &str, tips: &[String]) -> Result<Vec<Merge>, String> {
     let objects = git(repo, &["rev-parse", "--path-format=absolute", "--git-path", "objects"])?;
     let quarantine = std::env::temp_dir().join(format!("kanna-merge-tree-{}-{}", std::process::id(), QUARANTINES.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&quarantine).map_err(|e| format!("can't make {}: {e}", quarantine.display()))?;
-    let out = merge_trees(repo, &quarantine, &objects, main, tips);
+    let found = merges_in(repo, &quarantine, &objects, main, tips);
     let _ = std::fs::remove_dir_all(&quarantine);
-    let out = out?;
+    found
+}
+
+fn merges_in(repo: &Path, quarantine: &Path, objects: &str, main: &str, tips: &[String]) -> Result<Vec<Merge>, String> {
+    let out = merge_trees(repo, quarantine, objects, main, tips)?;
     let mut fields = out.split(|b| *b == 0).map(|f| String::from_utf8_lossy(f).into_owned());
     let mut found = vec![];
     while found.len() < tips.len() {
         let status = fields.next().ok_or("merge-tree stopped early")?;
-        fields.next().ok_or("merge-tree gave no tree")?;
+        let tree = fields.next().ok_or("merge-tree gave no tree")?;
         let mut files: Vec<String> = fields.by_ref().take_while(|f| !f.is_empty()).collect();
         files.sort();
         files.dedup();
-        found.push(match status.as_str() {
+        let conflicts = match status.as_str() {
             "1" => vec![],
             "0" => files,
             other => return Err(format!("merge-tree said {other:?}")),
-        });
+        };
+        found.push(Merged { repo: repo.to_path_buf(), tip: tips[found.len()].clone(), tree, conflicts });
+    }
+    let specs: Vec<String> = found.iter().flat_map(|m| crate::queue::TESTS_FILES.iter().map(|path| m.spec(path))).collect();
+    let texts = blobs(repo, Some((quarantine, objects)), &specs)?;
+    let mut texts = texts.into_iter();
+    Ok(found
+        .into_iter()
+        .map(|m| {
+            let (pipeline, config) = (texts.next().flatten(), texts.next().flatten());
+            Merge { tests: crate::queue::has_tests(pipeline.as_deref(), config.as_deref()), conflicts: m.conflicts }
+        })
+        .collect())
+}
+
+#[derive(Clone, Debug)]
+pub struct Merged {
+    pub repo: PathBuf,
+    pub tip: String,
+    pub tree: String,
+    pub conflicts: Vec<String>,
+}
+
+impl Merged {
+    fn spec(&self, path: &str) -> String {
+        let side = if self.conflicts.iter().any(|c| c == path) { &self.tip } else { &self.tree };
+        format!("{side}:{path}")
+    }
+
+    pub fn files(&self, paths: &[&str]) -> Vec<Option<String>> {
+        let specs: Vec<String> = paths.iter().map(|p| self.spec(p)).collect();
+        blobs(&self.repo, None, &specs).unwrap_or_else(|error| {
+            log!("kanna-daemon: can't read {} from the merge of {}: {error}", paths.join(", "), self.tip);
+            vec![None; paths.len()]
+        })
+    }
+
+    pub fn listed(&self, folder: &str) -> Vec<String> {
+        let out = Command::new("git").arg("-C").arg(&self.repo).args(["ls-tree", "-z", "--name-only", &self.tree, "--", &format!("{folder}/")]).output();
+        out.ok().filter(|o| o.status.success()).map(|o| o.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).into_owned()).collect()).unwrap_or_default()
+    }
+}
+
+pub fn blobs(repo: &Path, quarantine: Option<(&Path, &str)>, specs: &[String]) -> Result<Vec<Option<String>>, String> {
+    if specs.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut command = Command::new("git");
+    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]).arg("-C").arg(repo).args(["cat-file", "--batch"]);
+    if let Some((quarantine, objects)) = quarantine {
+        command.env("GIT_OBJECT_DIRECTORY", quarantine).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
+    }
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("can't run git: {e}"))?;
+    let lines: String = specs.iter().map(|spec| format!("{spec}\n")).collect();
+    let mut stdin = child.stdin.take().ok_or("no stdin for git")?;
+    let writer = std::thread::spawn(move || stdin.write_all(lines.as_bytes()));
+    let out = child.wait_with_output().map_err(|e| format!("git stopped: {e}"))?;
+    let _ = writer.join();
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let mut rest: &[u8] = &out.stdout;
+    let mut found = vec![];
+    for _ in specs {
+        let end = rest.iter().position(|b| *b == b'\n').ok_or("cat-file stopped early")?;
+        let header = String::from_utf8_lossy(&rest[..end]).into_owned();
+        rest = &rest[end + 1..];
+        let words: Vec<&str> = header.split(' ').collect();
+        let size = match words.as_slice() {
+            [_, kind, size] if *kind != "missing" && *kind != "ambiguous" => size.parse::<usize>().map_err(|_| format!("cat-file said {header:?}"))?,
+            _ => {
+                found.push(None);
+                continue;
+            }
+        };
+        let body = rest.get(..size).ok_or("cat-file stopped mid-object")?;
+        found.push((words[1] == "blob").then(|| String::from_utf8_lossy(body).into_owned()));
+        rest = rest.get(size + 1..).unwrap_or_default();
     }
     Ok(found)
 }
@@ -307,6 +395,10 @@ fn check(repo: &Path, main: &Main, task: &TaskProbe, checked: Option<&Check>) ->
 }
 
 pub fn conflicts(repo: &Path, main: &str, tip: &str) -> Result<Vec<String>, String> {
+    merged(repo, main, tip).map(|m| m.conflicts)
+}
+
+pub fn merged(repo: &Path, main: &str, tip: &str) -> Result<Merged, String> {
     let out = Command::new("git")
         .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
         .arg("-C")
@@ -314,16 +406,19 @@ pub fn conflicts(repo: &Path, main: &str, tip: &str) -> Result<Vec<String>, Stri
         .args(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, tip])
         .output()
         .map_err(|e| format!("can't run git: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(vec![]),
-        Some(1) if !out.stdout.is_empty() => {
-            let mut files: Vec<String> = out.stdout.split(|b| *b == 0).skip(1).filter(|f| !f.is_empty()).map(|f| String::from_utf8_lossy(f).into_owned()).collect();
+    let mut fields = out.stdout.split(|b| *b == 0).map(|f| String::from_utf8_lossy(f).into_owned());
+    let tree = fields.next().filter(|t| !t.is_empty());
+    let conflicts = match (out.status.code(), tree.as_ref()) {
+        (Some(0), Some(_)) => vec![],
+        (Some(1), Some(_)) => {
+            let mut files: Vec<String> = fields.filter(|f| !f.is_empty()).collect();
             files.sort();
             files.dedup();
-            Ok(files)
+            files
         }
-        _ => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-    }
+        _ => return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    };
+    Ok(Merged { repo: repo.to_path_buf(), tip: tip.to_string(), tree: tree.unwrap_or_default(), conflicts })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -401,7 +496,7 @@ mod tests {
         assert_eq!(conflicts(&dir, "main", "clean").unwrap(), Vec::<String>::new());
         let rev = |what: &str| git(&dir, &["rev-parse", what]).unwrap();
         let main = rev("main");
-        assert_eq!(conflicts_all(&dir, &main, &[rev("t"), rev("clean"), rev("t")]).unwrap(), vec![vec!["a file".to_string(), "b".to_string()], vec![], vec!["a file".to_string(), "b".to_string()]], "one git for every task");
+        assert_eq!(conflicts_all(&dir, &main, &[rev("t"), rev("clean"), rev("t")]).unwrap().into_iter().map(|m| m.conflicts).collect::<Vec<_>>(), vec![vec!["a file".to_string(), "b".to_string()], vec![], vec!["a file".to_string(), "b".to_string()]], "one git for every task");
         assert!(conflicts_all(&dir, &main, &[]).unwrap().is_empty());
         assert!(conflicts(&dir, "main", "no-such-commit").is_err());
         let _ = std::fs::remove_dir_all(&dir);

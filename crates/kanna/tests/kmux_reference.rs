@@ -15,7 +15,7 @@ mod commands {
 use kanna::args::Argv;
 use serde_json::{json, Value};
 
-const KANNA_ONLY: &[&str] = &["read", "screenshot", "send-key", "status", "agents", "markup", "comment", "tour", "rename-pane", "task", "quiz", "projects", "project", "toast", "diagrams", "machine", "crashes", "schedule", "serial", "pipeline", "run", "queue", "accounts", "stats", "phone"];
+const KANNA_ONLY: &[&str] = &["read", "screenshot", "send-key", "status", "agents", "markup", "comment", "tour", "rename-pane", "task", "quiz", "projects", "project", "toast", "diagrams", "machine", "crashes", "schedule", "serial", "pipeline", "run", "queue", "accounts", "cloud", "stats", "phone"];
 
 const KMUX_ONLY: &[&str] = &[];
 
@@ -39,7 +39,9 @@ const KANNA_ONLY_OPTIONS: &[(&str, &str)] = &[("move", "--background"), ("open",
 
 const KMUX_ONLY_EXAMPLES: &[&str] = &["kmux open --name agent --cmd claude --dock"];
 
-const OPTIONS_DIFFER: &[(&str, &str)] = &[("move", "--window WINDOW|new"), ("open", "--window ID|new"), ("arrange", "--window WINDOW")];
+const OPTIONS_DIFFER: &[(&str, &str)] = &[("move", "--window WINDOW|new"), ("open", "--window ID|new"), ("arrange", "--window WINDOW"), ("open", "--history"), ("navigate", "--back")];
+
+const NOTES_DIFFER: &[(&str, &str)] = &[("navigate", "every web pane kanna opens keeps history, across pane types")];
 
 const PRINTS_DIFFER: &[(&str, &str)] = &[("focus", "Kanna's daemon keeps no key window: a focus reply says which window the app brought forward")];
 
@@ -214,7 +216,9 @@ fn every_command_is_documented_as_kmux_documents_it() {
         ];
         for (field, kmux, kanna) in fields {
             let (kmux, kanna) = (from_kmux(&kmux), from_kanna(&kanna));
-            if CODE_PANES.contains(&(theirs.name, field)) {
+            if field == "notes" && NOTES_DIFFER.iter().any(|(name, _)| *name == theirs.name) {
+                assert_ne!(kanna, kmux, "{} notes: kanna documents it as kmux does now", theirs.name);
+            } else if CODE_PANES.contains(&(theirs.name, field)) {
                 assert!(kanna.contains("code") && kanna.contains("diff"), "{} {field}: kanna's names code and diff panes\nkanna: {kanna}", theirs.name);
             } else if EXTENDED.contains(&(theirs.name, field)) {
                 let added = if field == "examples" { ours.examples.len() > kmux_examples(theirs).len() } else { kanna.len() > kmux.len() };
@@ -273,7 +277,11 @@ fn every_kmux_example_and_request_parses_the_same() {
     std::env::remove_var("KANNA_TERMINAL");
     for line in lines {
         let kmux = kmux_parse(&line).unwrap_or_else(|f| panic!("kmux: {line}: {f:?}"));
-        let kanna = kanna_parse(&line).unwrap_or_else(|f| panic!("kanna: {line}: {f:?}"));
+        let mut kanna = kanna_parse(&line).unwrap_or_else(|f| panic!("kanna: {line}: {f:?}"));
+        if kanna["type"] == "web" && kmux["history"].is_null() {
+            assert_eq!(kanna["history"], json!(true), "{line}: kanna's web panes keep history");
+            kanna.as_object_mut().unwrap().remove("history");
+        }
         assert_eq!(kanna, kmux, "{line}");
     }
 }

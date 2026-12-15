@@ -40,6 +40,8 @@ final class WindowController: NSObject, NSWindowDelegate {
     var onDeskTab: ((String?, String?) -> Void)?
     var machines: [MachineRow] = []
     var phones: [String] = []
+    var cloud = CloudSummary.none
+    var cloudPasskeys = false
     var stale: String?
     var headerTip: String?
     private var pageShown: String?
@@ -262,10 +264,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         var bounds = content.bounds
         let taskless = desk && leadShown != nil || emptyDesk
         let showsDeskView = pageShown == Self.pages[0]
-        if deskView.isHidden == showsDeskView {
-            deskView.isHidden = !showsDeskView
-            if !showsDeskView { deskView.clearSearch() }
-        }
+        if deskView.isHidden == showsDeskView { deskView.isHidden = !showsDeskView }
         machinesPage.isHidden = pageShown != Self.pages[1]
         buildsPage.isHidden = pageShown != Self.pages[2]
         statsPage.isHidden = pageShown != Self.pages[3]
@@ -307,7 +306,7 @@ final class WindowController: NSObject, NSWindowDelegate {
             deskView.show(DeskPage(active: active, tasks: DeskOrder.byAge(deskTasks, made: \.made), keys: keys, shelf: shelf, running: running, project: project, cheer: cheer, note: note))
         } else if pageShown == Self.pages[1] {
             machinesPage.frame = below
-            machinesPage.show(machines, phones: phones)
+            machinesPage.show(machines, phones: phones, cloud: cloud, passkeys: cloudPasskeys)
         } else if pageShown == Self.pages[2] {
             buildsPage.frame = below
             buildsPage.show(builds)

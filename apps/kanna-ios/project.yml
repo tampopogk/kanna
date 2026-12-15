@@ -4,6 +4,10 @@ options:
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
+configs:
+  Debug: debug
+  Staging: release
+  Release: release
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -31,6 +35,14 @@ targets:
         NSCameraUsageDescription: Kanna reads the pairing code on your Mac with the camera.
         NSLocalNetworkUsageDescription: Kanna reaches your machines directly on this network.
         NSBonjourServices: ["_kanna-phone._udp"]
+        KannaCloud: $(KANNA_CLOUD)
+    entitlements:
+      path: Kanna/Kanna.entitlements
+      properties:
+        com.apple.developer.applesignin: [Default]
+        com.apple.developer.associated-domains:
+          - webcredentials:cloud.kanna.build
+          - webcredentials:cloud-staging.kanna.build
     postBuildScripts:
       - name: Version from the last tag
         script: exec "$SRCROOT/../../scripts/ios-version.sh"
@@ -45,11 +57,18 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: dev.kanna.phone
+          PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app.dev
           KANNA_DISPLAY_NAME: Kanna Dev
+          KANNA_CLOUD: https://cloud-staging.kanna.build
+        Staging:
+          PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app.staging
+          KANNA_DISPLAY_NAME: Kanna Staging
+          KANNA_CLOUD: https://cloud-staging.kanna.build
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIconStaging
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app
           KANNA_DISPLAY_NAME: Kanna
+          KANNA_CLOUD: ""
   KannaUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -58,7 +77,7 @@ targets:
       - target: Kanna
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.kanna.phone.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: build.kanna.app.dev.uitests
 schemes:
   Kanna:
     build:

@@ -70,6 +70,7 @@ struct Paired: Codable {
     var good: String?
     var known: [Reach]?
     var relay: String?
+    var cloud: Bool?
 }
 
 struct MachineInfo: Codable, Equatable, Identifiable {
@@ -89,6 +90,17 @@ struct MachineInfo: Codable, Equatable, Identifiable {
     var ms: Double?
     var since: Double?
     var seen: Double?
+}
+
+struct Busy: Codable, Equatable {
+    var repo: String
+    var machine: String
+    var working: Int
+    var needs: Int
+}
+
+struct BusyPage: Codable, Equatable {
+    var projects: [Busy]
 }
 
 struct MachinesPage: Codable, Equatable {
@@ -239,6 +251,8 @@ protocol Backend: AnyObject {
     var phoneName: String { get }
     var paired: Paired? { get }
     func pair(scanned: String) async throws -> Paired
+    func adopt(_ machine: Paired)
+    func leave()
     func connect(to machine: Reach?) async throws -> Hello
     func networkChanged()
     func askLocalNetwork()
@@ -257,6 +271,7 @@ protocol Backend: AnyObject {
     func quizAnswer(round: String, n: Int, pick: Int, again: String?) async throws
     func quizAhead(repo: String, about: String?, again: Bool) async throws
     func machines(repo: String) async throws -> MachinesPage
+    func busy() async throws -> BusyPage
     func stats(repo: String) async throws -> StatsPage
     func move(repo: String, machine: String) async throws -> Moved
     func close()
