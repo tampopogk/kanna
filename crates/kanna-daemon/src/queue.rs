@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod batch;
+mod settle;
+
+pub use batch::Batch;
+
 pub const PIPELINE: &str = "merge-queue";
 
 const ATTEMPTS: u64 = 3;
@@ -125,6 +130,7 @@ pub struct Queue {
     tasks: Weak<Tasks>,
     runs: Weak<Runs>,
     live: RefCell<Vec<QueueRow>>,
+    batches: RefCell<Vec<Batch>>,
     soon: Cell<bool>,
     retry: Cell<Option<Instant>>,
     pub on_needs: RefCell<Option<Box<dyn Fn(&str, &str, &str)>>>,
@@ -143,7 +149,11 @@ impl Queue {
         for row in &live {
             log!("kanna-daemon: {} carries on in the merge queue ({}, {})", row.id, row.task, row.state);
         }
-        Queue { db, tasks, runs, live: RefCell::new(live), soon: Cell::new(true), retry: Cell::new(None), on_needs: RefCell::default() }
+        let batches = Queue::open_batches(&db);
+        for batch in &batches {
+            log!("kanna-daemon: {} carries on in the merge queue ({} entries)", batch.id, batch.live().len());
+        }
+        Queue { db, tasks, runs, live: RefCell::new(live), batches: RefCell::new(batches), soon: Cell::new(true), retry: Cell::new(None), on_needs: RefCell::default() }
     }
 
     pub fn install(self: &Rc<Self>, core: &CoreHandle, runs: &Rc<Runs>) {
@@ -165,6 +175,22 @@ impl Queue {
                 this.run_tells(run, text);
             }
         }));
+        let entering = Rc::downgrade(self);
+        *runs.on_entries.borrow_mut() = Some(Box::new(move |run| entering.upgrade().map(|this| this.batch_entries(run)).unwrap_or_default()));
+        let leaving = Rc::downgrade(self);
+        *runs.on_left.borrow_mut() = Some(Box::new(move |run, entry, stage, ended| {
+            if let Some(this) = leaving.upgrade() {
+                this.entry_left(run, entry, stage, ended);
+            }
+        }));
+        let basing = Rc::downgrade(self);
+        *runs.on_base.borrow_mut() = Some(Box::new(move |run, stage| basing.upgrade().and_then(|this| this.base_untested(run, stage))));
+        let settling = Rc::downgrade(self);
+        *runs.on_settle.borrow_mut() = Some(Box::new(move |run| {
+            if let Some(this) = settling.upgrade() {
+                this.ask_settle(run);
+            }
+        }));
         let this = Rc::downgrade(self);
         core.add_command(
             "queue",
@@ -183,7 +209,10 @@ impl Queue {
             Some("cancel") => self.cancel(args),
             Some("list") => self.list(args),
             Some("log") => self.log(args),
-            other => Err(bad(format!("unknown queue action {other:?} (add, cancel, list or log)"))),
+            Some("putback") => self.putback(args),
+            Some("pick") => self.pick(args),
+            Some("batch") => self.batch_report(args),
+            other => Err(bad(format!("unknown queue action {other:?} (add, cancel, list, log, batch, putback or pick)"))),
         }
     }
 
@@ -283,6 +312,10 @@ impl Queue {
         row.ended_at = Some(now());
         self.drop_asks(&mut row);
         self.save(&row);
+        if string(&row.doc, "batch").is_some() {
+            self.batch_take_out(&row);
+            return self.soon.set(true);
+        }
         if let (Some(run), Some(runs)) = (row.run.clone(), self.runs.upgrade()) {
             runs.stop_owned(&run, "taken out of the merge queue");
         }
@@ -322,7 +355,7 @@ impl Queue {
                 value
             })
             .collect();
-        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows))]))
+        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref())))]))
     }
 
     fn log(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -392,7 +425,11 @@ impl Queue {
         let outputs: Vec<(Value, String, Vec<u8>)> = ended
             .iter()
             .map(|s| {
-                let visit = if s.visit > 1 { format!(" \u{b7} visit {}", s.visit) } else { String::new() };
+                let visit = match &s.instance {
+                    Some(instance) => format!(" \u{b7} {instance}"),
+                    None if s.visit > 1 => format!(" \u{b7} visit {}", s.visit),
+                    None => String::new(),
+                };
                 let bytes = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
                 (json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()) }), format!("{}{visit} \u{b7} {}", self.shown(row, &s.stage), said(s)), bytes)
             })
@@ -471,14 +508,35 @@ impl Queue {
                 repos.push(row.repo.clone());
             }
         }
+        for batch in self.batches.borrow().clone() {
+            if !repos.contains(&batch.repo) {
+                repos.push(batch.repo.clone());
+            }
+        }
         for repo in repos {
-            let mine: Vec<&QueueRow> = rows.iter().filter(|q| q.repo == repo).collect();
+            let mut mine: Vec<&QueueRow> = rows.iter().filter(|q| q.repo == repo).collect();
+            mine.sort_by(|a, b| batch::line(a).total_cmp(&batch::line(b)));
             if let Some(landing) = mine.iter().find(|q| q.state == "landing") {
                 self.land(&landing.id);
                 continue;
             }
+            if let Some(batch) = self.batch_in(&repo) {
+                self.step_batch(&batch);
+                continue;
+            }
             if let Some(testing) = mine.iter().find(|q| q.state == "testing") {
-                self.check_run(testing);
+                match string(&testing.doc, "batch") {
+                    Some(gone) => {
+                        log!("kanna-daemon: {} was in {gone}, which is over, so it's back in line", testing.id);
+                        let mut row = (*testing).clone();
+                        row.state = "queued".into();
+                        row.run = None;
+                        patch(&mut row.doc, json!({ "batch": null, "settled": true, "stage": null, "label": null, "in": null }));
+                        self.save(&row);
+                        self.soon.set(true);
+                    }
+                    None => self.check_run(testing),
+                }
                 continue;
             }
             if let Some(next) = mine.iter().find(|q| q.state == "queued") {
@@ -511,6 +569,9 @@ impl Queue {
             Ok(base) => base,
             Err(error) => return self.fail(&row.id, &format!("can't read {main}: {error}"), vec![]),
         };
+        if let Some(size) = batch::batch_size(&repo, &base) {
+            return self.begin_batch(&row.repo, &main, &base, size);
+        }
         let attempt = row.doc.get("attempt").and_then(Value::as_u64).unwrap_or(1);
         let mut n = 1;
         while n < 1000 && git(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/queue/{}-{n}", row.task)]).is_ok() {
@@ -573,6 +634,9 @@ impl Queue {
     }
 
     fn run_moved(&self, run: &str) {
+        if self.batches.try_borrow().is_ok_and(|batches| batches.iter().any(|b| b.run.as_deref() == Some(run))) {
+            return self.batch_moved(run);
+        }
         let Some(mut row) = self.live.try_borrow().ok().and_then(|live| live.iter().find(|q| q.run.as_deref() == Some(run) && q.state == "testing").cloned()) else { return };
         let Some(place) = self.runs.upgrade().and_then(|runs| runs.place_of(run)) else { return };
         let needs = place.why.filter(|_| matches!(place.state.as_str(), "paused" | "waiting"));
@@ -591,6 +655,9 @@ impl Queue {
     }
 
     fn run_tells(&self, run: &str, said: &str) {
+        if self.batch_of_run(run).is_some() {
+            return self.batch_tells(run, said);
+        }
         let Some(mut row) = self.live.borrow().iter().find(|q| q.run.as_deref() == Some(run) && q.state == "testing").cloned() else { return };
         let why = self.runs.upgrade().and_then(|runs| runs.place_of(run)).and_then(|p| p.why).unwrap_or_else(|| said.lines().next().unwrap_or("").to_string());
         log!("kanna-daemon: {} waits for you: {why}", row.id);
@@ -608,6 +675,9 @@ impl Queue {
     }
 
     fn run_ended(self: &Rc<Self>, run: &str, outcome: Result<String, String>) {
+        if self.batch_of_run(run).is_some() {
+            return self.batch_ended(run, outcome);
+        }
         let Some(mut row) = self.live.borrow().iter().find(|q| q.run.as_deref() == Some(run)).cloned() else { return };
         if row.state != "testing" {
             return;
@@ -812,7 +882,10 @@ impl Queue {
             }
             said.push('.');
         }
-        said.push_str(&format!(" {main} is unchanged and your branch is as you left it."));
+        match string(&row.doc, "batchNote") {
+            Some(note) => said.push_str(note),
+            None => said.push_str(&format!(" {main} is unchanged and your branch is as you left it.")),
+        }
         if let Some(kept) = &kept {
             said.push_str(&format!(" The log of {}: {kept}.", self.shown(&row, &log_of)));
         }

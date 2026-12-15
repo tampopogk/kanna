@@ -46,10 +46,53 @@ pub type OnEnd = Box<dyn Fn(&str, Result<String, String>)>;
 
 pub type OnTell = Box<dyn Fn(&str, &str)>;
 
+pub type OnEntries = Box<dyn Fn(&str) -> Vec<Merging>>;
+
+pub type OnLeft = Box<dyn Fn(&str, &str, &str, &Ended)>;
+
+pub type OnBase = Box<dyn Fn(&str, &str) -> Option<String>>;
+
+pub const BASE: &str = "main";
+
 pub struct Place {
     pub stage: Option<String>,
+    pub instance: Option<String>,
     pub state: String,
     pub why: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Merging {
+    pub id: String,
+    pub name: String,
+    pub head: String,
+    pub text: String,
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntryAt {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    pub stage: String,
+    pub base: String,
+    pub vars: Vec<String>,
+}
+
+impl EntryAt {
+    fn of(entry: &Merging, stage: &str, base: &str) -> EntryAt {
+        EntryAt { id: entry.id.clone(), name: entry.name.clone(), text: entry.text.clone(), stage: stage.to_string(), base: base.to_string(), vars: entry.env.keys().cloned().collect() }
+    }
+
+    fn to_value(&self) -> Value {
+        json!({ "id": self.id, "name": self.name, "text": self.text, "stage": self.stage, "base": self.base, "vars": self.vars })
+    }
+
+    fn from_value(value: &Value) -> EntryAt {
+        let text = |key: &str| string(value, key).unwrap_or("").to_string();
+        EntryAt { id: text("id"), name: text("name"), text: text("text"), stage: text("stage"), base: text("base"), vars: value.get("vars").and_then(Value::as_array).map_or(vec![], |l| l.iter().filter_map(Value::as_str).map(String::from).collect()) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +225,7 @@ pub struct Step {
     pub main: Option<Ended>,
     pub after: Option<f64>,
     pub row: i64,
+    pub base: Option<Ended>,
 }
 
 impl Step {
@@ -190,6 +234,7 @@ impl Step {
             "stage": self.stage, "visit": self.visit, "start": self.start, "attempts": self.attempts,
             "items": self.items.iter().map(Item::to_value).collect::<Vec<_>>(),
             "before": self.before, "main": self.main.as_ref().map_or(Value::Null, Ended::to_value), "after": self.after, "row": self.row,
+            "base": self.base.as_ref().map_or(Value::Null, Ended::to_value),
         })
     }
 
@@ -204,6 +249,7 @@ impl Step {
             main: value.get("main").filter(|m| m.is_object()).map(Ended::from_value),
             after: value.get("after").and_then(Value::as_f64),
             row: value.get("row").and_then(Value::as_i64).unwrap_or(0),
+            base: value.get("base").filter(|m| m.is_object()).map(Ended::from_value),
         }
     }
 }
@@ -236,6 +282,7 @@ pub struct Doc {
     pub held: bool,
     pub interventions: BTreeMap<String, u32>,
     pub env: BTreeMap<String, String>,
+    pub entry: Option<EntryAt>,
 }
 
 impl Doc {
@@ -263,6 +310,7 @@ impl Doc {
             "held": self.held,
             "interventions": self.interventions,
             "env": self.env,
+            "entry": self.entry.as_ref().map_or(Value::Null, EntryAt::to_value),
         })
     }
 
@@ -294,6 +342,7 @@ impl Doc {
             held: value.get("held").and_then(Value::as_bool).unwrap_or(false),
             interventions: value.get("interventions").and_then(Value::as_object).map_or_else(BTreeMap::new, |m| m.iter().map(|(k, v)| (k.clone(), v.as_u64().unwrap_or(0) as u32)).collect()),
             env: map("env"),
+            entry: value.get("entry").filter(|e| e.is_object()).map(EntryAt::from_value),
         }
     }
 }
@@ -728,18 +777,21 @@ enum Work {
     Ask { question: String },
     Command { log: PathBuf, exit: PathBuf },
     Remote { worker: String },
+    Settle { asked: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
     Main(Option<usize>),
     Score(Option<usize>, bool),
+    Base,
 }
 
 impl Role {
     fn item(self) -> Option<usize> {
         match self {
             Role::Main(item) | Role::Score(item, _) => item,
+            Role::Base => None,
         }
     }
 
@@ -747,11 +799,15 @@ impl Role {
         match self {
             Role::Main(item) => json!({ "item": item }),
             Role::Score(item, before) => json!({ "item": item, "score": if before { "before" } else { "after" } }),
+            Role::Base => json!({ "base": true }),
         }
     }
 
     fn from_value(value: &Value) -> Role {
         let item = value.get("item").and_then(Value::as_u64).map(|i| i as usize);
+        if value.get("base") == Some(&Value::Bool(true)) {
+            return Role::Base;
+        }
         match string(value, "score") {
             Some(when) => Role::Score(item, when == "before"),
             None => Role::Main(item),
@@ -932,7 +988,7 @@ impl Live {
         let name = match role {
             Role::Score(None, _) => agent.guard?,
             Role::Score(Some(_), _) => agent.attempts?.by,
-            Role::Main(_) => return None,
+            Role::Main(_) | Role::Base => return None,
         };
         self.pipeline.stage(&name).cloned()
     }
@@ -979,6 +1035,10 @@ pub struct Runs {
     pub on_end: RefCell<Option<OnEnd>>,
     pub on_moved: RefCell<Option<Box<dyn Fn(&str)>>>,
     pub on_tell: RefCell<Option<OnTell>>,
+    pub on_entries: RefCell<Option<OnEntries>>,
+    pub on_left: RefCell<Option<OnLeft>>,
+    pub on_base: RefCell<Option<OnBase>>,
+    pub on_settle: RefCell<Option<Box<dyn Fn(&str)>>>,
     flagged: RefCell<HashSet<String>>,
     asks_changed: Cell<bool>,
     polled: Cell<f64>,
@@ -1006,6 +1066,7 @@ impl Runs {
                     _ if row.doc["remote"]["worker"].is_string() => Work::Remote { worker: row.doc["remote"]["worker"].as_str().unwrap_or_default().to_string() },
                     "agent" => Work::Agent { agent: row.agent.clone().unwrap_or_default() },
                     "ask" => Work::Ask { question: string(&row.doc, "question").unwrap_or("").to_string() },
+                    "settle" => Work::Settle { asked: false },
                     _ => Work::Command { log: PathBuf::from(string(&row.doc, "log").unwrap_or("")), exit: PathBuf::from(string(&row.doc, "exit").unwrap_or("")) },
                 };
                 let role = row.doc.get("role").map_or(Role::Main(None), Role::from_value);
@@ -1028,7 +1089,7 @@ impl Runs {
             log!("kanna-daemon: {} carries on ({}, {at})", entry.row.id, entry.row.state);
             live.push(entry);
         }
-        let this = Runs { db, core, tasks, live: RefCell::new(live), soon: Cell::new(true), host: machine(), flagged: RefCell::default(), asks_changed: Cell::new(true), polled: Cell::new(0.0), carrying: RefCell::default(), on_status: RefCell::default(), views: RefCell::default(), on_run: RefCell::new(None), heed: RefCell::new(None), on_end: RefCell::default(), on_moved: RefCell::default(), on_tell: RefCell::default() };
+        let this = Runs { db, core, tasks, live: RefCell::new(live), soon: Cell::new(true), host: machine(), flagged: RefCell::default(), asks_changed: Cell::new(true), polled: Cell::new(0.0), carrying: RefCell::default(), on_status: RefCell::default(), views: RefCell::default(), on_run: RefCell::new(None), heed: RefCell::new(None), on_end: RefCell::default(), on_moved: RefCell::default(), on_tell: RefCell::default(), on_entries: RefCell::default(), on_left: RefCell::default(), on_base: RefCell::default(), on_settle: RefCell::default() };
         for (row, repo) in this.db.unmeasured().unwrap_or_default() {
             this.measure(Measuring::of(&row, &repo, None, None));
         }
@@ -1468,7 +1529,8 @@ impl Runs {
         let live = self.live.borrow();
         let live = live.iter().find(|l| l.row.id == run)?;
         let stage = live.visits.first().map(|v| v.row.stage.clone()).or_else(|| live.doc.step.as_ref().map(|s| s.stage.clone())).or_else(|| live.doc.next.clone());
-        Some(Place { stage, state: live.row.state.clone(), why: live.doc.why.clone() })
+        let instance = live.visits.first().and_then(|v| v.row.instance.clone()).or_else(|| live.doc.entry.as_ref().map(|e| e.name.clone()));
+        Some(Place { stage, instance, state: live.row.state.clone(), why: live.doc.why.clone() })
     }
 
     fn job_code(&self, job: &Job) -> Option<i32> {
@@ -1724,6 +1786,18 @@ impl Runs {
         if let Work::Remote { worker } = &visit.work {
             return self.step_remote(id, visit, worker, late);
         }
+        if let Work::Settle { asked } = &visit.work {
+            if !asked {
+                self.update(id, |live| {
+                    if let Some(visit) = live.visit_mut(n) {
+                        visit.work = Work::Settle { asked: true };
+                    }
+                    None
+                });
+                self.ask_settle(id);
+            }
+            return;
+        }
         let Some(pane) = visit.row.terminal.clone() else { return };
         let stopped = self.live.borrow().iter().any(|l| l.row.id == id && l.doc.held);
         if stopped && visit.reported.is_none() && visit.needs.is_none() {
@@ -1775,7 +1849,7 @@ impl Runs {
                     self.command_ended(id, n, &pane, log, exit);
                 }
             }
-            Work::Ask { .. } | Work::Remote { .. } => {}
+            Work::Ask { .. } | Work::Remote { .. } | Work::Settle { .. } => {}
         }
     }
 
@@ -2554,9 +2628,19 @@ impl Runs {
             self.measure(Measuring::of(&row, &repo, None, None));
         }
         let (stage, n) = (row.stage.clone(), visit.n);
+        let again = self.live.borrow().iter().find(|l| l.row.id == id).and_then(|l| Some((l.doc.entry.clone()?, l.doc.worker.clone()))).filter(|_| visit.role == Role::Main(None));
+        if let Some((entry, worker)) = &again {
+            let worker = Path::new(worker);
+            let _ = git(worker, &["merge", "--abort"]);
+            let _ = git(worker, &["reset", "-q", "--hard", &entry.base]);
+        }
         self.update(id, |live| {
             live.visits.retain(|v| v.n != n);
-            if live.doc.step.is_none() {
+            if let Some((entry, _)) = &again {
+                live.doc.step = None;
+                live.doc.next = Some(entry.stage.clone());
+            }
+            if live.doc.step.is_none() && again.is_none() {
                 live.doc.next = Some(stage.clone());
             }
             if !live.holding() {
@@ -2569,6 +2653,31 @@ impl Runs {
 
     fn begin(self: &Rc<Self>, id: &str, name: &str) {
         let Some((stage, pipeline, doc, row)) = self.live.borrow().iter().find(|l| l.row.id == id).and_then(|l| Some((l.pipeline.stage(name).cloned()?, l.pipeline.clone(), l.doc.clone(), l.row.clone()))) else { return };
+        if stage.each_entry && doc.entry.is_none() {
+            let worker = PathBuf::from(&doc.worker);
+            let (found, empty) = self.next_entry(id, &worker);
+            let Some(entry) = found else {
+                let to = if empty { pipeline.settle().map(|s| s.name.clone()) } else { pipeline.entered(name).map(String::from) }.filter(|to| to != DONE);
+                log!("kanna-daemon: {id}: {name} has no entry left to run for, so the run goes on to {}", to.as_deref().unwrap_or(DONE));
+                return match to {
+                    Some(to) => {
+                        self.update(id, |live| {
+                            live.doc.next = Some(to.clone());
+                            None
+                        });
+                        self.soon.set(true);
+                    }
+                    None => self.hand_back(id),
+                };
+            };
+            let head = git(&worker, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
+            self.update(id, |live| {
+                live.doc.env.extend(entry.env.clone());
+                live.doc.entry = Some(EntryAt::of(&entry, name, &head));
+                None
+            });
+            return self.begin(id, name);
+        }
         let mut items = vec![];
         let mut sizes = Sizes::new();
         if let Some(each) = stage.agent().and_then(|a| a.each.clone()) {
@@ -2599,6 +2708,9 @@ impl Runs {
         let head = git(Path::new(&doc.worker), &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
         if let Kind::Merge(from) = &stage.kind {
             return self.join_stage(id, name, from, visit, &head);
+        }
+        if stage.is_settle() {
+            return self.settle_stage(id, name, visit, &head);
         }
         let fans = stage.agent().is_some_and(|a| a.each.is_some());
         let stale: Vec<Item> = if fans { doc.parts.get(name).cloned().unwrap_or_default() } else { vec![] };
@@ -2637,6 +2749,21 @@ impl Runs {
                 (true, _, Some(_), None) => Some(Role::Score(None, false)),
                 _ => None,
             };
+            let base = if launch.is_none() { self.base_wanted(id, &step, &stage) } else { None };
+            if let (Some(base), true) = (&base, running) {
+                let worker = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| l.doc.worker.clone()).unwrap_or_default();
+                if let Err(error) = git(Path::new(&worker), &["checkout", "-q", "-f", "--detach", base]) {
+                    log!("kanna-daemon: {id}: can't check out {base} to run {} on it: {error}", step.stage);
+                    self.update(id, |live| {
+                        if let Some(step) = live.doc.step.as_mut() {
+                            step.base = step.main.clone();
+                        }
+                        None
+                    });
+                    return self.finish_single(id);
+                }
+            }
+            let launch = launch.or(base.map(|_| Role::Base));
             return match launch {
                 Some(role) if running => self.launch(id, role),
                 Some(_) => {}
@@ -2706,10 +2833,11 @@ impl Runs {
         let instance = match role {
             Role::Main(Some(_)) | Role::Score(Some(_), _) => item.as_ref().map(|i| i.name.clone()),
             Role::Score(None, before) => Some(if before { "before" } else { "after" }.to_string()),
-            Role::Main(None) => None,
+            Role::Main(None) => doc.entry.as_ref().filter(|_| stage.each_entry).map(|e| e.name.clone()),
+            Role::Base => Some(BASE.to_string()),
         };
         let running = match role {
-            Role::Main(_) => stage.clone(),
+            Role::Main(_) | Role::Base => stage.clone(),
             Role::Score(..) => match scorer {
                 Some(scorer) => scorer,
                 None => return self.stop(id, "stopped", &format!("{} has no run stage to score it", step.stage), Some("daemon"), true),
@@ -2745,8 +2873,8 @@ impl Runs {
             return self.ask(id, n, role, stage_row, row_doc, question);
         }
         let afar = match (role, self.placed(running.on.as_deref())) {
-            (Role::Main(_), Placed::There) => true,
-            (Role::Main(_), Placed::Nowhere(why)) => return self.stop(id, "stopped", &format!("{} is on {}: {why}", running.name, running.on.as_deref().unwrap_or("here")), Some("daemon"), true),
+            (Role::Main(_) | Role::Base, Placed::There) => true,
+            (Role::Main(_) | Role::Base, Placed::Nowhere(why)) => return self.stop(id, "stopped", &format!("{} is on {}: {why}", running.name, running.on.as_deref().unwrap_or("here")), Some("daemon"), true),
             _ => false,
         };
         if afar {
@@ -2759,7 +2887,7 @@ impl Runs {
                 let prompts = self.db.revisions(id).ok().and_then(|r| r.last().and_then(|r| r.doc.get("prompts").cloned())).unwrap_or(Value::Null);
                 let file = running.prompt().and_then(|p| string(&prompts, p).map(String::from)).or_else(|| running.prompt().and_then(|p| fs::read_to_string(worker.join(format!(".kanna/prompts/{p}.md"))).ok())).unwrap_or_default();
                 let answer = format!("{SCRATCH}/answer-{n}.md");
-                let part = item.as_ref().filter(|_| !step.attempts).map(|i| i.text.as_str());
+                let part = item.as_ref().filter(|_| !step.attempts).map(|i| i.text.as_str()).or_else(|| doc.entry.as_ref().filter(|_| running.each_entry).map(|e| e.text.as_str()));
                 let text = prompt(&running, &file, &doc.request, part, doc.feedback.as_ref(), &doc.answers, &answer);
                 vars.push(("KANNA_ANSWER".into(), worker.join(&answer).to_string_lossy().into_owned()));
                 vars.push(("KANNA_CLI".into(), tasks::cli_path()));
@@ -2966,6 +3094,7 @@ impl Runs {
                 }
                 Role::Score(None, true) => step.before = score,
                 Role::Score(None, false) => step.after = score,
+                Role::Base => step.base = Some(ended.clone()),
                 Role::Main(Some(i)) => {
                     if let Some(item) = step.items.get_mut(i) {
                         item.ended = Some(ended.clone());
@@ -2981,7 +3110,99 @@ impl Runs {
             }
             None
         });
+        if visit.role == Role::Base {
+            let branch = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| l.row.branch.clone()).unwrap_or_default();
+            if let Err(error) = git(Path::new(&worktree), &["checkout", "-q", "-f", &branch]) {
+                return self.stop(id, "stopped", &format!("can't return to {branch} after running {} on {BASE}: {error}", visit.row.stage), Some("daemon"), true);
+            }
+        }
         self.pump(id);
+    }
+
+    fn next_entry(&self, id: &str, worker: &Path) -> (Option<Merging>, bool) {
+        let entries = self.on_entries.borrow().as_ref().map(|entries| entries(id)).unwrap_or_default();
+        let empty = entries.is_empty();
+        (entries.into_iter().find(|e| git(worker, &["merge-base", "--is-ancestor", &e.head, "HEAD"]).is_err()), empty)
+    }
+
+    fn base_wanted(&self, id: &str, step: &Step, stage: &Stage) -> Option<String> {
+        let failed = step.main.as_ref().is_some_and(|m| m.verdict == Some(Verdict::Fail) && m.note.as_deref() != Some("timed out"));
+        if !failed || step.base.is_some() || !stage.is_run() || stage.each_entry {
+            return None;
+        }
+        let judged = self.live.borrow().iter().find(|l| l.row.id == id && l.doc.owner.is_some() && l.pipeline.batch.is_some()).is_some_and(|l| {
+            let to = l.pipeline.pick(&stage.name, Some(Verdict::Fail), &l.doc.taken, false).map(|(_, arrow)| arrow.to.clone());
+            to.and_then(|to| l.pipeline.stage(&to).map(|s| s.agent().is_some())).unwrap_or(false)
+        });
+        if !judged {
+            return None;
+        }
+        self.on_base.borrow().as_ref().and_then(|base| base(id, &stage.name))
+    }
+
+    fn ask_settle(&self, id: &str) {
+        if let Some(on_settle) = self.on_settle.borrow().as_ref() {
+            on_settle(id);
+        }
+    }
+
+    fn settle_stage(self: &Rc<Self>, id: &str, name: &str, visit: i64, head: &str) {
+        let Some((doc, row)) = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| (l.doc.clone(), l.row.clone())) else { return };
+        let n = doc.visits + 1;
+        let mut stage_row = StageRow {
+            id: 0,
+            run: id.to_string(),
+            stage: name.to_string(),
+            visit,
+            instance: None,
+            kind: "settle".into(),
+            agent: None,
+            machine: self.host.clone(),
+            started_at: now(),
+            ended_at: None,
+            verdict: None,
+            session: None,
+            terminal: None,
+            worktree: Some(doc.worker.clone()),
+            branch: Some(row.branch.clone()),
+            doc: json!({ "n": n, "start": head, "role": Role::Main(None).to_value() }),
+        };
+        match self.db.put_stage(&stage_row) {
+            Ok(row_id) => stage_row.id = row_id,
+            Err(error) => return self.stop(id, "stopped", &format!("can't save {name}'s visit: {error}"), Some("daemon"), true),
+        }
+        let step = Step { stage: name.to_string(), visit, start: head.to_string(), ..Step::default() };
+        let event = json!({ "stage": name, "visit": visit, "kind": "settle" });
+        self.update(id, |live| {
+            live.doc.starts.entry(step.stage.clone()).or_insert(step.start.clone());
+            live.doc.step = Some(step);
+            live.doc.next = None;
+            live.doc.visits = n;
+            live.visits.push(Visit { n, role: Role::Main(None), row: stage_row, work: Work::Settle { asked: true }, within: None, opening: false, ending: false, reported: None, needs: None, paused: false });
+            Some(("stage", Some("daemon".into()), event))
+        });
+        self.ask_settle(id);
+    }
+
+    pub fn settled(self: &Rc<Self>, run: &str, pass: bool, note: &str) {
+        let found = self.live.borrow().iter().find(|l| l.row.id == run).and_then(|l| l.visits.iter().find(|v| matches!(v.work, Work::Settle { .. }) && !v.ending).map(|v| v.n));
+        let Some(n) = found else { return };
+        if !self.mark_ending(run, n) {
+            return;
+        }
+        let verdict = if pass { Verdict::Pass } else { Verdict::Fail };
+        self.finished(run, n, Ended { verdict: Some(verdict), shown: verdict.name(), answer: String::new(), feedback: note.to_string(), full: String::new(), failures: None, note: Some(note.to_string()), by: Some(QUEUE.into()) }, None);
+    }
+
+    pub fn agent_at(&self, pane: &str) -> Option<(String, String, bool)> {
+        self.live.borrow().iter().find_map(|l| {
+            let visit = l.visits.iter().find(|v| v.row.terminal.as_deref() == Some(pane) && matches!(v.work, Work::Agent { .. }))?;
+            Some((l.row.id.clone(), visit.row.stage.clone(), visit.reported.is_some()))
+        })
+    }
+
+    pub fn settling(&self, run: &str) -> bool {
+        self.live.borrow().iter().any(|l| l.row.id == run && l.visits.iter().any(|v| matches!(v.work, Work::Settle { .. }) && !v.ending))
     }
 
     fn patch_row(&self, id: &str, row: i64, doc: Value) {
@@ -3142,7 +3363,41 @@ impl Runs {
         let worker = worker.as_path();
         let end = git(worker, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
         let commits = if step.start.is_empty() || end.is_empty() { 0 } else { git(worker, &["rev-list", "--count", &format!("{}..{end}", step.start)]).ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) };
-        let next = decide(&pipeline, &mut doc, &stage, ended.verdict, ended.failures.clone());
+        let mut next = decide(&pipeline, &mut doc, &stage, ended.verdict, ended.failures.clone());
+        let inner = matches!(&next, Next::Stage { name, .. } if pipeline.stage(name).is_some_and(|s| s.each_entry));
+        let left = matches!(next, Next::Stuck) && ended.verdict == Some(Verdict::Fail);
+        if let Some(at) = doc.entry.take().filter(|_| pipeline.stage(&stage).is_some_and(|s| s.each_entry)) {
+            if inner || (matches!(next, Next::Stuck) && !left) {
+                doc.entry = Some(at);
+            } else {
+                if left {
+                    if let Some(on_left) = self.on_left.borrow().as_ref() {
+                        on_left(id, &at.id, &stage, &ended);
+                    }
+                    let _ = git(worker, &["merge", "--abort"]);
+                    let _ = git(worker, &["reset", "-q", "--hard", &at.base]);
+                    let _ = git(worker, &["clean", "-fdq"]);
+                    log!("kanna-daemon: {id}: {} leaves the candidate at {stage}, so the worktree is back at {}", at.name, at.base);
+                }
+                for key in &at.vars {
+                    doc.env.remove(key);
+                }
+                let (found, empty) = self.next_entry(id, worker);
+                match found {
+                    Some(entry) => {
+                        let head = git(worker, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
+                        doc.env.extend(entry.env.clone());
+                        doc.entry = Some(EntryAt::of(&entry, &at.stage, &head));
+                        next = Next::Stage { name: at.stage.clone(), reset: false };
+                    }
+                    None if left => {
+                        let to = if empty { pipeline.settle().map(|s| s.name.clone()) } else { pipeline.entered(&at.stage).map(String::from) }.filter(|to| to != DONE);
+                        next = to.map_or(Next::Done, |name| Next::Stage { name, reset: false });
+                    }
+                    None => {}
+                }
+            }
+        }
         let arrow = match &next {
             Next::Stage { name, .. } => json!(name),
             Next::Done => json!(DONE),
@@ -3872,7 +4127,7 @@ mod tests {
     #[test]
     fn a_step_round_trips_with_its_items_and_scores() {
         let ended = Ended { verdict: Some(Verdict::Fail), shown: "fail", answer: "a".into(), feedback: "f".into(), full: "/log".into(), failures: Some(vec!["x".into()]), note: Some("n".into()), by: Some("agent".into()) };
-        let step = Step { stage: "build".into(), visit: 2, start: "abc".into(), attempts: true, items: vec![Item { name: "attempt-1".into(), worktree: "/w".into(), branch: "b".into(), row: 4, head: "h".into(), ended: Some(ended.clone()), score: Some(0.5), ..Item::default() }], before: Some(1.0), main: Some(ended), after: None, row: 3 };
+        let step = Step { stage: "build".into(), visit: 2, start: "abc".into(), attempts: true, items: vec![Item { name: "attempt-1".into(), worktree: "/w".into(), branch: "b".into(), row: 4, head: "h".into(), ended: Some(ended.clone()), score: Some(0.5), ..Item::default() }], before: Some(1.0), main: Some(ended), after: None, row: 3, base: None };
         let doc = Doc { step: Some(step.clone()), parts: BTreeMap::from([("build".into(), step.items.clone())]), ..Doc::default() };
         assert_eq!(Doc::from_value(&doc.to_value()), doc);
         assert_eq!(Role::from_value(&Role::Score(Some(1), false).to_value()), Role::Score(Some(1), false));
