@@ -764,6 +764,15 @@ impl Queue {
         row.ended_at = Some(now());
         patch(&mut row.doc, json!({ "landed": at, "why": null }));
         self.save(row);
+        if let Some(run) = &row.run {
+            let mut landed = json!({ "landedAt": row.ended_at, "landedBy": "queue" });
+            if text(&row.doc, "tested") == at {
+                landed["landing"] = json!(at);
+            }
+            if let Err(error) = self.db.patch_run(run, &landed) {
+                log!("kanna-daemon: couldn't save when {run} landed: {error}");
+            }
+        }
         self.release_worker(row, true);
         if let Some(tasks) = self.tasks.upgrade() {
             tasks.landed(&row.task);
@@ -1334,6 +1343,43 @@ mod tests {
         let log = queue.log(&json!({ "queue": "queue-1" })).unwrap();
         let rule = "\u{2500}".repeat(8);
         assert_eq!(log["text"].as_str().unwrap(), format!("{rule} testing \u{b7} failed {rule}\nrunning tests\ntest broken_thing ... FAILED\x1b[0m\n\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_s_time_to_land_is_how_long_the_queue_took_to_move_main_not_zero() {
+        let (queue, dir) = judging("time-to-land", false);
+        let repo = PathBuf::from(&state(&queue).repo);
+        let started = crate::stats::now() - 1500.0;
+        let then = format!("@{} +0000", started as i64);
+        let g = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&repo).args(["-c", "user.email=e@e", "-c", "user.name=e"]).args(args).env("GIT_AUTHOR_DATE", &then).env("GIT_COMMITTER_DATE", &then).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        g(&["init", "-q", "-b", "main"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let base = g(&["rev-parse", "HEAD"]);
+        g(&["checkout", "-qb", "a"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "work"]);
+        let head = g(&["rev-parse", "HEAD"]);
+        g(&["checkout", "-qb", "queue/task-1-1", "main"]);
+        g(&["merge", "-q", "--no-ff", "-m", "Merge branch 'a': A", "a"]);
+        let merge = g(&["rev-parse", "HEAD"]);
+        g(&["checkout", "-q", "main"]);
+        queue.db.run(&format!("update runs set started_at = {started}, ended_at = {}, state = 'done', outcome = 'handed back' where id = 'run-1'", started + 1400.0));
+        let mut row = state(&queue);
+        row.state = "landing".into();
+        row.head = head;
+        patch(&mut row.doc, json!({ "base": base, "tested": merge, "merge": merge }));
+        queue.save(&row);
+        queue.land("queue-1");
+        let landed = state(&queue);
+        assert_eq!(landed.state, "landed", "{:?}", landed.doc);
+        let run = queue.db.runs(None).unwrap().remove(0);
+        assert_eq!((&run.doc["landing"], &run.doc["landedBy"], run.doc["landedAt"].as_f64()), (&json!(merge), &json!("queue"), landed.ended_at));
+        let took = crate::pipelines::numbers(&run, &[], &[], 1, crate::stats::now()).to_land.unwrap();
+        assert!((1500.0..1560.0).contains(&took), "the merge commit was written as the run started, and main moved 1500s later: {took}");
         let _ = fs::remove_dir_all(&dir);
     }
 
