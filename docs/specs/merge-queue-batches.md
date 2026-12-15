@@ -1,6 +1,6 @@
 # Merge queue batches
 
-**Status:** proposed, for review before building · **Part of:** [merge queue](merge-queue.md) · **Builds on:** [Kojo](kojo.md), [default merge-queue pipeline](merge-queue-pipeline.md), [run fan-out](run-fan-out.md), [pipeline metrics](pipeline-metrics.md) · **Agrees with:** [merge queue across machines](merge-queue-machines.md) (proposed on `merge-queue-one-machine`: `lands`, a stage's `on`) · **Mockup:** [`references/mockups/merge-queue-batches.html`](../../references/mockups/merge-queue-batches.html)
+**Status:** built, but for [what's left](#13-cost-and-open-questions) · **Tests:** e2e `merge_queue_batches`, `queue::settle` and `kanna-pipe` units · **Part of:** [merge queue](merge-queue.md) · **Builds on:** [Kojo](kojo.md), [default merge-queue pipeline](merge-queue-pipeline.md), [run fan-out](run-fan-out.md), [pipeline metrics](pipeline-metrics.md) · **Agrees with:** [merge queue across machines](merge-queue-machines.md) (proposed on `merge-queue-one-machine`: `lands`, a stage's `on`) · **Mockup:** [`references/mockups/merge-queue-batches.html`](../../references/mockups/merge-queue-batches.html)
 
 The queue merges every waiting entry, in order, into one **candidate** on top of main, each with its own merge commit, and tests the tip once. If it passes, main moves to the tip and every task lands. If it fails, the project's pipeline says what happens, in Kojo: its judge, an agent, reads the failures and the entries' diffs and can **put an entry back**, so the rest are tested without it; when it can't tell whose failure it is, the pipeline narrows by halves. The task that breaks goes back to the Shelf with the reason, only once a test has passed without it, and the rest land.
 
@@ -198,9 +198,12 @@ Every decision is read from what is stored: the batch's row (each entry's state,
 
 - **`kanna-pipe`:** the `batch` line, `each entry`, the `settle` kind, their checks (`settle` only with `batch`; no arrow from a candidate stage to an `each entry` stage but `settle`'s).
 - **`runs.rs`:** `each entry` as a step whose visits run in turn in the run's worktree, `instance` the entry's branch; `settle` as a visit the daemon runs with no terminal.
-- **`queue.rs`:** `merge_batches` (repo, M0, run, state, and a doc with the entries in order, each one's state, merge commit and reason) and `queue_tests` (repo, commit, stage, verdict, failure lines, log, when), kept for main's last 30 landings. `merge_queue` rows stay one per task, each naming its batch. The suspects and the next candidate are a function of the two tables. `queue putback`, `pick` and `batch` are socket actions that write the batch's row.
+- **`queue/batch.rs`, `queue/settle.rs`:** `merge_batches` (repo, M0, run, state, and a doc with the entries in order, each one's state, merge commit and reason) and `queue_tests` (repo, commit, stage, verdict, failure lines, log, when), the last 400 kept, with the last 60 logs. The settle rule is one function of the candidates tried and the judge's choice. `merge_queue` rows stay one per task, each naming its batch. The suspects and the next candidate are a function of the two tables. `queue putback`, `pick` and `batch` are socket actions that write the batch's row.
 - **Prompts:** `merge-judge` for a batch, with the two commands; the message for the task handed back.
-- **Default pipeline:** gains `batch = 8`, `each entry` and `settle by halves` ([13](#13-cost-and-open-questions)).
+- **Default pipeline:** has `batch = 8`, `each entry` and `settle by halves`, as this repo's does.
+- **Gathering:** a batch that isn't full starts 3 s after its newest entry joined, so tasks told to merge together are tested together.
+- **A pass is tied to its commit:** a candidate lands only when the stage that passed it started on the candidate's tip; with no verdict, or one on another commit, nothing lands and the batch is built again. The prompts are read at main, before any entry is merged.
+- **Terminals:** the run's stages open in the workspace of the first task still in the batch.
 
 ## 13. Cost and open questions
 
@@ -210,11 +213,13 @@ Every decision is read from what is stored: the batch's row (each entry's state,
 - **A failing task hears later:** after 2 tests when the judge is right, about an hour, and up to 6, against about 40 minutes when it's first in line today.
 - **Build order:** the language; a batch that lands whole or falls back to one at a time; `settle by halves`; the tests by commit and `testing main`; the judge's `putback` and `pick`; the tab, CLI, phone and Stats; several at once after the machines spec.
 
-To settle: the size for this repo (8 proposed); whether the default pipeline batches too (proposed: yes); whether this is built before [merge queue across machines](merge-queue-machines.md) (proposed: yes, on one machine).
+Settled: 8 for this repo, the default pipeline batches too, and it is built before [merge queue across machines](merge-queue-machines.md), on one machine.
+
+**Left to build:** the phone's and Stats' view of a batch and the Desk's news lines ([10](#10-what-you-see)); `kanna task list`'s line for the batch; e2e checks 8 to 10 below.
 
 ## 14. Tests
 
-e2e `merge_queue_batches`, on the mock repo with `batch = 4`, `settle by halves` and a judge written in shell:
+e2e `merge_queue_batches`, on the mock repo with `batch = 4`, `settle by halves` and a judge written in shell (1 to 7 and 11 are written; 8 to 10 are left):
 
 1. Four passing entries land on one test, main's first-parent history holding four merge commits with their messages.
 2. An entry that joins mid-test waits and is in the next batch.
