@@ -334,7 +334,7 @@ machine_remote_messages() {
   check wait_for 15 heard "peer: \[message from planner\] from the planner on this Mac" || { echo "machine_remote_messages: vm's agent didn't read the planner's message"; vmk read "$pane"; vmk task messages "$task"; return 1; }
 
   sent="$(cd "$repo" && KANNA_TERMINAL="$aterm" kanna task send "$short" "from a prompting task" 2>&1)" || { echo "machine_remote_messages: a prompting task's message to vm: $sent"; return 1; }
-  [[ "$sent" == *"warning: Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"* ]] || { echo "machine_remote_messages: the sender wasn't told vm's Claude holds it: $sent"; return 1; }
+  [[ "$sent" == "held: Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass" ]] || { echo "machine_remote_messages: the sender wasn't told vm's Claude holds it: $sent"; return 1; }
   check wait_for 15 heard "held peer message" || { echo "machine_remote_messages: vm's Claude didn't hold the prompting task's message"; vmk read "$pane"; return 1; }
   ! heard "peer: \[message from task-[0-9a-f]*[^]]*\] from a prompting task" || { echo "machine_remote_messages: vm's Claude read a message it should hold"; return 1; }
   local list; check wait_for 10 eval 'list="$(kanna task messages "$short")"; grep -q "held .*from a prompting task" <<<"$list"' || { echo "machine_remote_messages: task messages doesn't say it's held: $list"; return 1; }

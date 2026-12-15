@@ -361,6 +361,9 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
 "), Step::Sql("
     alter table messages add column held text;
 "), Step::Sql("
+    alter table messages add column origin text;
+    alter table messages add column remote text check (remote is null or json_valid(remote));
+"), Step::Sql("
     create table phone_chat_wider (
         repo text not null,
         seq integer not null,
@@ -493,6 +496,8 @@ pub struct Message {
     pub mode: Option<String>,
     pub comment: Option<Comment>,
     pub held: Option<String>,
+    pub origin: Option<String>,
+    pub remote: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1072,11 +1077,11 @@ impl Db {
             "insert into messages (recipient, repo, sender, at, text, mode, comment) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![recipient, repo, sender, at, text, mode, comment.map(Comment::json)],
         )?;
-        Ok(Message { id: self.conn.last_insert_rowid(), recipient: recipient.into(), repo: repo.into(), sender: sender.into(), at, delivered: None, text: text.into(), mode: mode.map(String::from), comment: comment.cloned(), held: None })
+        Ok(Message { id: self.conn.last_insert_rowid(), recipient: recipient.into(), repo: repo.into(), sender: sender.into(), at, delivered: None, text: text.into(), mode: mode.map(String::from), comment: comment.cloned(), held: None, origin: None, remote: None })
     }
 
     pub fn waiting_messages(&self) -> rusqlite::Result<Vec<Message>> {
-        self.select_messages(&format!("select {MESSAGE} from messages where delivered is null and held is null order by at, id"), [])
+        self.select_messages(&format!("select {MESSAGE} from messages where delivered is null and held is null and remote is null order by at, id"), [])
     }
 
     pub fn messages(&self, recipient: Option<&str>) -> rusqlite::Result<Vec<Message>> {
@@ -1188,13 +1193,27 @@ impl Db {
         tx.commit()
     }
 
+    pub fn set_message_origin(&self, id: i64, origin: &str) -> rusqlite::Result<()> {
+        self.conn.execute("update messages set origin = ?2 where id = ?1", params![id, origin]).map(|_| ())
+    }
+
+    pub fn put_sent_copy(&self, recipient: &str, repo: &str, sender: &str, text: &str, remote: &Value) -> rusqlite::Result<Message> {
+        let at = now();
+        self.conn.execute("insert into messages (recipient, repo, sender, at, text, remote) values (?1, ?2, ?3, ?4, ?5, ?6)", params![recipient, repo, sender, at, text, remote.to_string()])?;
+        Ok(self.message(self.conn.last_insert_rowid())?.expect("the row just inserted"))
+    }
+
+    pub fn settle_copy(&self, id: i64, remote: &Value, delivered: Option<f64>, held: Option<&str>) -> rusqlite::Result<()> {
+        self.conn.execute("update messages set remote = ?2, delivered = coalesce(delivered, ?3), held = ?4 where id = ?1 and remote is not null", params![id, remote.to_string(), delivered, held]).map(|_| ())
+    }
+
     pub fn withdraw_message(&self, id: i64) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("delete from messages where id = ?1 and delivered is null", params![id])? > 0)
     }
 
     fn select_messages<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<Vec<Message>> {
         let mut statement = self.conn.prepare(sql)?;
-        let rows = statement.query_map(params, |r| Ok(Message { id: r.get(0)?, recipient: r.get(1)?, repo: r.get(2)?, sender: r.get(3)?, at: r.get(4)?, delivered: r.get(5)?, text: r.get(6)?, mode: r.get(7)?, comment: Comment::parse(r.get(8)?), held: r.get(9)? }))?;
+        let rows = statement.query_map(params, |r| Ok(Message { id: r.get(0)?, recipient: r.get(1)?, repo: r.get(2)?, sender: r.get(3)?, at: r.get(4)?, delivered: r.get(5)?, text: r.get(6)?, mode: r.get(7)?, comment: Comment::parse(r.get(8)?), held: r.get(9)?, origin: r.get(10)?, remote: r.get::<_, Option<String>>(11)?.and_then(|doc| serde_json::from_str(&doc).ok()) }))?;
         rows.collect()
     }
 
@@ -1467,7 +1486,7 @@ impl Db {
     }
 }
 
-const MESSAGE: &str = "id, recipient, repo, sender, at, delivered, text, mode, comment, held";
+const MESSAGE: &str = "id, recipient, repo, sender, at, delivered, text, mode, comment, held, origin, remote";
 
 impl Db {
     pub fn add_schedule(&self, schedule: &Schedule) -> rusqlite::Result<i64> {
