@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import os
 
-private let quizLog = Logger(subsystem: "dev.kanna.phone", category: "quiz")
+private let quizLog = Logger(subsystem: "build.kanna.app", category: "quiz")
 
 private func log(_ text: String) {
     quizLog.error("\(text, privacy: .public)")
@@ -49,6 +49,8 @@ final class Store {
     var repos: [Repo] = []
     var currentID = UserDefaults.standard.string(forKey: "repo") ?? ""
     var showRepos = false
+    var busy: [String: [Busy]] = [:]
+    var recent = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
     var showChipPop = false
     var wrapByDefault = true
     var fullLine: Int?
@@ -101,6 +103,7 @@ final class Store {
         self.fixture = fixture
         cloud = fixture ? nil : Cloud.configured.map { service in Cloud(service: service) { [weak backend] in backend?.phoneName ?? "iPhone" } }
         keep = Keep(memory: fixture)
+        if fixture { recent = [] }
         paired = backend.paired != nil
         backend.onNotice = { [weak self] in self?.notice($0) }
         backend.onLost = { [weak self] in self?.lost() }
@@ -119,6 +122,35 @@ final class Store {
         kept = keep.page("quiz/kept") ?? QuizKept()
         plays = kept.plays
         if paired { step(.dial) }
+        cloud?.onSignedIn = { [weak self] in await self?.joinFromCloud() }
+        cloud?.onSignedOut = { [weak self] in self?.leftCloud() }
+    }
+
+    func joinFromCloud() async {
+        guard backend.paired == nil, let cloud else { return }
+        pairStep = .confirm
+        do {
+            let found = try await cloud.machines()
+            let machines = found["machines"] as? [[String: Any]] ?? []
+            guard let chosen = machines.first, let key = chosen["key"] as? String else {
+                throw Refused(code: "no_machine", message: "None of your machines is signed in to Kanna Cloud yet. Sign in on your Mac too, or pair with a code.")
+            }
+            backend.adopt(Paired(name: backend.phoneName, machine: chosen["name"] as? String ?? "", key: key, addrs: chosen["addrs"] as? [String] ?? [], good: nil, known: nil, relay: chosen["relay"] as? String, cloud: true))
+            let hello = try await backend.connect(to: nil)
+            arrived(hello, on: hello.key)
+            step(.answered(.lan))
+            pairStep = .done
+            await measure()
+        } catch {
+            backend.leave()
+            pairError = error.localizedDescription
+            pairStep = .start
+        }
+    }
+
+    func leftCloud() {
+        guard backend.paired?.cloud == true else { return }
+        forgetPairing(keepingKey: true)
     }
 
     var repo: Repo {
@@ -958,10 +990,35 @@ final class Store {
         flush()
     }
 
+    static let keptRecent = 20
+
+    func refreshBusy() {
+        guard linked != nil else { return }
+        Task { if let page = try? await backend.busy() { busy = Dictionary(grouping: page.projects, by: \.repo) } }
+    }
+
+    func needsYou(_ repo: Repo) -> Bool {
+        repo.planner == .asks || repo.planner == .blocked || busy[repo.id, default: []].contains { $0.needs > 0 }
+    }
+
+    private func working(_ repo: Repo) -> Bool {
+        if case .working = repo.planner { return true }
+        return busy[repo.id, default: []].contains { $0.working > 0 }
+    }
+
+    var reposByUse: [Repo] {
+        let opened = ([currentID] + recent).reduce(into: [String]()) { ids, id in if !ids.contains(id) { ids.append(id) } }.compactMap { id in repos.first { $0.id == id } }
+        let rest = repos.filter { repo in !opened.contains { $0.id == repo.id } }
+        let rank = { (repo: Repo) in self.needsYou(repo) ? 0 : self.working(repo) ? 1 : 2 }
+        return opened + rest.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
     func selectRepo(_ id: String) {
         if id != currentID { closeRound() }
         currentID = id
         UserDefaults.standard.set(id, forKey: "repo")
+        recent = Array(([id] + recent.filter { old in old != id && repos.contains { $0.id == old } }).prefix(Self.keptRecent))
+        UserDefaults.standard.set(recent, forKey: "recentRepos")
         showRepos = false
         guard paired else { return }
         if linked == nil || (repo.plannerKey != linked?.key && !repo.plannerKey.isEmpty) {
@@ -1078,9 +1135,9 @@ final class Store {
         }
     }
 
-    func forgetPairing() {
+    func forgetPairing(keepingKey: Bool = false) {
         generation += 1
-        backend.forget()
+        if keepingKey { backend.leave() } else { backend.forget() }
         keep.wipe()
         items = [:]
         queued = []

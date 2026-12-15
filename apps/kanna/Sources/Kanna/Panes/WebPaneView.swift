@@ -8,6 +8,7 @@ final class WebPaneView: NSView, WKNavigationDelegate, NSTextFieldDelegate {
     let webView: FocusReportingWebView
     var onFocus: (() -> Void)? { didSet { webView.onFocus = onFocus } }
     var onNavigate: ((String) -> Void)?
+    var onOpenMarkdown: ((String) -> Void)?
     var onURLChange: ((String) -> Void)?
     var onTitleChange: ((String) -> Void)?
     private var titled: NSKeyValueObservation?
@@ -147,6 +148,16 @@ final class WebPaneView: NSView, WKNavigationDelegate, NSTextFieldDelegate {
         notice.stringValue = message
         notice.isHidden = false
         needsLayout = true
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        let target = action.request.url.map(unmap)
+        if action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false, let target, target.isFileURL,
+           ["md", "markdown", "mdown"].contains(target.pathExtension.lowercased()), let onOpenMarkdown {
+            decisionHandler(.cancel)
+            return onOpenMarkdown(target.path(percentEncoded: false))
+        }
+        decisionHandler(.allow)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {

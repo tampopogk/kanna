@@ -1,13 +1,27 @@
 import AppKit
-import AuthenticationServices
+import Security
+
+struct CloudDevice: Equatable {
+    let key: String
+    let name: String
+    let kind: String
+    let me: Bool
+    let checked: Bool
+    let why: String?
+    let place: String?
+    let since: Double?
+
+    var label: String { me ? "\(name) (this Mac)" : name }
+}
 
 enum CloudSummary: Equatable {
     case none
     case unknown
     case signedOut
-    case signedIn(providers: String, devices: [String])
+    case signedIn(providers: String, devices: [CloudDevice], joined: String?)
     case unreachable(String)
     case working(String)
+    case linking(code: String, page: String)
 
     static func from(_ reply: JSON) -> CloudSummary {
         if reply["ok"]?.bool != true {
@@ -23,109 +37,157 @@ enum CloudSummary: Equatable {
             default: return identity
             }
         }
-        let devices = (reply["devices"]?.array ?? []).compactMap { device -> String? in
-            guard let name = device["name"]?.string else { return nil }
-            return device["key"]?.string == me ? "\(name) (this Mac)" : name
+        let passkeys = (reply["passkeys"]?.array ?? []).filter { $0["removed"]?.number == nil }.count
+        let ways = providers + (passkeys == 0 ? [] : [passkeys == 1 ? "a passkey" : "\(passkeys) passkeys"])
+        let devices = (reply["devices"]?.array ?? []).compactMap { device -> CloudDevice? in
+            guard let name = device["name"]?.string, let key = device["key"]?.string else { return nil }
+            return CloudDevice(key: key, name: name, kind: device["kind"]?.string ?? "", me: key == me, checked: device["checked"]?.bool ?? true, why: device["why"]?.string, place: device["place"]?.string, since: device["since"]?.number)
         }
-        return .signedIn(providers: providers.joined(separator: " and "), devices: devices)
+        return .signedIn(providers: ways.joined(separator: " and "), devices: devices, joined: nil)
+    }
+
+    var keys: Set<String> {
+        guard case let .signedIn(_, devices, _) = self else { return [] }
+        return Set(devices.filter { !$0.me }.map(\.key))
+    }
+
+    func noticing(_ joined: String?) -> CloudSummary {
+        guard case let .signedIn(providers, devices, _) = self else { return self }
+        return .signedIn(providers: providers, devices: devices, joined: joined.flatMap { key in devices.contains { $0.key == key } ? key : nil })
     }
 }
 
-@MainActor
-final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private let window: NSWindow?
-    private let finishWith: (String, @escaping (JSON) -> Void) -> Void
-    private let done: (String?) -> Void
-    private var session: ASWebAuthenticationSession?
-    private var finished = false
+enum CloudSignIn {
+    static let webCredentials: Set<String> = {
+        guard let task = SecTaskCreateFromSelf(nil),
+              let domains = SecTaskCopyValueForEntitlement(task, "com.apple.developer.associated-domains" as CFString, nil) as? [String] else { return [] }
+        return Set(domains.compactMap { $0.hasPrefix("webcredentials:") ? String($0.dropFirst("webcredentials:".count)) : nil })
+    }()
 
-    init(window: NSWindow?, finishWith: @escaping (String, @escaping (JSON) -> Void) -> Void, done: @escaping (String?) -> Void) {
-        self.window = window
-        self.finishWith = finishWith
-        self.done = done
-    }
-
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { window ?? NSApp.keyWindow ?? ASPresentationAnchor() }
-    }
-
-    func start(page: URL, scheme: String) {
-        let session = ASWebAuthenticationSession(url: page, callbackURLScheme: scheme) { [weak self] url, error in
-            Task { @MainActor in self?.back(url, error) }
-        }
-        session.presentationContextProvider = self
-        session.prefersEphemeralWebBrowserSession = true
-        self.session = session
-        guard session.start() else { return finish("Kanna couldn't open Kanna Cloud's page.") }
-    }
-
-    private func back(_ url: URL?, _ error: Error?) {
-        session = nil
-        if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin { return finish(nil) }
-        if let error { return finish(error.localizedDescription) }
-        guard let url, let proof = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "proof" })?.value else {
-            return finish("Kanna Cloud's page didn't say the sign-in finished.")
-        }
-        finishWith(proof) { [weak self] reply in
-            if reply["ok"]?.bool == true {
-                self?.finish(nil)
-            } else if reply["error"]?["code"]?.string == "expired" {
-                self?.finish("The sign-in took too long. Try again.")
-            } else {
-                self?.finish(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.")
-            }
-        }
-    }
-
-    func finish(_ problem: String?) {
-        guard !finished else { return }
-        finished = true
-        session?.cancel()
-        session = nil
-        done(problem)
+    static func linkPage(of service: String?) -> URLComponents? {
+        guard let service, var page = URLComponents(string: service), let host = page.host, page.user == nil,
+              page.scheme == "https" || (page.scheme == "http" && ["127.0.0.1", "localhost"].contains(host)) else { return nil }
+        page.path = "/link"
+        page.query = nil
+        page.fragment = nil
+        return page
     }
 }
 
 extension AppController {
     func loadCloud() {
         request("cloud", ["action": "status"]) { [weak self] reply in
-            self?.cloudSummary = CloudSummary.from(reply)
-            self?.refresh()
+            guard let self else { return }
+            let summary = CloudSummary.from(reply)
+            cloudService = reply["service"]?.string
+            let before = cloudKnown
+            cloudKnown = summary.keys
+            if let before, case .signedIn = summary, let fresh = summary.keys.subtracting(before).first {
+                cloudJoined = fresh
+            }
+            if let linking = cloudLinking, summary == .signedOut {
+                cloudSummary = .linking(code: linking.code, page: linking.page.absoluteString)
+            } else {
+                cloudSummary = summary.noticing(cloudJoined)
+            }
+            refresh()
+            scheduleCloud()
+        }
+    }
+
+    private func scheduleCloud() {
+        cloudTimer?.invalidate()
+        guard case .signedIn = cloudSummary, controllers.values.contains(where: { $0.page == WindowController.pages[1] }) else { return }
+        cloudTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.loadCloud() }
+        }
+    }
+
+    func dismissCloudNotice() {
+        cloudJoined = nil
+        cloudSummary = cloudSummary.noticing(nil)
+        refresh()
+    }
+
+    func removeFromCloud(_ device: CloudDevice, over window: NSWindow?) {
+        let alert = NSAlert()
+        alert.messageText = "Remove \(device.name) from your account?"
+        alert.informativeText = "Your machines drop it now, and Kanna's relay refuses it. If it signs in again, your devices show it joining, with Remove."
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if cloudJoined == device.key { cloudJoined = nil }
+        request("cloud", ["action": "remove", "host": .string(device.key)]) { [weak self] reply in
+            if reply["ok"]?.bool != true {
+                self?.cloudProblem(reply["error"]?["message"]?.string ?? "\(device.name) couldn't be removed.", over: window)
+            }
+            self?.loadCloud()
         }
     }
 
     func signInToCloud(over window: NSWindow?) {
-        guard cloudSignIn == nil else { return }
-        cloudSummary = .working("Opening Kanna Cloud's sign-in…")
+        guard cloudPasskeys == nil, cloudLinking == nil else { return }
+        cloudSummary = .working("Asking Kanna Cloud for a code…")
         refresh()
-        request("cloud", ["action": "join", "app": true]) { [weak self] reply in
+        request("cloud", ["action": "join"]) { [weak self] reply in
             guard let self else { return }
-            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let scheme = reply["callback"]?.string,
-                  let url = URL(string: start) else {
+            guard reply["ok"]?.bool == true, let code = reply["code"]?.string, var page = CloudSignIn.linkPage(of: cloudService) else {
                 if reply["error"]?["code"]?.string != "joined" {
-                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a page to sign in on.", over: window)
+                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a code to sign in with.", over: window)
                 }
                 return loadCloud()
             }
-            cloudSummary = .working("Sign in on Kanna Cloud's page.")
+            page.queryItems = [URLQueryItem(name: "code", value: code)]
+            guard let page = page.url else { return loadCloud() }
+            cloudLinking = (code, page)
+            cloudSummary = .linking(code: code, page: page.absoluteString)
             refresh()
-            let signIn = CloudSignIn(window: window, finishWith: { [weak self] proof, answer in
-                self?.request("cloud", ["action": "finish", "proof": .string(proof)]) { answer($0) }
-            }, done: { [weak self] problem in
-                guard let self else { return }
-                cloudSignIn = nil
-                if let problem { cloudProblem(problem, over: window) }
-                loadCloud()
-            })
-            cloudSignIn = signIn
-            signIn.start(page: url, scheme: scheme)
+            openCloudPage()
+            pollCloudLink()
         }
+    }
+
+    func openCloudPage() {
+        guard let page = cloudLinking?.page, !background else { return }
+        NSWorkspace.shared.open(page)
+    }
+
+    func cancelCloudLink(tell: Bool = true) {
+        cloudLinkTimer?.invalidate()
+        cloudLinkTimer = nil
+        cloudLinking = nil
+        cloudSummary = .unknown
+        refresh()
+        guard tell else { return loadCloud() }
+        request("cloud", ["action": "cancel"]) { [weak self] _ in self?.loadCloud() }
+    }
+
+    private func pollCloudLink() {
+        cloudLinkTimer?.invalidate()
+        cloudLinkTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.cloudLinking != nil else { return }
+                self.request("cloud", ["action": "poll"]) { [weak self] reply in
+                    guard let self, self.cloudLinking != nil else { return }
+                    if reply["ok"]?.bool == true, reply["status"]?.string != "joined" { return self.pollCloudLink() }
+                    if reply["ok"]?.bool != true {
+                        self.cloudProblem(reply["error"]?["code"]?.string == "expired" ? "That took too long. Try again." : reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.", over: NSApp.keyWindow)
+                    }
+                    self.cancelCloudLink(tell: false)
+                }
+            }
+        }
+    }
+
+    func addCloudPasskey(over window: NSWindow?) {
+        addNativePasskey(over: window)
     }
 
     func signOutOfCloud(over window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "Sign this Mac out of Kanna Cloud?"
-        alert.informativeText = "It leaves your account and Kanna's relay. Machines you paired yourself stay paired."
+        alert.informativeText = "It leaves your account and Kanna's relay, and your other devices drop it. Machines you paired yourself stay paired."
         alert.addButton(withTitle: "Sign Out")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -137,7 +199,7 @@ extension AppController {
         }
     }
 
-    private func cloudProblem(_ message: String, over window: NSWindow?) {
+    func cloudProblem(_ message: String, over window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "Kanna Cloud"
         alert.informativeText = message

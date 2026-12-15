@@ -36,7 +36,7 @@ It is open source like the rest of Kanna. **A self-hosted Kanna Cloud is the sam
 
 **Two parts, in this order** (decided 10 Dec 2026):
 
-1. **Signing in pairs your machines:** sign in on several machines and the phone with one account and they are each other's machines, from any network, with no pairing code. It needs [the service](cloud-service.md) on Cloudflare and [Kanna's relay](cloud-relays.md), and no VM.
+1. **Signing in pairs your machines:** sign in on several machines and the phone with one account and they are each other's machines, from any network, with no pairing code ([signing in pairs your devices](cloud-pairing.md), proposed 13 Dec 2026). It needs [the service](cloud-service.md) on Cloudflare and [Kanna's relay](cloud-relays.md), and no VM.
 2. **VMs for your tasks:** everything below about Cloud tasks, on hosts like r720-1, reached through the same service and relay.
 
 The first stage built ([the Prototype](cloud-prototype.md), Cloud V0, removed from main until VMs for tasks): `kanna task new … --cloud` makes a VM on r720-1, in this spec's shape: a link from the customer's daemon to the VM with a voucher for that one task (§6), the repo and branch as bundles (§5), the VM never in their peer log and holding no git credential.
@@ -48,7 +48,7 @@ The first stage built ([the Prototype](cloud-prototype.md), Cloud V0, removed fr
 - **Customers see tasks, not machines.** No customer command reaches a host, names a VM or asks for a machine. Making, setting up and destroying VMs is Kanna's (`kanna-cloud`, and later the provisioning service behind accounts).
 - **A VM never holds two customers.** Each is one customer's, from creation to destruction, and is never handed to another.
 - **The operator can see the customer's code.** A machine that runs a customer's agent sees their code, their agent's credentials and its transcripts, whoever operates it. End-to-end encryption protects only what passes through the directory and relays.
-- **Trust still comes from the customer's devices.** Cloud can withhold but never forge; adding a machine to theirs takes a signature from one of their own devices and a gesture in the app.
+- **Two ways a device becomes yours.** Pairing by code: a signature from one of your own devices and a gesture in the app, which Cloud can withhold but never forge. Signing in to your account: a device on your account is trusted once each of your devices has checked, itself, Apple's proof of its sign-in, made for that device's key (decided 13 Dec 2026), so the service carries proofs but can't add a device; kept apart from the signed peer log, each join announced on your other devices ([signing in pairs your devices](cloud-pairing.md#2-trust)).
 - **Nothing Kanna runs joins the customer's machines.** A Cloud VM is never in their peer log; their Kanna reaches it through its link to Kanna Cloud, which vouches for it for one task only (§6).
 - **Tenants are isolated by VMs,** Linux and macOS alike, with the network enforced on the host. Host accounts are never the boundary.
 - **Cloud covers only what needs servers:** Cloud tasks, the directory and relays, build Macs, and later push and an always-on Shelf copy. The phone away from the LAN works through your own relay ([phone link §4](mobile-link.md#4-the-path)). Everything else is the customer's own machines', and free.
@@ -181,14 +181,14 @@ sequenceDiagram
 
 - **Cloud's key is pinned** in each build of Kanna (one per channel, with the service's address); the customer's daemon dials it and signs in with the account key (§3); through Kanna's relay from V2 ([the service §4](cloud-service-v1.md#4-the-link-to-the-service)).
 - **A voucher, not a peer-log entry:** for each Cloud task, Kanna Cloud signs `{VM key, account, task, expiry}`. The customer's daemon accepts streams from that VM's key only with a current voucher, and only for that task: its Shelf record, its terminals, files and diffs, its transfer. Never `kanna --host`, `machine` commands, other tasks or other projects. The VM accepts streams only from the account's device keys that Cloud gave it. A VM can't dial a customer behind NAT, so the customer's daemon dials and the VM's streams come back over that connection.
-- **The customer's peer log never changes:** no Cloud key can add, revoke or sign anything in it. Their own machines pair, trust and revoke each other exactly as without Cloud.
+- **The customer's peer log never changes:** no Cloud key can add, revoke or sign anything in it. Their own machines pair, trust and revoke each other exactly as without Cloud; the account's devices are trusted beside it, not in it ([signing in pairs your devices §4](cloud-pairing.md#4-beside-pairing-by-code)).
 - **The Shelf in the cloud** (§5) is a replica held by the service, synced over the same link.
 
 ## 7. Directory and relays
 
 [Relays](cloud-relays.md) and [the service](cloud-service.md) (proposed: a Cloudflare Worker).
 
-- **The directory** holds each account's devices, each one's relay URL and last addresses, so the account's machines and phone find each other anywhere.
+- **The directory** holds each account's devices, each one's relay URL and last addresses, so the account's machines and phone find each other anywhere; it is also the list a daemon trusts for its account ([signing in pairs your devices §3](cloud-pairing.md#3-the-accounts-devices-on-a-daemon)).
 - **Relays** are `iroh-relay`, as for a relay a customer runs; Kanna's are run for all tenants.
 - **Later, on the directory:** push notifications, and a Kanna relay for a phone whose owner runs none. About $5 a month, as decided before; VM and build-Mac time are priced with billing.
 - **A scheduler** can own every waiting task of a user's VMs and assign them centrally instead of runners asking ([tasks §2](machine-tasks.md#2-owners-and-grants)).
@@ -220,7 +220,7 @@ A Linux task's `xcodebuild`, `xcrun`, `simctl` and chosen `swift` calls run on a
 
 - **A prompt-injected agent on a Cloud VM can read its `device.key`,** whichever agent it is: Kanna runs Claude with `--dangerously-skip-permissions` as it runs Codex with `--yolo`. Claude's `Read` deny rule stops only its file tools, and its sandbox's deny stops `cat` only while the sandbox is on, which it isn't by default and which a bypassing agent can step outside ([identity §4](machine-identity.md#4-risks)). So the design never relies on the agent not reading the key: a Cloud VM's key speaks only for its own task, through Cloud's voucher, and signs nothing in the customer's peer log.
 - **What a task's VM may write** in the customer's replicated Shelf, since its key may be the agent's: only its own task's record (the birth the customer's daemon sent), only writes signed with its own key, and only these fields: `name`, `notes`, `claim`, `state` (`waiting`, `started` or `done`), `owner` naming itself, and its own `run.KEY`. Never `message`, `project`, `agent`, `after` or `on`, another device's `run.` field, or an `owner` naming anyone else. A write stamped more than 30 s ahead of the customer's wall clock waits until that clock catches up, so a VM can't drag the customer's hybrid clock forward and win every later write. Once its branch has landed, nothing more from it is taken. An account's other Mac, which didn't send the task and learns its record only from the VM ([service §5](cloud-service-v1.md#5-vouchers)), also takes what the VM relays of the sending Mac's writes: `project`, `name`, `message`, `agent`, `after`, `on`, `notes`, `claim`, `state`, and `owner` naming the VM; never a `run.` field, never a write in its own name, under the same 30 s bound, and for the one birth it holds or first sees from the VM. Those writes are unsigned, so there a hostile VM can misdescribe its own task, and nothing more. Nor does it choose a ref in the customer's clone: its branch lands under the name the customer's daemon sent the task with, or as `cloud/TASK`.
-- **The directory** is the operator's: it can withhold peers or delay revocations, which the customer's devices also carry to each other directly. It can't forge an add.
+- **The directory** is the operator's: it can withhold peers or delay revocations, which the customer's devices also carry to each other directly. It can't forge an add to the peer log, or a device on an account: each device checks Apple's proof of another's sign-in itself ([signing in pairs your devices §2](cloud-pairing.md#2-trust)).
 
 ## 11. Open questions
 

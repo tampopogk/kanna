@@ -23,11 +23,23 @@ final class MachinesPage: NSView {
     private var shown: [MachineRow]?
     private var phones: [String] = []
     private var cloud = CloudSummary.none
-    private(set) var cloudShown: (text: String, button: String?)?
+    private var passkeys = false
+    private(set) var cloudShown: (text: String, button: String?, second: String?, third: String?)?
+    private var cloudControls: [String: NSView] = [:]
     var pair: (() -> Void)?
     var revoke: ((String) -> Void)?
     var signIn: (() -> Void)?
     var signOut: (() -> Void)?
+    var addPasskey: (() -> Void)?
+    var passkey: (() -> Void)?
+    var cancelLink: (() -> Void)?
+    var openLink: (() -> Void)?
+    var newAccount: (() -> Void)?
+    var remove: ((CloudDevice) -> Void)?
+    var dismiss: (() -> Void)?
+    private var cloudDevices: [CloudDevice] = []
+    private(set) var cloudListed: [String] = []
+    private(set) var cloudNotice: String?
     private(set) var badges: [String: NSRect] = [:]
 
     override init(frame frameRect: NSRect) {
@@ -53,11 +65,12 @@ final class MachinesPage: NSView {
 
     var machines: [MachineRow] { shown ?? [] }
 
-    func show(_ machines: [MachineRow], phones: [String] = [], cloud: CloudSummary = .none) {
-        guard machines != shown || phones != self.phones || cloud != self.cloud else { return }
+    func show(_ machines: [MachineRow], phones: [String] = [], cloud: CloudSummary = .none, passkeys: Bool = false) {
+        guard machines != shown || phones != self.phones || cloud != self.cloud || passkeys != self.passkeys else { return }
         shown = machines
         self.phones = phones
         self.cloud = cloud
+        self.passkeys = passkeys
         lay()
     }
 
@@ -67,28 +80,125 @@ final class MachinesPage: NSView {
 
     @objc private func signOutPressed() { signOut?() }
 
+    @objc private func addPasskeyPressed() { addPasskey?() }
+
+    @objc private func passkeyPressed() { passkey?() }
+
+    @objc private func cancelLinkPressed() { cancelLink?() }
+
+    @objc private func openLinkPressed() { openLink?() }
+
+    @objc private func newAccountPressed() { newAccount?() }
+
+    func center(ofCloud control: String) -> NSPoint? {
+        guard let view = cloudControls[control] else { return nil }
+        document.scrollToVisible(view.frame)
+        return view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    }
+
+    @objc private func removePressed(_ sender: NSButton) {
+        guard cloudDevices.indices.contains(sender.tag) else { return }
+        remove?(cloudDevices[sender.tag])
+    }
+
+    @objc private func dismissPressed() { dismiss?() }
+
+    private static func icon(_ kind: String) -> String {
+        switch kind {
+        case "phone": "iphone"
+        case "linux": "server.rack"
+        default: "desktopcomputer"
+        }
+    }
+
+    private func cloudRows(_ devices: [CloudDevice], joined: String?, at top: CGFloat, left: CGFloat, width: CGFloat) -> CGFloat {
+        var y = top
+        cloudDevices = devices
+        cloudListed = devices.map { $0.checked ? $0.label : "\($0.label) (can't be checked)" }
+        cloudNotice = joined.flatMap { key in devices.first { $0.key == key }?.name }
+        if let joined, let device = devices.first(where: { $0.key == joined }) {
+            let notice = MachinesNotice(frame: NSRect(x: left, y: y, width: width, height: 52))
+            document.addSubview(notice)
+            let index = devices.firstIndex(of: device) ?? 0
+            let ok = NSButton(title: "OK", target: self, action: #selector(dismissPressed))
+            ok.sizeToFit()
+            ok.frame.origin = NSPoint(x: left + width - ok.frame.width - 12, y: y + 12)
+            document.addSubview(ok)
+            let removing = NSButton(title: "Remove…", target: self, action: #selector(removePressed(_:)))
+            removing.tag = index
+            removing.sizeToFit()
+            removing.frame.origin = NSPoint(x: ok.frame.minX - removing.frame.width - 8, y: y + 12)
+            document.addSubview(removing)
+            let what = label("\(device.name) joined your Kanna Cloud account", size: 13, weight: .semibold)
+            what.frame = NSRect(x: left + 14, y: y + 8, width: removing.frame.minX - left - 24, height: what.frame.height)
+            let how = label(device.checked ? "Apple's proof of its sign-in was checked on this Mac" : (device.why ?? "its sign-in can't be checked"), size: 11, color: .secondaryLabelColor)
+            how.frame = NSRect(x: left + 14, y: y + 28, width: removing.frame.minX - left - 24, height: how.frame.height)
+            y += 64
+        }
+        for (index, device) in devices.enumerated() {
+            let tone: NSColor = device.checked ? .secondaryLabelColor : .systemRed
+            if let image = NSImage(systemSymbolName: device.checked ? Self.icon(device.kind) : "exclamationmark.triangle", accessibilityDescription: device.kind) {
+                let view = NSImageView(image: image)
+                view.contentTintColor = tone
+                view.frame = NSRect(x: left, y: y + 4, width: 18, height: 18)
+                document.addSubview(view)
+            }
+            let name = label(device.label, size: 13, weight: .semibold)
+            name.frame.origin = NSPoint(x: left + 28, y: y)
+            let meta = device.checked ? [device.kind, device.since.map { "joined \(DeskTask.ago($0))" }].compactMap { $0 }.joined(separator: " · ") : "can't be checked: \(device.why ?? "its sign-in isn't Apple's") · not let in"
+            let detail = label(meta, size: 11, color: tone)
+            var room = width - 28
+            if !device.me {
+                let button = NSButton(title: "Remove…", target: self, action: #selector(removePressed(_:)))
+                button.tag = index
+                button.sizeToFit()
+                button.frame.origin = NSPoint(x: left + width - button.frame.width, y: y + 2)
+                document.addSubview(button)
+                room -= button.frame.width + 12
+            }
+            detail.frame = NSRect(x: left + 28, y: y + 19, width: room, height: detail.frame.height)
+            detail.toolTip = meta
+            y += 42
+        }
+        return y
+    }
+
     private func cloudSection(at top: CGFloat, left: CGFloat, width: CGFloat) -> CGFloat {
         let text: String
         var button: NSButton?
+        var second: NSButton?
+        var third: NSButton?
         cloudShown = nil
+        cloudControls = [:]
         switch cloud {
         case .none:
             return top
         case .unknown:
             text = "Asking Kanna Cloud…"
+        case .signedOut where passkeys:
+            text = "Not signed in."
+            button = NSButton(title: "Sign In with Apple…", target: self, action: #selector(signInPressed))
+            second = NSButton(title: "Sign In with a Passkey…", target: self, action: #selector(passkeyPressed))
+            third = NSButton(title: "No Kanna passkey yet? Make one for a new account…", target: self, action: #selector(newAccountPressed))
         case .signedOut:
-            text = "Sign in with Apple to put this Mac on your Kanna Cloud account."
+            text = "Sign in with Apple or a passkey to put this Mac on your Kanna Cloud account."
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
-        case let .signedIn(providers, devices):
-            text = "Signed in with \(providers) · \(devices.joined(separator: ", "))"
+        case let .signedIn(providers, devices, _):
+            text = "Signed in with \(providers) · \(devices.map(\.label).joined(separator: ", "))"
             button = NSButton(title: "Sign Out…", target: self, action: #selector(signOutPressed))
+            if passkeys { second = NSButton(title: "Add a Passkey…", target: self, action: #selector(addPasskeyPressed)) }
         case let .unreachable(why):
             text = why
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
         case let .working(what):
             text = what
+        case let .linking(code, _):
+            text = "Code \(code): confirm it in your browser."
+            button = NSButton(title: "Cancel", target: self, action: #selector(cancelLinkPressed))
+            second = NSButton(title: "Open Again", target: self, action: #selector(openLinkPressed))
         }
-        cloudShown = (text, button?.title)
+        cloudShown = (text, button?.title, second?.title, third?.title)
+        cloudControls = ["button": button, "second": second, "third": third].compactMapValues { $0 }
         var y = top + 24
         let head = label("KANNA CLOUD", size: 11, weight: .medium, color: .secondaryLabelColor)
         head.frame.origin = NSPoint(x: left, y: y)
@@ -102,10 +212,34 @@ final class MachinesPage: NSView {
             document.addSubview(button)
             room -= button.frame.width + 16
         }
-        let line = label(text, size: 13, color: .secondaryLabelColor)
-        line.toolTip = text
-        line.frame = NSRect(x: left, y: y + 4, width: room, height: line.frame.height)
-        y += 36
+        if let second {
+            second.sizeToFit()
+            second.frame.origin = NSPoint(x: left + room - second.frame.width, y: y)
+            document.addSubview(second)
+            room -= second.frame.width + 16
+        }
+        if case let .signedIn(providers, devices, joined) = cloud {
+            let line = label("Signed in with \(providers)", size: 13, color: .secondaryLabelColor)
+            line.frame = NSRect(x: left, y: y + 4, width: room, height: line.frame.height)
+            y = cloudRows(devices, joined: joined, at: y + 36, left: left, width: width)
+        } else {
+            cloudDevices = []
+            cloudListed = []
+            cloudNotice = nil
+            let line = label(text, size: 13, color: .secondaryLabelColor)
+            line.toolTip = text
+            line.frame = NSRect(x: left, y: y + 4, width: room, height: line.frame.height)
+            y += 36
+            if let third {
+                third.isBordered = false
+                third.contentTintColor = .linkColor
+                third.font = .systemFont(ofSize: 12)
+                third.sizeToFit()
+                third.frame.origin = NSPoint(x: left, y: y - 8)
+                document.addSubview(third)
+                y += 24
+            }
+        }
         document.addSubview(MachinesRule(frame: NSRect(x: left, y: y, width: width, height: 1)))
         return y
     }
@@ -197,6 +331,16 @@ final class MachinesPage: NSView {
 
 private final class MachinesDocument: NSView {
     override var isFlipped: Bool { true }
+}
+
+private final class MachinesNotice: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        NSColor.controlAccentColor.withAlphaComponent(0.08).setFill()
+        shape.fill()
+        NSColor.controlAccentColor.withAlphaComponent(0.4).setStroke()
+        shape.stroke()
+    }
 }
 
 private final class MachinesRule: NSView {

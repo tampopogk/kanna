@@ -1,7 +1,7 @@
 import { sha256, unbase64url, utf8 } from "./bytes.ts";
 
 export type Identity = {
-	provider: "apple" | "test";
+	provider: "apple" | "test" | "passkey";
 	subject: string;
 	email: string | null;
 };

@@ -160,6 +160,14 @@ export async function close(db: D1Database, key: string): Promise<void> {
 	await db.prepare("DELETE FROM links WHERE key = ?").bind(key).run();
 }
 
+export async function cancel(db: D1Database, key: string): Promise<boolean> {
+	const done = await db
+		.prepare("DELETE FROM links WHERE key = ? AND account IS NULL")
+		.bind(key)
+		.run();
+	return done.meta.changes === 1 || !(await byKey(db, key));
+}
+
 export async function bindBrowser(db: D1Database, state: string, browser: string): Promise<void> {
 	await db
 		.prepare("UPDATE links SET browser = ?, signed_in = NULL, proof = NULL WHERE state = ?")

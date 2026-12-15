@@ -405,4 +405,8 @@ assert "F1 is about 0.6" in shown["pipelines"]["note"], shown["pipelines"]["note
   check wait_for 5 eval '[[ "$(desk statsSections "$d")" == *"\"tableView\": true"* ]]' || { echo "pipeline_stats: Table view didn't take"; desk statsSections "$d"; return 1; }
   raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"statsChip\":\"90 days\",\"window\":\"$d\"}}" >/dev/null
   check wait_for 5 eval '[[ "$(desk statsSections "$d")" == *"\"on\": ["*"90 days"* ]]' || { echo "pipeline_stats: 90 days didn't take"; desk statsSections "$d"; return 1; }
+  local wheeled; wheeled="$(raw "{\"id\":1,\"cmd\":\"debug.wheel\",\"args\":{\"statsTable\":\"recent\",\"window\":\"$d\",\"delta\":40,\"count\":8,\"every_ms\":8}}")"
+  check python3 -c 'import json, sys
+r = json.loads(sys.argv[1])
+assert r["before"] > 0 and r["scroll"] < r["before"] and r["side"] == 0, r' "$wheeled" || { echo "pipeline_stats: a scroll over a table didn't move the page: $wheeled"; return 1; }
 }

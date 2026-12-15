@@ -8,10 +8,10 @@ pub const COMMAND: Command = Command {
     summary: "Point a web pane at a new URL (or go back or forward), a markdown pane at another file, a code pane at another file or line, a diff pane at another diff, or a log pane at another range.",
     usage: "kanna navigate PANE URL\n       kanna navigate PANE --back|--forward\n       kanna navigate PANE FILE.md\n       kanna navigate PANE FILE[:LINE]\n       kanna navigate PANE diff [GIT-DIFF-ARGS]\n       kanna navigate PANE log [REV...]",
     options: &[
-        ("--back", "Go back a page: in a markdown pane, or a web pane opened with `open web URL --history`."),
+        ("--back", "Go back a page, in a markdown, code or web pane: to the file or page it showed before, whatever its type."),
         ("--forward", "Go forward a page (after --back)."),
     ],
-    notes: "Markdown panes always keep history of the files they showed. Web panes keep none unless opened with --history.",
+    notes: "Markdown, code and web panes keep the history of what they showed, across types: a doc's link to a page shows the page in the same pane, and --back shows the doc again. Web panes opened by kmux's own protocol without history: true keep none.",
     examples: &[
         ("kanna navigate site localhost:5173", "Show localhost:5173 in the site pane."),
         ("kanna navigate site --back", "Go back to the previous page (the pane was opened with --history)."),

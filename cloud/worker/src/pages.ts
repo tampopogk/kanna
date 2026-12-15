@@ -27,6 +27,105 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 form { margin: 0; }
 `;
 
+export const PASSKEY_SCRIPT = `const b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+const unb = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const button = document.getElementById("passkey");
+const form = document.getElementById("result");
+const problem = document.getElementById("problem");
+button.addEventListener("click", async () => {
+	const d = button.dataset;
+	try {
+		if (d.mode === "get") {
+			const allow = d.allow ? [{ type: "public-key", id: unb(d.allow) }] : [];
+			const c = await navigator.credentials.get({ publicKey: { challenge: unb(d.challenge), rpId: d.rp, allowCredentials: allow, userVerification: "required", timeout: 120000 } });
+			form.credential.value = b64u(c.rawId);
+			form.clientDataJSON.value = b64u(c.response.clientDataJSON);
+			form.authenticatorData.value = b64u(c.response.authenticatorData);
+			form.signature.value = b64u(c.response.signature);
+			form.userHandle.value = c.response.userHandle ? b64u(c.response.userHandle) : "";
+		} else {
+			const c = await navigator.credentials.create({ publicKey: { challenge: unb(d.challenge), rp: { id: d.rp, name: "Kanna Cloud" }, user: { id: unb(d.handle), name: "Kanna Cloud", displayName: "Kanna Cloud" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }], authenticatorSelection: { residentKey: "required", userVerification: "required" }, attestation: "none", timeout: 120000 } });
+			form.clientDataJSON.value = b64u(c.response.clientDataJSON);
+			form.attestationObject.value = b64u(c.response.attestationObject);
+		}
+		form.submit();
+	} catch {
+		problem.textContent = "The passkey sheet closed without a passkey. Try again, or sign in another way.";
+	}
+});`;
+
+let scriptHash: string | null = null;
+
+async function passkeyScriptHash(): Promise<string> {
+	if (!scriptHash) {
+		const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(PASSKEY_SCRIPT));
+		scriptHash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+	}
+	return scriptHash;
+}
+
+export type PasskeyStep = {
+	mode: "get" | "create";
+	action?: string;
+	state: string;
+	rp: string;
+	challenge: string;
+	r: string;
+	handle?: string;
+	back?: "https";
+	allow?: string;
+	carry?: Record<string, string>;
+};
+
+export async function passkey(step: PasskeyStep, deviceName: string): Promise<Response> {
+	const fields = [
+		"credential",
+		"clientDataJSON",
+		"authenticatorData",
+		"signature",
+		"userHandle",
+		"attestationObject",
+	]
+		.map((f) => `<input type="hidden" name="${f}">`)
+		.join("");
+	const action = step.action ?? (step.mode === "get" ? "/link/passkey" : "/link/passkey/made");
+	const adding = step.action === "/link/passkey/add";
+	const linking = step.action === "/link/passkey/added";
+	const title = linking
+		? "Confirm the new passkey"
+		: step.mode === "get"
+			? "Sign in with a passkey"
+			: adding
+				? "Add a passkey"
+				: "Make a Kanna passkey";
+	const lead = linking
+		? "One more touch: the new passkey signs this machine's key, so your other devices can see it belongs with them."
+		: adding
+			? "This makes another passkey for your Kanna Cloud account, saved by your browser or password manager. Then it signs this machine's key, so your other devices accept it."
+			: step.mode === "get"
+				? `Your passkey signs in <strong>${escape(deviceName)}</strong>. Your browser shows the passkeys it has for Kanna Cloud, or a QR code for one on another device.`
+				: `This makes a passkey for a new Kanna Cloud account, saved by your browser or password manager. Then you sign in with it to add <strong>${escape(deviceName)}</strong>.`;
+	const response = page(
+		title,
+		`<h1>${title}</h1>
+<p>${lead}</p>
+<p class="bad" id="problem"></p>
+<button class="primary" id="passkey" type="button" data-mode="${step.mode}" data-rp="${escape(step.rp)}" data-challenge="${escape(step.challenge)}" data-handle="${escape(step.handle ?? "")}" data-allow="${escape(step.allow ?? "")}">${linking ? "Confirm with the passkey" : step.mode === "get" ? "Use my passkey" : "Make a passkey"}</button>
+<form id="result" method="post" action="${action}">${step.state ? `<input type="hidden" name="state" value="${escape(step.state)}">` : ""}${step.back ? `<input type="hidden" name="back" value="${step.back}">` : ""}${Object.entries(
+			step.carry ?? {},
+		)
+			.map(([k, v]) => `<input type="hidden" name="${escape(k)}" value="${escape(v)}">`)
+			.join("")}<input type="hidden" name="r" value="${escape(step.r)}">${fields}</form>
+${step.mode === "get" && step.state ? `<a class="button" href="/link/passkey/new?state=${escape(step.state)}">I have no Kanna passkey: make one</a>` : ""}
+<script>${PASSKEY_SCRIPT}</script>`,
+	);
+	response.headers.set(
+		"Content-Security-Policy",
+		`default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${await passkeyScriptHash()}'; form-action 'self'; frame-ancestors 'none'`,
+	);
+	return response;
+}
+
 export function page(title: string, body: string, status = 200): Response {
 	const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>${escape(title)} · Kanna Cloud</title><style>${STYLE}</style></head><body><main>${body}</main></body></html>`;
 	return new Response(html, {
@@ -58,7 +157,7 @@ export function enterCode(code: string, problem: string | null): Response {
 	return page(
 		"Add a device",
 		`<h1>Add a device to Kanna Cloud</h1>
-<p class="muted">Type the code the device shows. It came from <code>kanna cloud join</code> on that device.</p>
+<p class="muted">${code && !problem ? "Check this is the code your device shows, then continue." : "Type the code the device shows: Kanna's Machines page, or <code>kanna cloud join</code>, shows it."}</p>
 ${problem ? `<p class="bad">${escape(problem)}</p>` : ""}
 <form method="post" action="/link"><input type="text" name="code" value="${escape(code)}" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus><button class="primary" type="submit">Continue</button></form>`,
 		problem ? 400 : 200,
@@ -73,6 +172,7 @@ function signInButtons(link: Link, providers: Providers): string {
 		providers.apple
 			? `<a class="button" href="/link/apple?state=${state}">Sign in with Apple</a>`
 			: "",
+		`<a class="button" href="/link/passkey?state=${state}">Sign in with a passkey</a>`,
 		providers.test
 			? `<form method="post" action="/link/test"><input type="hidden" name="state" value="${state}"><input class="name" type="text" name="name" placeholder="test account name" required><button type="submit">Sign in as a test account</button></form>`
 			: "",

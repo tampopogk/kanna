@@ -24,7 +24,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var identities: [String: String] = [:]
     var lastSeen: [String: Date] = [:]
     var cloudSummary = CloudSummary.none
-    var cloudSignIn: CloudSignIn?
+    var cloudPasskeys: PasskeyAuthenticator?
+    var cloudService: String?
+    var cloudLinking: (code: String, page: URL)?
+    var cloudLinkTimer: Timer?
+    var cloudKnown: Set<String>?
+    var cloudJoined: String?
+    var cloudTimer: Timer?
     private var server: SocketServer?
     private var signalSources: [DispatchSourceSignal] = []
     private var ownerSource: DispatchSourceProcess?
@@ -178,7 +184,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             contents.onNotice = { [weak links] cmd, args in links?.link(MachineIDs.machine(in: .object(args)))?.notice(cmd, args) }
             contents.onCall = { [weak self] cmd, args, reply in
                 guard let self else { return reply(["ok": false, "error": ["message": "not connected to the daemon"]]) }
-                route(cmd, args) { answer in DispatchQueue.main.async { reply(answer) } }
+                var sent = false
+                route(cmd, args) { answer in
+                    if sent { reply(answer) } else { DispatchQueue.main.async { reply(answer) } }
+                }
+                sent = true
             }
             links.replay.read = { [weak self] path, machine, from, done in
                 self?.route("file.read", ["path": .string(path), "data": true, "from": .number(Double(from)), "bytes": .number(Double(Replay.page))], on: .some(machine)) { answer in
@@ -719,6 +729,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.machines = rows
             controller.phones = phoneNames
             controller.cloud = cloudSummary
+            controller.cloudPasskeys = nativePasskeys
             controller.stale = staleText(docked ?? lead)
             controller.headerTip = (docked ?? lead).map(placeText)
             draw(controller, window)
@@ -763,6 +774,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.machinesPage.revoke = { [weak self, weak controller] name in self?.revokePhone(name, over: controller?.window) }
         controller.machinesPage.signIn = { [weak self, weak controller] in self?.signInToCloud(over: controller?.window) }
         controller.machinesPage.signOut = { [weak self, weak controller] in self?.signOutOfCloud(over: controller?.window) }
+        controller.machinesPage.remove = { [weak self, weak controller] device in self?.removeFromCloud(device, over: controller?.window) }
+        controller.machinesPage.dismiss = { [weak self] in self?.dismissCloudNotice() }
+        controller.machinesPage.addPasskey = { [weak self, weak controller] in self?.addCloudPasskey(over: controller?.window) }
+        controller.machinesPage.cancelLink = { [weak self] in self?.cancelCloudLink() }
+        controller.machinesPage.openLink = { [weak self] in self?.openCloudPage() }
+        controller.machinesPage.passkey = { [weak self, weak controller] in self?.signInWithPasskey(over: controller?.window) }
+        controller.machinesPage.newAccount = { [weak self, weak controller] in self?.newAccountWithPasskey(over: controller?.window) }
         controller.onFrameChange = { [weak self] in
             self?.recordFrame(id)
         }

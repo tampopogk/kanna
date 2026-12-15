@@ -457,17 +457,66 @@ struct Unlanded {
     base: String,
     tip: String,
     started: f64,
+    at: Option<f64>,
 }
 
-fn landings(repo: &Path, unlanded: &[Unlanded]) -> Vec<(String, String, f64)> {
+struct Moved {
+    run: Option<String>,
+    commits: Vec<String>,
+    at: f64,
+}
+
+pub struct Landing {
+    pub run: String,
+    pub commit: String,
+    pub at: f64,
+    pub by: &'static str,
+}
+
+fn moves(repo: &Path) -> Vec<(String, f64)> {
+    let log = git(repo, &["reflog", "show", "--date=unix", "--format=%H%x09%gd", &main_ref(repo)]).unwrap_or_default();
+    let mut moves: Vec<(String, f64)> = log
+        .lines()
+        .filter_map(|line| {
+            let (commit, selector) = line.split_once('\t')?;
+            let at = selector.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()?;
+            Some((commit.to_string(), at))
+        })
+        .collect();
+    moves.reverse();
+    moves
+}
+
+pub fn moved_at(moves: &[(String, f64)], holds: impl Fn(&str) -> bool) -> Option<f64> {
+    let first = moves.partition_point(|(commit, _)| !holds(commit));
+    moves.get(first).filter(|_| first > 0).map(|(_, at)| *at)
+}
+
+fn reached(repo: &Path, run: &Unlanded, commit: &str, written: f64, queue: &[Moved], moves: &[(String, f64)]) -> (f64, &'static str) {
+    if let Some(at) = run.at {
+        return (at, "queue");
+    }
+    if let Some(moved) = queue.iter().find(|m| m.run.as_deref() == Some(&run.run) || m.commits.iter().any(|c| c == commit)) {
+        return (moved.at, "queue");
+    }
+    let holds = |at: &str| git(repo, &["merge-base", "--is-ancestor", commit, at]).is_ok();
+    match moved_at(moves, holds) {
+        Some(at) => (at.max(written), "reflog"),
+        None => (written, "commit"),
+    }
+}
+
+fn landings(repo: &Path, unlanded: &[Unlanded], queue: &[Moved]) -> Vec<Landing> {
+    let moves = if unlanded.is_empty() { vec![] } else { moves(repo) };
     unlanded
         .iter()
         .filter_map(|run| {
             let made = git(repo, &["rev-list", "--count", &format!("{}..{}", run.base, run.tip)]).ok()?.trim().parse::<u64>().ok()?;
             let commits = first_parents(repo, run.started - 86400.0).ok()?;
             let reaches = |commit: &str| git(repo, &["merge-base", "--is-ancestor", &run.tip, commit]).is_ok();
-            let (commit, at) = pipelines::landing_of(&commits, reaches).filter(|_| made > 0)?;
-            Some((run.run.clone(), commit, at))
+            let (commit, written) = pipelines::landing_of(&commits, reaches).filter(|_| made > 0)?;
+            let (at, by) = reached(repo, run, &commit, written, queue, &moves);
+            Some(Landing { run: run.run.clone(), commit, at, by })
         })
         .collect()
 }
@@ -475,7 +524,7 @@ fn landings(repo: &Path, unlanded: &[Unlanded]) -> Vec<(String, String, f64)> {
 pub struct Sampled {
     pub repo: String,
     pub samples: Result<Vec<Sample>, String>,
-    pub landings: Vec<(String, String, f64)>,
+    pub landings: Vec<Landing>,
     pub step: Option<Step>,
     pub done: bool,
 }
@@ -527,9 +576,15 @@ impl Stats {
             log!("kanna-daemon: couldn't read {repo}'s tasks' branches in {}: {error}", db::FILE);
             HashMap::new()
         });
-        let unlanded = self.db.runs(Some(repo)).unwrap_or_default().into_iter().filter(|r| r.outcome.as_deref() == Some("handed back") && r.doc.get("landing").is_none()).filter_map(|r| {
+        let placed = |r: &db::RunRow| r.doc.get("landing").is_some() && r.doc.get("landedBy").is_some();
+        let unlanded = self.db.runs(Some(repo)).unwrap_or_default().into_iter().filter(|r| r.outcome.as_deref() == Some("handed back") && !placed(r)).filter_map(|r| {
             let tip = self.db.stages(&r.id).ok()?.iter().rev().find_map(|s| string(&s.doc, "end").filter(|e| !e.is_empty()).map(String::from))?;
-            Some(Unlanded { run: r.id.clone(), base: string(&r.doc, "base").unwrap_or("").to_string(), tip, started: r.started_at })
+            let at = r.doc.get("landedAt").and_then(Value::as_f64).filter(|_| string(&r.doc, "landedBy") == Some("queue"));
+            Some(Unlanded { run: r.id.clone(), base: string(&r.doc, "base").unwrap_or("").to_string(), tip, started: r.started_at, at })
+        }).collect::<Vec<_>>();
+        let queue = self.db.queued(false).unwrap_or_default().into_iter().filter(|q| q.repo == repo && q.state == "landed").filter_map(|q| {
+            let commits = ["tested", "landed"].iter().filter_map(|key| string(&q.doc, key).filter(|c| !c.is_empty()).map(String::from)).collect();
+            Some(Moved { run: q.run, commits, at: q.ended_at? })
         }).collect::<Vec<_>>();
         self.running.borrow_mut().insert(repo.to_string(), None);
         let events = self.events.clone();
@@ -539,7 +594,7 @@ impl Stats {
                 let _ = events.send(Event::Sampled(Sampled { repo: repo.clone(), samples: Ok(samples), landings: vec![], step, done: false }));
             };
             let result = catch_up(&PathBuf::from(&repo), since, &sampled, &tasks, BATCH_SECONDS, &mut deliver);
-            let landings = landings(Path::new(&repo), &unlanded);
+            let landings = landings(Path::new(&repo), &unlanded, &queue);
             let _ = events.send(Event::Sampled(Sampled { repo, samples: result.map(|_| vec![]), landings, step: None, done: true }));
         });
         Ok(())
@@ -548,8 +603,8 @@ impl Stats {
     pub fn sampled(&self, sampled: Sampled) {
         let Sampled { repo, samples, landings, step, done } = sampled;
         let mut changed = !landings.is_empty();
-        for (run, commit, at) in landings {
-            if let Err(error) = self.db.patch_run(&run, &json!({ "landing": commit, "landedAt": at })) {
+        for Landing { run, commit, at, by } in landings {
+            if let Err(error) = self.db.patch_run(&run, &json!({ "landing": commit, "landedAt": at, "landedBy": by })) {
                 log!("kanna-daemon: couldn't save where {run} landed: {error}");
             }
         }
@@ -1062,6 +1117,58 @@ pub mod tests {
         assert_eq!(report["status"], Value::Null);
         run_to_the_end(&stats, &mut events);
         assert_eq!(*told.borrow(), Vec::<String>::new(), "a catch-up with nothing to do tells nobody, or a client would ask for ever");
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_move_is_the_first_of_the_reflog_s_that_holds_the_commit_and_none_when_the_reflog_starts_after_it() {
+        let moves = [("a".to_string(), 1.0), ("b".to_string(), 2.0), ("c".to_string(), 3.0)];
+        assert_eq!(moved_at(&moves, |c| c >= "b"), Some(2.0));
+        assert_eq!(moved_at(&moves, |_| true), None, "a clone's first entry already holds it: that's when it was cloned");
+        assert_eq!(moved_at(&moves, |_| false), None);
+        assert_eq!(moved_at(&[], |_| true), None);
+    }
+
+    #[test]
+    fn a_run_lands_when_main_moved_to_its_merge_not_when_the_merge_was_written() {
+        let (repo, state, db, stats, mut events, _told) = watched("moved");
+        let path = fs::canonicalize(&repo).unwrap().to_string_lossy().to_string();
+        let started = now() - 1800.0;
+        let head = || git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        let base = head();
+        git_in(&repo, &["checkout", "-qb", "work"], started as i64);
+        git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "work"], started as i64);
+        let tip = head();
+        git_in(&repo, &["checkout", "-qb", "queue", "main"], started as i64);
+        git_in(&repo, &["merge", "-q", "--no-ff", "-m", "Merge work", "work"], started as i64);
+        let merge = head();
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        git(&repo, &["merge", "-q", "--ff-only", "queue"]).unwrap();
+        let run = |id: &str, doc: Value| {
+            let row = db::RunRow { id: id.into(), task: "t".into(), repo: path.clone(), pipeline: "p".into(), revision_hash: "h".into(), branch: "b".into(), state: "done".into(), started_at: started, ended_at: Some(started + 60.0), outcome: Some("handed back".into()), doc };
+            db.put_run(&row, None).unwrap();
+            let stage = db::StageRow { id: 0, run: id.into(), stage: "merge".into(), visit: 1, instance: None, kind: "run".into(), agent: None, machine: "here".into(), started_at: started, ended_at: Some(started + 1.0), verdict: Some("pass".into()), session: None, terminal: None, worktree: None, branch: None, doc: json!({ "end": tip }) };
+            db.put_stage(&stage).unwrap();
+        };
+        let landed = |id: &str| db.runs(Some(&path)).unwrap().into_iter().find(|r| r.id == id).unwrap().doc;
+        run("run-1", json!({ "base": base }));
+        asked(&stats, &path);
+        run_to_the_end(&stats, &mut events);
+        let by_reflog = landed("run-1");
+        assert_eq!((&by_reflog["landing"], &by_reflog["landedBy"]), (&json!(merge), &json!("reflog")));
+        assert!(by_reflog["landedAt"].as_f64().unwrap() - started > 1700.0, "main moved half an hour after the merge was written: {by_reflog}");
+        run("run-2", json!({ "base": base }));
+        run("run-3", json!({ "base": base, "landing": merge, "landedAt": started }));
+        run("run-4", json!({ "base": base, "landedAt": started + 900.0, "landedBy": "queue" }));
+        let queued = db::QueueRow { id: "queue-1".into(), repo: path.clone(), task: "t".into(), head: tip.clone(), state: "landed".into(), queued_at: started, ended_at: Some(started + 1500.0), run: None, doc: json!({ "tested": merge, "landed": merge }) };
+        db.put_queued(&queued).unwrap();
+        asked(&stats, &path);
+        run_to_the_end(&stats, &mut events);
+        assert_eq!((&landed("run-2")["landedAt"], &landed("run-2")["landedBy"]), (&json!(started + 1500.0), &json!("queue")), "the queue's row says when main moved");
+        assert_eq!((&landed("run-3")["landedAt"], &landed("run-3")["landedBy"]), (&json!(started + 1500.0), &json!("queue")), "a row from before, placed at its commit's date, is placed again");
+        assert_eq!((&landed("run-4")["landedAt"], &landed("run-4")["landing"]), (&json!(started + 900.0), &json!(merge)), "the time the queue wrote on the run stays");
+        assert_eq!(landed("run-1")["landedBy"], json!("reflog"), "a placed run isn't placed twice");
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&state);
     }

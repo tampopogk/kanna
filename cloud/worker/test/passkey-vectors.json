@@ -1,0 +1,18 @@
+{
+	"note": "a passkey assertion made by Chromium's virtual authenticator on the link page of a local Worker",
+	"rpId": "localhost",
+	"origin": "http://localhost:8797",
+	"key": "9e9fdc5ee6085fab89ebbaac93ad5100a8efb71d44bca3aad3164d28e0284e92",
+	"public_key": "pQECAyYgASFYIDkgG3dAdNb2uGHBGL6oIzXpwQ9WXoqXJThGTgRPbzdYIlggSwxpBxJfOZtadbgaYlCF_Cz-HkIsYAwq4WuFEtuQMIQ",
+	"alg": -7,
+	"proof": {
+		"provider": "passkey",
+		"r": "4bc6ad9519e03440c279c8dc17a234de8fb5e69fcbf162480d763c9cde247627",
+		"phone": false,
+		"at": 1797256436,
+		"credential": "F5OhInq1HUdNlZpKXc9hguhyKtwDTuvFhSuzaEPcwXk",
+		"clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiRVZwdllJT1RWdjl0OE5VcWtTUGFPV2NCcVFWSTBEWXJKVmQtNkNFaVkxayIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6ODc5NyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+		"authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAg",
+		"signature": "MEUCIQDPhTs6tH1d4CllNBsQniS3Sla6l182w9rtPE8C7c5GCQIgI30MZj7cOt3Wa2YLhVWebcG2JNzuPEieSwbvFP9kpJA"
+	}
+}

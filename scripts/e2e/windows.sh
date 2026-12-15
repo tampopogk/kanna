@@ -301,6 +301,64 @@ tab_drag() {
 }
 tab_ids() { win "$1" tabs | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin)))'; }
 
+scenario tab_overflow M4
+tab_overflow() {
+  start_daemon && start_app || return 1
+  kanna open --window new --name of0 >/dev/null || return 1
+  active_tab() { win win-1 tabs | python3 -c 'import json, sys; print(next(t["id"] for t in json.load(sys.stdin) if t["active"]))'; }
+  bar() { raw "{\"id\":1,\"cmd\":\"debug.tabbar\",\"args\":{\"window\":\"win-1\"${1:-}}}"; }
+  shown() { bar "${1:-}" | python3 -c 'import json, sys
+b = json.load(sys.stdin); active = sys.argv[1]
+t = [t for t in b["tabs"] if t["id"] == active]
+assert b["active"] == active and t and t[0]["full"], (active, b["active"], b["offset"], t)
+assert b["inWindow"], "the + is off the window"' "$(active_tab)"; }
+  bar ',"size":[520,360]' >/dev/null
+  local i
+  for i in $(seq 1 29); do
+    kanna open --window win-1 --name "of$i" --tab >/dev/null || return 1
+    check wait_for 5 shown || { bar; return 1; }
+  done
+  check test "$(win win-1 tabs | count)" == 30 || return 1
+  check python3 -c 'import json, sys
+b = json.loads(sys.argv[1])
+assert b["overflow"] and b["listShown"] and b["fades"] == [True, False], b
+assert len(b["list"]) == 30 and all(t["label"] >= 40 for t in b["tabs"]), b' "$(bar)" || return 1
+  bar ',"wheel":400' >/dev/null
+  check test "$(bar | field offset)" == 0 || return 1
+  local seen="" step
+  for step in $(seq 1 80); do
+    seen="$seen $(bar | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin)["tabs"] if t["full"]))')"
+    [[ "$(bar | python3 -c 'import json, sys; b = json.load(sys.stdin); print(b["offset"] >= b["maxOffset"])')" == True ]] && break
+    bar ',"wheel":-6' >/dev/null
+  done
+  check python3 -c 'import sys; assert len(set(sys.argv[1].split())) == 30, sorted(set(sys.argv[1].split()))' "$seen" || return 1
+  check test "$(bar | field fades)" == '[true, false]' || return 1
+  bar ',"pick":0' >/dev/null
+  check wait_for 5 eval '[[ "$(active_tab)" == "$(win win-1 tabs.0.id)" ]]' || return 1
+  check wait_for 5 shown || { bar; return 1; }
+  check test "$(bar | field fades)" == '[false, true]' || return 1
+  key "cmd+shift+["
+  check wait_for 5 eval '[[ "$(active_tab)" == "$(win win-1 tabs.29.id)" ]]' || return 1
+  check wait_for 5 shown || { bar; return 1; }
+  key "cmd+shift+]"
+  check wait_for 5 shown || { bar; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"tab\":\"$(win win-1 tabs.17.id)\"}}" >/dev/null
+  check wait_for 5 eval '[[ "$(active_tab)" == "$(win win-1 tabs.17.id)" ]]' || return 1
+  check wait_for 5 shown || { bar; return 1; }
+  bar ',"size":[380,360]' >/dev/null
+  check wait_for 5 shown || { bar; return 1; }
+  bar ',"size":[4000,360]' >/dev/null
+  check wait_for 5 shown || { bar; return 1; }
+  check test "$(bar | field overflow)" == False || { bar; return 1; }
+  check test "$(bar | field offset)" == 0 || return 1
+  bar ',"size":[520,360]' >/dev/null
+  local first last
+  first="$(win win-1 tabs.0.id)" last="$(win win-1 tabs.29.id)"
+  drag "{\"tab\":\"$first\",\"to\":{\"tab\":\"$last\"}}"
+  check test "$(win win-1 tabs.29.id)" == "$first" || { echo "$last_drag"; return 1; }
+  check wait_for 5 shown || { bar; return 1; }
+}
+
 scenario chrome_and_drops M4
 chrome_and_drops() {
   start_daemon && start_app || return 1

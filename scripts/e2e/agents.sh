@@ -73,7 +73,7 @@ print("running" if t.get("running") else "stopped" if t.get("folder") else "wait
   term="$(state_of "$id" | cut -d' ' -f2)"
   check wait_for 10 is "$term" status working || { echo "real_agent_messages: claude never showed as working"; kanna read "$term"; return 1; }
   said="$(in_repo task send "$id" "PEER_NOTE_ONE")"
-  [[ "$said" == *"it reads it at the next step of its turn" ]] || { echo "real_agent_messages: send said: $said"; return 1; }
+  [[ "$said" == "delivered, not read yet: "*" is mid-turn and reads it at its next step" ]] || { echo "real_agent_messages: send said: $said"; return 1; }
   check wait_for 5 shows "$term" "Message from @peer" || { echo "real_agent_messages: claude didn't show the message mid-turn"; kanna read "$term"; tail -5 "$out/daemon.log"; return 1; }
   list="$(in_repo task messages "$id")"
   [[ "$list" == *"waiting  PEER_NOTE_ONE"* ]] || { echo "real_agent_messages: mid-turn, task messages shows: $list"; return 1; }
@@ -107,7 +107,7 @@ print("running" if t.get("running") else "stopped" if t.get("folder") else "wait
   id="$(tid 4)"
   check wait_for 60 eval '[[ "$(heard "PLAIN_TURN codex")" -ge 1 ]]' || { echo "real_agent_messages: codex's first message didn't reach the mock model"; return 1; }
   term="$(state_of "$id" | cut -d' ' -f2)"
-  in_repo task send "$id" "PEER_NOTE_CODEX" | grep -q "gets it when its turn is over" || { echo "real_agent_messages: send to a busy codex didn't say it waits"; return 1; }
+  in_repo task send "$id" "PEER_NOTE_CODEX" | grep -q "^queued: .* has it in Codex's queue and reads it once its turn is over" || { echo "real_agent_messages: send to a busy codex didn't say it waits"; return 1; }
   check wait_for 40 shows "$term" "PEER_NOTE_CODEX" || { echo "real_agent_messages: codex didn't get its message"; kanna read "$term"; return 1; }
   check shows "$term" "Line 12 of a slow streamed answer" || { echo "real_agent_messages: the message cut codex's answer short"; kanna read "$term"; return 1; }
   check wait_for 15 eval '[[ "$(in_repo task messages "$id")" == *delivered* ]]' || { echo "real_agent_messages: codex's message left the queue but isn't delivered: $(in_repo task messages "$id")"; return 1; }
@@ -613,13 +613,13 @@ print("running" if t.get("running") else "stopped" if t.get("folder") else "wait
   local term; term="$(task_state $busy | cut -d' ' -f2)"
   check wait_for 10 is "$term" status working || { echo "agent_messaging: the task never showed as working"; kanna status explain "$term"; return 1; }
   local said; said="$(in_repo task send "$busy" "hello while busy")"
-  [[ "$said" == "queued for $(sid 1): it's working, so it gets it when its turn is over" ]] || { echo "agent_messaging: send said: $said"; return 1; }
+  [[ "$said" == "queued: $(sid 1) \"Busy\" has it in Codex's queue and reads it once its turn is over" ]] || { echo "agent_messaging: send said: $said"; return 1; }
   sleep 1
   check test "$(times "$term" "hello while busy")" -eq 0 || { echo "agent_messaging: the message was typed mid-turn"; kanna read "$term"; return 1; }
   check wait_for 15 shows "$term" "peer: \[message from user\] hello while busy" || { echo "agent_messaging: the busy task didn't get its message at its turn's end"; kanna read "$term"; return 1; }
   check wait_for 15 eval '[[ "$(task_state $busy)" == stopped* ]]' || { echo "agent_messaging: the task wasn't stopped after the turn its message started"; task_state "$busy"; return 1; }
   check test "$(times "$term" "peer: \[message from user\] hello while busy")" -eq 1 || { echo "agent_messaging: the message came more than once"; kanna read "$term"; return 1; }
-  [[ "$(in_repo task send "$busy" "wake up")" == *"it's stopped"* ]] || { echo "agent_messaging line $LINENO"; return 1; }
+  said="$(in_repo task send "$busy" "wake up")"; [[ "$said" == *"is stopped on the Shelf; it starts for it"* || "$said" == "queued: "*"Codex's queue"* ]] || { echo "agent_messaging line $LINENO: $said"; return 1; }
   check wait_for 15 eval '[[ "$(task_state $busy)" == running* ]]' || { echo "agent_messaging: a message didn't wake the stopped Shelf task"; task_state "$busy"; return 1; }
   term="$(task_state $busy | cut -d' ' -f2)"
   check wait_for 15 shows "$term" "peer: \[message from user\] wake up" || { echo "agent_messaging: the woken task didn't get its message"; kanna read "$term"; return 1; }
@@ -665,7 +665,7 @@ print("running" if t.get("running") else "stopped" if t.get("folder") else "wait
   ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/agy"
   in_repo task new "Agy" "work 1" --agent "$fake/agy" >/dev/null || { echo "agent_messaging line $LINENO"; return 1; }
   said="$(in_repo task send "$(tid 4)" "can you hear me")"
-  [[ "$said" == *$'\n'"warning: it waits: agy can't take messages: only claude and codex can" ]] || { echo "agent_messaging: send to an agy task said: $said"; return 1; }
+  [[ "$said" == "held: agy can't take messages: only claude and codex can" ]] || { echo "agent_messaging: send to an agy task said: $said"; return 1; }
   waits() { raw '{"id":1,"cmd":"debug.toasts"}' | python3 -c 'import json, sys
 print(" ".join(t["about"] + ":" + (t.get("detail") or "") for t in json.load(sys.stdin)["toasts"] if t["title"] == "Messages wait for Agy"))'; }
   check wait_for 15 eval '[[ "$(waits)" == "Agy:agy can'"'"'t take messages: only claude and codex can" ]]' || { echo "agent_messaging: the waiting message raised no toast about the agy task: $(waits)"; return 1; }
@@ -701,6 +701,50 @@ print(" ".join(t.get("detail") or "" for t in json.load(sys.stdin)["toasts"] if 
   check wait_for 20 eval '[[ "$(parkwaits)" == *"moved its conversation into background job "*", and no running Claude in "*" has it"* ]]' || { echo "agent_messaging: a parked claude with no job raised no toast: $(parkwaits)"; return 1; }
   check test "$(times "$pterm" "nobody home")" -eq 0 || { echo "agent_messaging: a parked claude's message went somewhere"; kanna read "$pterm"; return 1; }
   [[ "$(in_repo task messages "$parked")" == *"held       nobody home"*"moved its conversation into background job "* ]] || { echo "agent_messaging: task messages shows: $(in_repo task messages "$parked")"; return 1; }
+}
+
+scenario cross_project_messages M4
+cross_project_messages() {
+  start_daemon && start_app || { echo "cross_project_messages line $LINENO"; return 1; }
+  local stays="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/stays" tabo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/tabo" fake="$KANNA_STATE_DIR/agents"
+  mkdir -p "$stays" "$tabo" "$fake/bin" || { echo "cross_project_messages line $LINENO"; return 1; }
+  for repo in "$stays" "$tabo"; do git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m "first of ${repo##*/}" || { echo "cross_project_messages line $LINENO"; return 1; }; done
+  stays="$(cd "$stays" && pwd -P)"; tabo="$(cd "$tabo" && pwd -P)"
+  ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude" || { echo "cross_project_messages line $LINENO"; return 1; }
+  task_pane() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
+l = json.load(sys.stdin)
+print(next((t.get("held") or t.get("pane") or "-" for t in l["shelf"] + l["desk"] if t["id"] == sys.argv[1]), "-"))' "$1"; }
+  local said
+  joined() { kanna read "$1" | tr -d '\r\n' | grep -q -- "$2"; }
+  said="$(cd "$stays" && kanna task send planner:nowhere "hello" 2>&1)" && { echo "cross_project_messages: a message to an unknown project was taken: $said"; return 1; }
+  [[ "$said" == *"no project called nowhere on any of your machines"* ]] || { echo "cross_project_messages: send to an unknown project said: $said"; return 1; }
+  (cd "$stays" && kanna task new "Asker" "work 1" --agent "$fake/claude") >/dev/null || { echo "cross_project_messages line $LINENO"; return 1; }
+  local asker aterm; asker="$(tid 1)"
+  kanna task start "$asker" >/dev/null || { echo "cross_project_messages line $LINENO"; return 1; }
+  check wait_for 15 eval 'aterm="$(task_pane $asker)"; [[ "$aterm" == term-* ]]' || { echo "cross_project_messages: the asking task has no pane"; return 1; }
+  check wait_for 15 shows "$aterm" "mock-agent:" || { echo "cross_project_messages: the asking task's agent didn't start"; kanna read "$aterm"; return 1; }
+  (cd "$tabo" && kanna task new "Deployer" "just here") >/dev/null || { echo "cross_project_messages line $LINENO"; return 1; }
+  said="$(cd "$stays" && KANNA_TERMINAL="$aterm" kanna task send planner:tabo "deploy before you open" 2>&1)" || { echo "cross_project_messages: send with tabo's planner closed: $said"; return 1; }
+  [[ "$said" == "waiting: no planner is open for tabo"*"; it reads it when one opens" ]] || { echo "cross_project_messages: send with tabo's planner closed said: $said"; return 1; }
+  local opened planner; opened="$(cd / && kanna "$tabo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "cross_project_messages line $LINENO: $opened"; return 1; }
+  check wait_for 10 eval 'planner="$(raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"${BASH_REMATCH[1]}\"}}" | field lead)"; [[ "$planner" == term-* ]]' || { echo "cross_project_messages: tabo's Desk has no planner"; return 1; }
+  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
+  check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
+  kanna send "$planner" "$fake/claude --dangerously-skip-permissions" >/dev/null || { echo "cross_project_messages line $LINENO"; return 1; }
+  check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }
+  check wait_for 20 joined "$planner" "peer: \[message from $(sid 1) \"Asker\" in stays\] deploy before you open" || { echo "cross_project_messages: tabo's planner didn't get the message that waited for it, naming stays"; kanna read "$planner"; return 1; }
+  check wait_for 10 is "$planner" status idle || { echo "cross_project_messages: tabo's planner didn't go back to its prompt"; kanna read "$planner"; return 1; }
+  said="$(cd "$stays" && KANNA_TERMINAL="$aterm" kanna task send planner:tabo "deploy now" 2>&1)" || { echo "cross_project_messages: send to tabo's open planner: $said"; return 1; }
+  [[ "$said" == "delivered: tabo's planner has read it" ]] || { echo "cross_project_messages: send to tabo's idle planner said: $said"; return 1; }
+  check wait_for 10 joined "$planner" "peer: \[message from $(sid 1) \"Asker\" in stays\] deploy now" || { kanna read "$planner"; return 1; }
+  local mine theirs
+  mine="$(cd "$stays" && kanna task messages "$asker")"
+  [[ "$(grep -c "planner:tabo  delivered" <<<"$mine")" == 2 ]] || { echo "cross_project_messages: the sender's task messages: $mine"; return 1; }
+  theirs="$(cd "$tabo" && KANNA_TERMINAL="$planner" kanna task messages)"
+  [[ "$theirs" == *"$(sid 1) in stays"*"planner"*"delivered"*"deploy now"* ]] || { echo "cross_project_messages: tabo's task messages: $theirs"; return 1; }
+  said="$(cd "$tabo" && KANNA_TERMINAL="$planner" kanna task send "$asker" "deploying" 2>&1)" || { echo "cross_project_messages: the planner's answer: $said"; return 1; }
+  check wait_for 15 eval 'aterm="$(task_pane $asker)"; joined "$aterm" "peer: \[message from planner:tabo\] deploying"' || { echo "cross_project_messages: the asking task didn't get tabo's answer as planner:tabo"; kanna read "$aterm"; return 1; }
 }
 
 scenario parked_claude M4
