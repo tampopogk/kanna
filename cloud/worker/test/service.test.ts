@@ -330,6 +330,12 @@ describe("linking a machine with no app", () => {
 		expect((await linux.call("POST", "/v1/link/poll")).body.status).toBe("pending");
 
 		const mine = new Browser();
+		const blank = await (await mine.go("GET", "/link")).text();
+		expect(blank).toContain("Type the code the device shows");
+		const filled = await (await mine.go("GET", `/link?code=${opened.body.code}`)).text();
+		expect(filled).toContain(`value="${opened.body.code}"`);
+		expect(filled).toContain("Check this is the code your device shows");
+		expect(filled).not.toContain("Type the code");
 		const shown = await mine.go("POST", "/link", {
 			code: opened.body.code.toLowerCase().replace("-", " "),
 		});

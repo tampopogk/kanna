@@ -157,7 +157,7 @@ export function enterCode(code: string, problem: string | null): Response {
 	return page(
 		"Add a device",
 		`<h1>Add a device to Kanna Cloud</h1>
-<p class="muted">Type the code the device shows. It came from <code>kanna cloud join</code> on that device.</p>
+<p class="muted">${code && !problem ? "Check this is the code your device shows, then continue." : "Type the code the device shows: Kanna's Machines page, or <code>kanna cloud join</code>, shows it."}</p>
 ${problem ? `<p class="bad">${escape(problem)}</p>` : ""}
 <form method="post" action="/link"><input type="text" name="code" value="${escape(code)}" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus><button class="primary" type="submit">Continue</button></form>`,
 		problem ? 400 : 200,
