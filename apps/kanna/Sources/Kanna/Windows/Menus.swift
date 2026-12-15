@@ -94,8 +94,8 @@ extension AppController {
             ("Close Pane", #selector(closeFocusedPane), "close_surface", .cmd("w")),
             nil,
             ("Open URL…", #selector(openURL), nil, .cmd("l")),
-            ("Back", #selector(goBack), nil, nil),
-            ("Forward", #selector(goForward), nil, nil),
+            ("Back", #selector(goBack), nil, .ctrlCmd(String(UnicodeScalar(NSLeftArrowFunctionKey)!))),
+            ("Forward", #selector(goForward), nil, .ctrlCmd(String(UnicodeScalar(NSRightArrowFunctionKey)!))),
             ("Reload", #selector(reloadPane), nil, .cmd("r")),
             ("Comments", #selector(toggleComments), nil, nil),
             ("Home", #selector(pressHome), nil, .shiftCmd("h")),
@@ -303,7 +303,8 @@ extension AppController {
         case #selector(toggleComments):
             item.state = commentsOn(pane) ? .on : .off
             return commentsOn(pane) || takesComments(pane)
-        case #selector(goBack), #selector(goForward): return contents.web(pane) != nil || contents.markdown(pane) != nil || contents.code(pane) != nil
+        case #selector(goBack): return contents.canGo(back: true, in: pane)
+        case #selector(goForward): return contents.canGo(back: false, in: pane)
         case #selector(nextPane), #selector(previousPane), #selector(toggleZoom):
             return focusedPane != nil
         case #selector(movePaneToNewWindow): return focusedPane.map { !frozen($0) && !fixed($0) } ?? false

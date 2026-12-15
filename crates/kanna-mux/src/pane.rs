@@ -62,8 +62,25 @@ impl PaneState {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
-    pub back: Vec<String>,
-    pub forward: Vec<String>,
+    pub back: Vec<Visit>,
+    pub forward: Vec<Visit>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub kind: PaneType,
+    pub at: String,
+}
+
+impl History {
+    pub fn record(&self, out: &mut Map) {
+        if !self.back.is_empty() {
+            out.insert("back".into(), Value::Bool(true));
+        }
+        if !self.forward.is_empty() {
+            out.insert("forward".into(), Value::Bool(true));
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,6 +334,9 @@ impl Pane {
         out.insert("name".into(), opt(self.name.as_deref()));
         out.insert("type".into(), self.kind.as_str().into());
         out.insert("state".into(), self.state.as_str().into());
+        if let Some(history) = &self.history {
+            history.record(&mut out);
+        }
         match self.kind {
             PaneType::Term => {
                 out.insert("terminal".into(), opt(self.terminal.as_deref()));
