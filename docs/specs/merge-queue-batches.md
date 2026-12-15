@@ -2,13 +2,13 @@
 
 **Status:** proposed, for review before building · **Part of:** [merge queue](merge-queue.md) · **Builds on:** [Kojo](kojo.md), [default merge-queue pipeline](merge-queue-pipeline.md), [run fan-out](run-fan-out.md), [pipeline metrics](pipeline-metrics.md) · **Agrees with:** [merge queue across machines](merge-queue-machines.md) (proposed on `merge-queue-one-machine`: `lands`, a stage's `on`) · **Mockup:** [`references/mockups/merge-queue-batches.html`](../../references/mockups/merge-queue-batches.html)
 
-The queue merges every waiting entry, in order, into one **candidate** on top of main, each with its own merge commit, and tests the tip once. If it passes, main moves to the tip and every task lands. If it fails because of the batch, the queue searches the chain of merge commits by halves: a half that passes lands at once, and the search goes on in the half that fails, down to the one task that breaks. That task goes back to the Shelf with the reason and the rest land.
+The queue merges every waiting entry, in order, into one **candidate** on top of main, each with its own merge commit, and tests the tip once. If it passes, main moves to the tip and every task lands. If it fails, the project's pipeline says what happens, in Kojo: its judge, an agent, reads the failures and the entries' diffs and can **put an entry back**, so the rest are tested without it; when it can't tell whose failure it is, the pipeline narrows by halves. The task that breaks goes back to the Shelf with the reason, only once a test has passed without it, and the rest land.
 
 ![The Merge queue tab: a batch of 8 under one test, three entries waiting for the next batch](merge-queue-batches.png)
 
 ## Contents
 
-[1. Why](#1-why) · 2. [How others do it](#2-how-others-do-it) · 3. [A batch in Kojo](#3-a-batch-in-kojo) · 4. [Building the candidate](#4-building-the-candidate) · 5. [The test, main's failures and the judge](#5-the-test-mains-failures-and-the-judge) · 6. [The search](#6-the-search) · 7. [Joining, take out, needs you](#7-joining-take-out-needs-you) · 8. [Several tests at once](#8-several-tests-at-once) · 9. [What you see](#9-what-you-see) · 10. [Restarts](#10-restarts) · 11. [How it's built](#11-how-its-built) · 12. [Cost and open questions](#12-cost-and-open-questions) · 13. [Tests](#13-tests) · 14. [Rejected, and later](#14-rejected-and-later) · 15. [Glossary](#15-glossary)
+[1. Why](#1-why) · [2. How others do it](#2-how-others-do-it) · [3. The pipeline](#3-the-pipeline) · [4. Building the candidate](#4-building-the-candidate) · [5. The test and main's failures](#5-the-test-and-mains-failures) · [6. The judge](#6-the-judge) · [7. Settle](#7-settle) · [8. Joining, take out, needs you](#8-joining-take-out-needs-you) · [9. Several tests at once](#9-several-tests-at-once) · [10. What you see](#10-what-you-see) · [11. Restarts](#11-restarts) · [12. How it's built](#12-how-its-built) · [13. Cost and open questions](#13-cost-and-open-questions) · [14. Tests](#14-tests) · [15. Rejected, and later](#15-rejected-and-later) · [16. Glossary](#16-glossary)
 
 ## 1. Why
 
@@ -26,19 +26,19 @@ Almost no entry breaks the tests, so one test for 8 entries passes almost every 
 
 | System | What it does | Kanna takes |
 |---|---|---|
-| [bors-ng](https://github.com/bors-ng/bors-ng/blob/master/README.md) | One batch runs while the next gathers. A failed batch is [split in two](https://github.com/bors-ng/bors-ng/blob/master/lib/worker/batcher/divider.ex) and both halves queued; a batch of one that fails goes back to its author. `max_batch_size` | the gathering batch, the cap, the halving |
-| [Homu rollups](https://forge.rust-lang.org/release/rollups.html) (rust-lang) | A person collects approved PRs into a rollup; each keeps its own `Rollup merge of #N` commit. A PR that conflicts is left out. A failed rollup is searched by hand | a merge commit per task inside the batch; a conflicting entry left for the next |
-| [GitLab merge trains](https://docs.gitlab.com/ci/pipelines/merge_trains/) | Each MR is tested on the result of those ahead. A failing MR is removed and the pipelines behind it start again | every tested commit is main plus the entries ahead, so what passes can land as it is |
-| [Zuul](https://zuul-ci.org/docs/zuul/latest/gating.html) | Tests a chain of changes at once assuming each passes; changes behind a failure are retested without it | the chain; entries behind the culprit merge again without it |
-| [GitHub merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) | Maximum group size, build concurrency; a failing PR is removed and the branch rebuilt for those behind. No search | the group size as the owner's setting |
-| [Mergify](https://docs.mergify.com/merge-queue/batches) | Splits a failed batch, testing `[1,2]` and `[1,2,3]` side by side when it has the checks to spare | prefixes as the halves; more than one at once ([8](#8-several-tests-at-once)) |
-| [Chromium CQ](https://chromium.googlesource.com/chromium/src/+/main/docs/infra/cq.md) | Reruns a failing suite without the change; a failure that also fails there is ignored | main's failures at the batch's base, given to the judge ([5](#5-the-test-mains-failures-and-the-judge)) |
+| [bors-ng](https://github.com/bors-ng/bors-ng/blob/master/README.md) | One batch runs while the next gathers. A failed batch is [split in two](https://github.com/bors-ng/bors-ng/blob/master/lib/worker/batcher/divider.ex) and both halves queued; a batch of one that fails goes back to its author. `max_batch_size` | the gathering batch, the cap, halving as the fallback |
+| [Homu rollups](https://forge.rust-lang.org/release/rollups.html) (rust-lang) | A person collects approved PRs into a rollup; each keeps its own `Rollup merge of #N` commit. When one fails, the person reads the logs, takes the offending PR out and makes the rollup again | a merge commit per task; reading the logs to take one entry out, done by the judge |
+| [GitLab merge trains](https://docs.gitlab.com/ci/pipelines/merge_trains/) | Each MR is tested on the result of those ahead. A failing MR is removed and the pipelines behind it start again | every tested commit is main plus entries in order, so what passes can land as it is |
+| [Zuul](https://zuul-ci.org/docs/zuul/latest/gating.html) | Tests a chain of changes assuming each passes; changes behind a failure are retested without it | the chain; entries behind one put back merge again without it |
+| [GitHub merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) | Maximum group size, build concurrency; a failing PR is removed and the branch rebuilt. No search | the group size as the owner's setting |
+| [Mergify](https://docs.mergify.com/merge-queue/batches) | Splits a failed batch, testing `[1,2]` and `[1,2,3]` side by side when it has checks to spare | prefixes as the halves; more than one at once ([9](#9-several-tests-at-once)) |
+| [Chromium CQ](https://chromium.googlesource.com/chromium/src/+/main/docs/infra/cq.md) | Reruns a failing suite without the change; a failure that also fails there is ignored | main's failures at the batch's base, given to the judge ([5](#5-the-test-and-mains-failures)) |
 
-Group testing gives the size: with a share p of entries bad, the best batch is about 1/√p ([Dorfman](https://arxiv.org/abs/0710.5495)), and one bad entry among n is found in ⌈log₂ n⌉ more tests ([binary splitting](https://arxiv.org/abs/1902.06002)). At p of 1 to 3%, that is 6 to 10.
+None of them has an agent in the loop: a failure is searched blind, or by a person. Group testing gives the size: with a share p of entries bad, the best batch is about 1/√p ([Dorfman](https://arxiv.org/abs/0710.5495)), 6 to 10 at 1 to 3%, and blind halving finds one bad entry among n in ⌈log₂ n⌉ more tests ([binary splitting](https://arxiv.org/abs/1902.06002)).
 
-## 3. A batch in Kojo
+## 3. The pipeline
 
-The project's `merge-queue.kojo` says how many entries share a test and which stages run for each entry. This repo's file:
+Everything a batch does is in the project's `merge-queue.kojo`. This repo's file:
 
 ```
 batch   = 8
@@ -46,160 +46,196 @@ merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" ea
 resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
 test    = run scripts/merge-test.sh label "testing"
 judge   = agent prompt merge-judge verdict label "judging a failure"
+settle  = settle by halves label "narrowing"
+
 merge   -[pass]-> test
 merge   -[fail]-> resolve
 resolve -[pass]-> test
-test    -[pass]-> done
+test    -[pass]-> settle
 test    -[fail]-> judge
-judge   -[pass]-> done
+judge   -> settle
+settle  -[fail, max 5]-> merge
+settle  -> done
 ```
 
 - **`batch = N`** (merge-queue pipelines only, 1 to 32): a run takes up to N entries. Without the line a run takes one entry, as today, and nothing below applies.
-- **`each entry`** on a stage: it runs once for each of the batch's entries, in queue order, in the run's worktree, with that entry's `KANNA_MERGE_HEAD` and `KANNA_MERGE_MESSAGE`. `each STAGE.KEY` runs its instances side by side in worktrees of their own ([run fan-out](run-fan-out.md)); these run one after another in one worktree, since each merge stands on the one before.
-- **Arrows between `each entry` stages** are followed for one entry. An arrow from one to a stage without `each entry` means that entry is in the candidate: the run goes to the next entry, and takes the arrow after the last.
-- **The other stages** run once for the candidate, with `KANNA_MERGE_BASE` (main as the batch found it) and `KANNA_MERGE_ENTRIES`, a file listing each entry's task, branch, head and merge commit.
-- **Checked:** with `batch`, at least one stage has `each entry`, and no arrow leads from a candidate stage to an `each entry` stage.
-- **Machines:** `lands` and each stage's `on` are [merge queue across machines](merge-queue-machines.md)'s and mean the same here: `each entry` stages run where the queue lands, and the candidate's stages run where their `on` says. `batch = 8, 2 at once` is [8](#8-several-tests-at-once).
+- **`each entry`** on a stage: it runs once for each entry of the candidate, in queue order, in the run's worktree, with that entry's `KANNA_MERGE_HEAD` and `KANNA_MERGE_MESSAGE`; an entry whose merge is already in the worktree's history is skipped. `each STAGE.KEY` runs its instances side by side in worktrees of their own ([run fan-out](run-fan-out.md)); these run one after another in one worktree, since each merge stands on the one before. Arrows between `each entry` stages are followed for one entry; an arrow from one to another stage is taken after the last entry.
+- **`NAME = settle [by halves]`** (a stage kind, run by the daemon like fan-out's `merge`): takes the verdict of the stage before it as the verdict on the candidate, lands a candidate that passed, and sets up the next one to test ([7](#7-settle)). It passes when the batch is settled and fails while there is more to test, so its `fail` arrow is the loop and that arrow's `max` bounds the tests a batch may spend.
+- **The owner's choices:** drop `by halves` and only the judge narrows; drop the judge and halving does it all; drop `settle` and a batch lands whole or, on a failure, its entries run one at a time.
+- **Machines:** `lands` and each stage's `on` are [merge queue across machines](merge-queue-machines.md)'s and mean the same here: `each entry` stages and `settle` run where the queue lands, the others where their `on` says.
 
 ## 4. Building the candidate
 
-A batch is the entries waiting when the queue is free, oldest first, up to N. The run starts on `queue/batch-ID` at main's head M0 and takes each entry through the `each entry` stages. A clean merge is one commit; a resolved conflict is that entry's merge commit, as [today](merge-queue-pipeline.md#5-what-a-resolution-lands). The chain's first-parent history is what main gets, so Stats and `Fixes:` trailers still find each task's landing.
+A batch is the entries waiting when the queue is free, oldest first, up to N. The run starts on `queue/batch-ID` at main's head M0. A clean merge is one commit; a resolved conflict is that entry's merge commit, as [today](merge-queue-pipeline.md#5-what-a-resolution-lands). The chain's first-parent history is what main gets, so Stats and `Fixes:` trailers still find each task's landing.
 
 An entry that conflicts (git's `merge-tree` against M0 says with what):
 
-| It conflicts with | The pipeline's resolver passes | It fails, or the pipeline has none |
+| It conflicts with | The resolver passes | It fails, or the pipeline has none |
 |---|---|---|
 | main at M0 | in the candidate, `resolved` | handed back, as today |
-| only entries ahead of it in the batch | in the candidate, `resolved` | dropped to the next batch, first in line; no message. There it merges onto a main that holds those entries, and the row above applies |
+| only entries ahead of it in the batch | in the candidate, `resolved` | dropped to the next batch, first in line, with no message. There it merges onto a main that holds those entries, and the row above applies |
 
-An entry that leaves the batch has its merge undone (the worktree reset to the candidate before it), and the run goes on with the next. A batch left with no entries ends.
+An entry that leaves has its merge undone (the worktree reset to the candidate before it), and the run goes on with the next.
 
-## 5. The test, main's failures and the judge
+## 5. The test and main's failures
 
-The candidate's stages run once on the tip. A pass lands everything: main fast-forwards to the tip, and each task is Done.
+The stages without `each entry` run once on the candidate's tip, with `KANNA_MERGE_BASE` (M0) and `KANNA_MERGE_ENTRIES`, a file listing each entry's task, branch, head, merge commit and state.
 
 **Every test is recorded by commit:** the commit, the stage, its verdict, its failure lines ([Kojo §4](kojo.md#4-arrows), the lines `progress` compares) and its log. Main at M0 is almost always a commit the queue tested, since the last candidate landed there, so main's failures are known without a test. When M0 has no record (the first batch, a merge by hand, a pull) and the candidate fails, the queue first runs the same stage at M0, labelled `testing main`.
 
-When the candidate's test fails, the pipeline's arrow decides, here the judge. Its prompt lists the entries, the lines failing on the candidate, those failing at M0 too, and the new ones, with both logs. It reports `pass` when no failure is the batch's, and everything lands; `fail` starts the search. A failure no task caused is on main's list, so the judge passes it and nothing is searched.
+## 6. The judge
 
-![The judge at work on a batch: one new failure, four that fail on main too](merge-queue-batches-judging.png)
+When a candidate's test fails, the judge's prompt lists the entries, the lines failing on the candidate, those failing at M0 too and the new ones, both logs, and every candidate of this batch tested so far with its verdict. It reports `pass` when no failure is the batch's: a failure no task caused is on main's list, and nothing is narrowed. Before reporting `fail` it may say what to test next:
 
-## 6. The search
+| Command | Does |
+|---|---|
+| `kanna queue putback TASK "WHY"` | the next candidate is this one without that entry; WHY is kept as the reason, for the task if it is handed back |
+| `kanna queue pick TASK…` | the next candidate is only those entries, in queue order, on main; the others are set aside |
+| `kanna queue batch` | prints the batch: entries, their states, candidates tested |
 
-Each commit of the chain is main plus the entries up to it, so testing "the first 4" is checking out the 4th merge commit and running the candidate's stages there. The pipeline is the oracle at every step: the test, and on a failure the judge, which also gets the answer that failed the batch. A prefix that passes lands at once. The queue halves the entries between the last prefix that passed and the first that failed until they are neighbours; the entry between them is the one.
+![The judge finds the one new failure in a line only the 6th entry changed, and puts it back](merge-queue-batches-judging.png)
+
+- **The agent proposes, the tests decide:** neither command lands or hands back anything. An entry is handed back only by [settle's rule](#7-settle), after a candidate without it has passed.
+- **A wrong guess** costs one test: the candidate without that entry fails too, the entry is set aside unblamed, and the judge, now with two results, or halving goes on.
+- **Accepted only** from an agent stage of the batch's run, while a failed candidate waits for `settle`.
+
+## 7. Settle
+
+`settle` records the candidate's verdict, then applies one rule. The **suspects** are the entries of the smallest candidate that failed, less those that have landed since.
+
+| The candidate | `settle` |
+|---|---|
+| passed | lands it: main fast-forwards to its tip, its entries are Done |
+| failed, and the judge chose the next candidate | sets that up |
+| failed, the judge chose none, `by halves` | sets up main plus the first half of the suspects, a prefix of the chain already built |
+| after either, one suspect is left | hands it back: a candidate failed with it and passed without it, or it failed alone on main. Its reason is the judge's. Everything else not landed returns to the head of the line. Settled |
+| passed, and several suspects are left | the first half of the suspects is next; without `by halves`, they return to the line to run one at a time |
+
+Setting up a candidate resets the worktree to the longest part of the chain it shares and leaves the `each entry` stages to merge the rest, which is why the loop's arrow leads to `merge`. When the loop's `max` is spent, what is left returns to the line to run one at a time.
 
 ```mermaid
 flowchart TD
-    A["test all 8: fails, the judge says it's the batch's<br/>it is one of 1 to 8"] --> B["test the first 4: passes<br/>1 to 4 land, main moves · it is one of 5 to 8"]
-    B --> C["test the first 6: fails<br/>it is 5 or 6"]
-    C --> D["test the first 5: passes<br/>5 lands · it is 6"]
-    D --> E["6 goes back to the Shelf with the reason"]
-    D --> F["7 and 8 head the next batch,<br/>merged again without 6, with the entries that joined"]
+    A["test all 8: fails"] --> J{"judge: whose failure?"}
+    J -->|"main's, or a flake"| L["all 8 land"]
+    J -->|"the 6th's: putback"| P["test 7 without the 6th: passes"]
+    P --> PL["7 land, the 6th goes back to the Shelf<br/>with the judge's reason · 2 tests"]
+    J -->|"the batch's, it can't tell whose"| H1["by halves: test the first 4: passes<br/>1 to 4 land · suspects 5 to 8"]
+    H1 --> H2["test the first 6: fails<br/>suspects 5 and 6"]
+    H2 --> H3["test the first 5: passes · the 5th lands"]
+    H3 --> HL["the 6th goes back to the Shelf,<br/>7 and 8 head the next batch · 4 tests"]
 ```
 
-Four tests settle the batch of 8 and a fifth lands the rest; one at a time, 8 entries are 8 tests. A second bad entry behind the first is found by the next batch's search.
+| The judge put the 6th back; 7 are tested without it | They pass: 7 land, the 6th is back on the Shelf |
+|---|---|
+| ![The candidate without the 6th entry under test](merge-queue-batches-putback.png) | ![7 landed, the 6th handed back, the next batch testing](merge-queue-batches-found.png) |
 
-![The search under way: the first 4 landed, the first 6 under test](merge-queue-batches-search.png)
+![By halves, when the judge can't tell: the first 4 landed, the first 6 under test](merge-queue-batches-search.png)
 
-![The one that breaks is back on the Shelf, the 5th landed, and the 7th and 8th head the next batch](merge-queue-batches-found.png)
-
-## 7. Joining, take out, needs you
+## 8. Joining, take out, needs you
 
 - **A task merged while a batch runs** waits for the next batch, in line. The candidate under test doesn't change.
-- **Take out** of an entry in the batch stops the test: the entries ahead of it keep their merges, those behind merge again, and the test starts over. Take out of a waiting entry changes nothing else.
+- **Take out** of an entry in the candidate stops the test: the entries behind it merge again and the test starts over. Take out of a waiting or set-aside entry changes nothing else.
 - **A stage that needs you** pauses the batch, as it pauses an entry [today](merge-queue.md#41-an-entry-that-needs-you).
 - **Main moving under the batch** (a merge by hand) rebuilds the candidate on the new main, up to 3 times.
 - **A stacked task** is still refused until its base lands.
 
-## 8. Several tests at once
+## 9. Several tests at once
 
-`batch = 8, 2 at once` lets two commits be under test together, each on a different machine among those the test stage's `on` names, each in that machine's warm queue worktree. Two tests on one machine are never worth it: on 3 Dec a test stage beside task builds took 26 m 38 s against its usual 5, and timing tests failed.
+`batch = 8, 2 at once` lets two candidates be under test together, each on a different machine among those the test stage's `on` names, in that machine's warm queue worktree. Two tests on one machine are never worth it: on 3 Dec a test stage beside task builds took 26 m 38 s against its usual 5, and timing tests failed.
 
 | When | The spare machine tests | Worth it |
 |---|---|---|
-| a search is under way | a second prefix, so each round cuts the suspects to a third | always: a round is 30 minutes, and 8 entries take 2 rounds where one machine takes 3 |
-| a batch is under test and entries wait | the next batch, merged on top of this candidate; kept only if this one passes whole | while batches nearly always pass, as measured; pointless when they often fail |
+| narrowing by halves | a second prefix, so each round cuts the suspects to a third | always: 8 entries take 2 rounds of 30 minutes where one machine takes 3 |
+| the judge put an entry back | that entry alone on main, so the blame is checked from both sides in one round | when the judge's guesses are often wrong |
+| a batch is under test and entries wait | the next batch, merged on top of this candidate; kept only if this one passes whole | while batches nearly always pass, as measured |
 
-It needs [merge queue across machines](merge-queue-machines.md) and is built after it. `2 at once` with a test stage that can reach one machine is refused by `kanna pipeline check`.
+It needs [merge queue across machines](merge-queue-machines.md) and is built after it.
 
-## 9. What you see
+## 10. What you see
 
-- **Merge queue tab:** the batch is one group: its state, the chain with each entry's place, the tests so far, then its entries. Under it the next batch's entries, then Recent, where each entry says which batch it was in. Picking the batch or any of its entries shows the test's terminal; an ended entry shows its batch's output. The tab counts every entry not yet landed or handed back.
-- **`kanna task list`, `kanna queue list`:** an entry says `in the batch`, its place and, during a search, how many it could be; `queue list` adds each test of the batch with its commit and verdict.
+- **Merge queue tab:** the batch is one group: what it is doing, the chain with each entry's place, the candidates tested so far, then its entries, each saying whether it is in the candidate, set aside, put back by the judge, or one of how many it could be. Under it the next batch's entries, then Recent, where each entry says which batch it was in. Picking the batch or one of its entries shows the running stage's terminal, the judge's included; an ended entry shows its batch's output. The tab counts every entry not yet landed or handed back.
+- **`kanna task list`, `kanna queue list`:** an entry says `in the batch`, its place and its state there; `queue list` adds each candidate tested, with its commit and verdict.
 
-![kanna task list and kanna queue list during a search](merge-queue-batches-list.png)
+![kanna task list and kanna queue list while a batch narrows by halves](merge-queue-batches-list.png)
 
-- **The task that breaks** gets the queue's message as [today](merge-queue.md#4-failure), with which batch, what landed without it, the judge's answer and the log of the test on its own merge. No other task's agent is told anything.
+- **The task that breaks** gets the queue's message as [today](merge-queue.md#4-failure), with the batch, the judge's reason, which candidate passed without it, and the log of the test with it. No other task's agent is told anything.
 
 ![The agent of the task that broke the batch, resumed with the queue's message](merge-queue-batches-culprit.png)
 
 - **The planner** hears one Desk news line for each group that lands, and one for the task handed back.
-- **Phone:** the Merging group heads with the batch's state; each row says its batch and, in a search, how many it could be.
-- **Stats:** a run is a batch. Its row gains tasks, test runs and its outcome by count. Pipelines compares revisions by each task's time from `kanna task merge` to main, and by test runs a task, so the revision that turns batches on reads against the one before. A run's time to land is to its last landing.
+- **Phone:** the Merging group heads with what the batch is doing; each row says its batch and its state there.
+- **Stats:** a run is a batch. Its row gains tasks, test runs and its outcome by count. Pipelines compares revisions by each task's time from `kanna task merge` to main and by test runs a task, so the revision that turns batches on reads against the one before. A run's time to land is to its last landing.
 
 | Phone | Stats |
 |---|---|
-| ![The phone's Merging group during a search](merge-queue-batches-phone.png) | ![Stats: merge-queue runs as batches](merge-queue-batches-stats.png) |
+| ![The phone's Merging group while a batch narrows](merge-queue-batches-phone.png) | ![Stats: merge-queue runs as batches](merge-queue-batches-stats.png) |
 
-## 10. Restarts
+## 11. Restarts
 
-Every decision is read from what is stored: the batch's row, the chain in git, and the tests by commit.
+Every decision is read from what is stored: the batch's row (each entry's state, the judge's choice and reason), the chain in git, and the tests by commit.
 
 | The daemon restarts while | Then |
 |---|---|
-| an entry merges or resolves | the run carries on; a resolver's terminal is the keeper's. A merge left half done with no stage running is aborted and that entry's stages run again |
-| a test runs, of the candidate, of main or of a prefix | it carries on in the keeper; if the keeper is lost too, it runs again on the same commit |
-| between tests of a search | the bounds are read from the tests by commit: the longest prefix that passed, the shortest that failed. No commit is tested twice |
-| a prefix lands | landing runs again: a fast-forward to a commit that passed, from a main that is its ancestor, and each task Done once |
+| an entry merges or resolves | the run carries on; an agent's terminal is the keeper's. A merge left half done with no stage running is aborted and that entry's stages run again |
+| a test runs | it carries on in the keeper; if the keeper is lost too, it runs again on the same commit |
+| the judge works | its session carries on. A `putback` or `pick` it already made is in the batch's row; one it hadn't made is lost with nothing changed |
+| `settle` runs | it runs again: the suspects are worked out from the tests by commit, a candidate already recorded isn't tested twice, and landing is a fast-forward to a commit that passed |
 
-## 11. How it's built
+## 12. How it's built
 
-- **`kanna-pipe`:** the `batch` line, `each entry`, the checks.
-- **`runs.rs`:** `each entry` as a step whose visits run in turn in the run's worktree, `instance` the entry's branch; a search step is a visit of the candidate's stages with `instance` `first-4` and `start` the prefix's commit.
-- **`queue.rs`:** a `merge_batches` table (repo, M0, run, state, and a doc with the entries in order, each one's merge commit and how it left) and `queue_tests` (repo, commit, stage, verdict, failure lines, log, when), kept for main's last 30 landings. `merge_queue` rows stay one per task, each naming its batch. The search is a function of the two tables.
-- **Prompts:** `merge-judge` for a batch, and for a prefix; the failure message for the task that breaks.
-- **Default pipeline:** gains `batch = 8` and `each entry` ([12](#12-cost-and-open-questions)).
+- **`kanna-pipe`:** the `batch` line, `each entry`, the `settle` kind, their checks (`settle` only with `batch`; no arrow from a candidate stage to an `each entry` stage but `settle`'s).
+- **`runs.rs`:** `each entry` as a step whose visits run in turn in the run's worktree, `instance` the entry's branch; `settle` as a visit the daemon runs with no terminal.
+- **`queue.rs`:** `merge_batches` (repo, M0, run, state, and a doc with the entries in order, each one's state, merge commit and reason) and `queue_tests` (repo, commit, stage, verdict, failure lines, log, when), kept for main's last 30 landings. `merge_queue` rows stay one per task, each naming its batch. The suspects and the next candidate are a function of the two tables. `queue putback`, `pick` and `batch` are socket actions that write the batch's row.
+- **Prompts:** `merge-judge` for a batch, with the two commands; the message for the task handed back.
+- **Default pipeline:** gains `batch = 8`, `each entry` and `settle by halves` ([13](#13-cost-and-open-questions)).
 
-## 12. Cost and open questions
+## 13. Cost and open questions
 
-- **A new construct in Kojo** (`batch`, `each entry`), a second table, and the queue's hardest state so far. One at a time needed none of it.
-- **A failing task hears later:** up to 4 tests after the batch starts, about 2 hours, against about 40 minutes when it's first in line today.
-- **A judge at each failing step** while main's tests are flaky: up to 4 sessions for a bad batch. Matching failure lines in the daemon instead would save them and was rejected ([14](#14-rejected-and-later)). Once "The merge queue's tests stop failing on unrelated merges" lands, most steps pass or fail on the exit code alone.
-- **Build order:** the language; a batch that lands whole or, on a blamed failure, falls back to one entry at a time; the search; the tests by commit and `testing main`; the tab, CLI, phone and Stats; several at once after the machines spec.
+- **Three additions to Kojo** (`batch`, `each entry`, `settle`), two queue commands, a second table, and the queue's hardest state so far.
+- **The path isn't the same twice:** two runs of one bad batch may test different candidates. They end on the same kind of proof, a candidate that fails with the entry and one that passes without it.
+- **A judge session at each failing candidate,** up to 6 for a bad batch. That is where the reason comes from; once "The merge queue's tests stop failing on unrelated merges" lands, a candidate that passes needs none.
+- **A failing task hears later:** after 2 tests when the judge is right, about an hour, and up to 6, against about 40 minutes when it's first in line today.
+- **Build order:** the language; a batch that lands whole or falls back to one at a time; `settle by halves`; the tests by commit and `testing main`; the judge's `putback` and `pick`; the tab, CLI, phone and Stats; several at once after the machines spec.
 
-To settle: the size for this repo (8 proposed); whether the default pipeline batches too (proposed: yes); whether this is built before or after [merge queue across machines](merge-queue-machines.md) (proposed: before, on one machine, since it cuts the wait most).
+To settle: the size for this repo (8 proposed); whether the default pipeline batches too (proposed: yes); whether this is built before [merge queue across machines](merge-queue-machines.md) (proposed: yes, on one machine).
 
-## 13. Tests
+## 14. Tests
 
-e2e `merge_queue_batches`, on the mock repo with `batch = 4` and the mock judge:
+e2e `merge_queue_batches`, on the mock repo with `batch = 4`, `settle by halves` and a judge written in shell:
 
 1. Four passing entries land on one test, main's first-parent history holding four merge commits with their messages.
 2. An entry that joins mid-test waits and is in the next batch.
 3. With `known-broken` on main and no record for M0, a failing candidate runs `testing main` once, the judge passes it, and all land; the next batch runs no test of main.
-4. A batch whose 3rd entry has `broken`: the first 2 land after one more test, the 3rd is `merge-failed` with the judge's line and the batch in its message, the 4th lands in the next batch; 3 tests in the first run.
-5. An entry that conflicts only with one ahead of it and whose resolver fails is first in the next batch; one that conflicts with main is handed back.
-6. The daemon restarted during the candidate's test, and again between two search steps: the same outcome, no commit tested twice.
-7. Take out of the 2nd entry mid-test: the test restarts on 3 entries.
-8. The tab shows the batch, its chain and tests; `kanna queue list --json` has the batch and its tests.
+4. The 3rd entry has `broken` and the judge puts it back: the other 3 land after one more test, and the 3rd is `merge-failed` with the judge's reason and the batch in its message.
+5. The judge puts back the wrong entry: the candidate without it fails, it is set aside unblamed, halving finds the 3rd, and the wrongly put back entry returns to the line and lands in the next batch.
+6. The judge chooses nothing: halving alone finds the 3rd in 3 tests; the 4th lands in the next batch.
+7. `putback` from outside the batch's run, or after the judge reported, is refused.
+8. An entry that conflicts only with one ahead of it and whose resolver fails is first in the next batch; one that conflicts with main is handed back.
+9. The daemon restarted during a test, after the judge's `putback` and before `settle`, and between two candidates: the same outcome, no commit tested twice.
+10. The loop's `max` spent: what is left runs one at a time.
+11. The tab shows the batch, its chain, its candidates and the judge's terminal; `kanna queue list --json` has the batch and its tests.
 
-Units: `kanna-pipe` for `batch` and `each entry`; `queue::` for the search's next commit from any set of recorded tests, the conflict table, and landing only recorded passes.
+Units: `kanna-pipe` for `batch`, `each entry` and `settle`; `queue::` for the suspects and the next candidate from any set of recorded tests and choices, the conflict table, and handing back only with a passing candidate.
 
-## 14. Rejected, and later
+## 15. Rejected, and later
 
-- **Halves tested apart** (the second half on main alone, as bors queues it): what passes isn't what would land, since the second half lands on top of the first. Prefixes are the same halves and each is a commit main can move to.
+- **The search as the queue's fixed behaviour,** as first drafted here: the owner describes the queue in Kojo, and a fixed search left no place for the judge to act.
+- **`run kanna queue good` and `bad` as plain stages:** the loop needs "more to test" as an exit code, which reads as a failure. `settle` is a stage kind whose verdict says whether the batch is settled.
+- **The judge handing an entry back itself:** a wrong guess would cost a task a round trip on an agent's word. A passing test without it is the proof.
+- **The agent ordering or picking entries before any test fails:** almost every batch passes, so a session on every batch would save tests on few.
+- **Halves tested apart** (the second half on main alone, as bors queues it): what passes isn't what would land. Prefixes are the same halves and each is a commit main can move to.
 - **One merge commit for the batch** (bors's `Merge #5 #7 #8`): history and Stats lose which task brought what.
-- **`merge entries`, a stage kind** like fan-out's join: it hides the merge command the file shows today, and can't say what a failed resolver does.
-- **The batch size in `.kanna/config.json`:** the queue is described in its Kojo.
-- **The daemon deciding from failure lines** (a prefix is bad when a blamed line shows; a candidate lands when every line fails on main too): faster, but a test that fails on main for one reason and on the batch for another would pass, and an agent with both logs tells them apart. The lines go to the judge as facts.
-- **Testing main for every batch:** a test run each time for what the last candidate already said.
-- **Waiting to fill a batch** (GitHub's minimum group size): a test takes 30 minutes, so entries gather without it.
-- **Later:** the judge naming a suspect, tested first (Mergify's fail first); a stacked task riding in its base's batch; `git rerere` so a resolution survives a rebuilt chain.
+- **The daemon deciding from failure lines:** a test that fails on main for one reason and on the batch for another would pass. The lines go to the judge as facts.
+- **Testing main for every batch,** and **waiting to fill a batch:** a test run for what the last candidate already said; entries gather by themselves while a test runs.
+- **Later:** a stacked task riding in its base's batch; `git rerere` so a resolution survives a rebuilt chain.
 
-## 15. Glossary
+## 16. Glossary
 
 | Term | Meaning |
 |---|---|
 | **Batch** | The entries one run takes: those waiting when the queue is free, up to `batch` |
-| **Candidate** | Main at M0 plus the batch's entries merged in order, one merge commit each; its tip is what is tested |
-| **Prefix** | The candidate up to one of its entries: "the first 4" is the 4th merge commit |
-| **Search** | Testing prefixes by halves to find the first that fails |
+| **Candidate** | Main plus some of the batch's entries merged in order, one merge commit each; its tip is what is tested |
+| **Put back** | The judge's choice to test the candidate without one entry |
+| **Set aside** | An entry of the batch that isn't in the candidate under test |
+| **Suspects** | The entries of the smallest candidate that failed, less those landed since |
+| **Settle** | The stage that lands what passed, hands back a lone suspect and sets up the next candidate |

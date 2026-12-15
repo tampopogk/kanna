@@ -42,7 +42,7 @@ e2e    -[fail, max 2]-> fix
 e2e    -> done
 ```
 
-- **Lines** are a stage (`NAME = …`), a flow (`a -> b -> c`), the budget, a comment (`#` to the end of the line) or blank, in any order. Proposed for merge-queue pipelines: `batch = N` and `each entry` on a stage ([merge queue batches §3](merge-queue-batches.md#3-a-batch-in-kojo)). Names are `[a-z][a-z0-9_]*`; `done` and `budget` are reserved.
+- **Lines** are a stage (`NAME = …`), a flow (`a -> b -> c`), the budget, a comment (`#` to the end of the line) or blank, in any order. Proposed for merge-queue pipelines: `batch = N`, `each entry` on a stage and the `settle` stage kind ([merge queue batches §3](merge-queue-batches.md#3-the-pipeline)). Names are `[a-z][a-z0-9_]*`; `done` and `budget` are reserved.
 - **`budget = N sessions, DURATION`** bounds a run: at most N agent sessions (a fan-out instance or an attempt is one each) and DURATION of wall time (`8h`, `90m`). The file's worst case must fit, and so must every revision ([7](#7-changing-a-pipeline-while-it-runs)).
 - **The first stage named in a flow line starts the run.** A file with one stage needs no flow line: it goes to `done`.
 - **The budget line is optional:** without it, nothing bounds the worst case but the loops' `max`.
