@@ -75,7 +75,7 @@ A daemon can only check a passkey it knows belongs to the account. The account's
 
 ## 5. Adding a passkey, and recovery
 
-- **From a device on the account:** *Add a passkey* on the phone, or *Add a Passkey…* on the Mac's Machines page, both natively (a dev build of the Mac app uses the Worker's page, in a web sheet). It takes two touches of Face ID or Touch ID: one to make the passkey, one for the new passkey to sign the device's key.
+- **From a device on the account:** *Add a passkey* on the phone, or *Add a Passkey…* on the Mac's Machines page, both natively (a dev build of the Mac app, not signed for the Worker's domain, has no *Add a Passkey…*). It takes two touches of Face ID or Touch ID: one to make the passkey, one for the new passkey to sign the device's key.
 
 ```mermaid
 sequenceDiagram

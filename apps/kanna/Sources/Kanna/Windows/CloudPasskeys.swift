@@ -257,7 +257,7 @@ extension AppController {
     }
 
     private func passkeyStart(_ working: String) -> PasskeyAuthenticator? {
-        guard cloudSignIn == nil, cloudPasskeys == nil, nativePasskeys else { return nil }
+        guard cloudPasskeys == nil, nativePasskeys else { return nil }
         let passkeys = CloudPasskeys.authenticator()
         cloudPasskeys = passkeys
         cloudSummary = .working(working)

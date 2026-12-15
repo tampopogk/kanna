@@ -24,7 +24,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var identities: [String: String] = [:]
     var lastSeen: [String: Date] = [:]
     var cloudSummary = CloudSummary.none
-    var cloudSignIn: CloudSignIn?
     var cloudPasskeys: PasskeyAuthenticator?
     var cloudService: String?
     var cloudLinking: (code: String, page: URL)?

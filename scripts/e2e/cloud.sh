@@ -134,6 +134,7 @@ cloud_app() {
   check cloud_browser me "$code" jerome || return 1
   check wait_for 20 eval '[[ "$(desk cloud.button "$d")" == "Sign Out…" ]]' || { echo "cloud_app: confirming in the browser didn't sign the app in: $(desk cloud "$d")"; return 1; }
   [[ "$(desk cloud.text "$d")" == "Signed in with test:jerome · "*" (this Mac)" ]] || { echo "cloud_app: $(desk cloud.text "$d")"; return 1; }
+  [[ "$(desk cloud.second "$d")" == None ]] || { echo "cloud_app: a build with no native passkeys offers: $(desk cloud.second "$d")"; return 1; }
   kanna cloud leave >/dev/null || { echo "cloud_app line $LINENO"; return 1; }
 
   local started start proof finished

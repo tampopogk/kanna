@@ -121,7 +121,7 @@ ${step.mode === "get" && step.state ? `<a class="button" href="/link/passkey/new
 	);
 	response.headers.set(
 		"Content-Security-Policy",
-		`default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${await passkeyScriptHash()}'; form-action 'self' kanna-cloud:; frame-ancestors 'none'`,
+		`default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${await passkeyScriptHash()}'; form-action 'self'; frame-ancestors 'none'`,
 	);
 	return response;
 }

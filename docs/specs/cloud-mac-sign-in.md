@@ -71,7 +71,7 @@ Native Sign in with Apple isn't open to a Developer ID app (§1), so the Mac rea
 - **Cancel closes the code:** the daemon's `cancel` asks `POST /v1/link/cancel` (signed), which deletes the link, so a code you cancelled can't be confirmed afterwards.
 - **The app polls** the daemon's `poll` every 2 seconds until the Mac is on the account, the code expires (10 minutes) or you press *Cancel*. *Open Again* opens the page again.
 - **Its cost** against the sheet: a code to compare and a Confirm press. The sheet's proof came back only to Kanna; here the confirm page, which shows the device, does that job.
-- **The web sheet** (`ASWebAuthenticationSession`) is left only for a dev build's *Add a Passkey…*. The Worker's app links (`/v1/link` with `app`, `/link/back`) stay, unused by the Mac's sign-in.
+- **The web sheet** (`ASWebAuthenticationSession`) is gone from the Mac app. A build not signed for the Worker's domain, as a dev build is, signs in with *Sign In…* in your browser and has no *Add a Passkey…*: each worktree's dev build has its own bundle ID, so each would need its own App ID and profile. The Worker's app links (`/v1/link` with `app`, `/link/back`, `/link/passkey/add`) stay, unused by the Mac.
 - **A dev build** has one *Sign In…* button, which does the same; the page offers Apple and a passkey.
 
 ## 5. Interfaces

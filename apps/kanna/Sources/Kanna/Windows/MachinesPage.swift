@@ -186,7 +186,7 @@ final class MachinesPage: NSView {
         case let .signedIn(providers, devices, _):
             text = "Signed in with \(providers) · \(devices.map(\.label).joined(separator: ", "))"
             button = NSButton(title: "Sign Out…", target: self, action: #selector(signOutPressed))
-            second = NSButton(title: "Add a Passkey…", target: self, action: #selector(addPasskeyPressed))
+            if passkeys { second = NSButton(title: "Add a Passkey…", target: self, action: #selector(addPasskeyPressed)) }
         case let .unreachable(why):
             text = why
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
