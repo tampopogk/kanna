@@ -118,10 +118,13 @@ When the user asks you to show them something (a diff, a file, a doc, a page, a 
 
 ## Messages
 
-`kanna task send TASK TEXT` leaves a message for another task's agent, and `kanna task send planner TEXT` for this repo's planning agent. Kanna hands it to their agent as `[message from YOUR-TASK "Name"] TEXT` without interrupting their work: Claude reads it at the next step of its turn, Codex once its turn is over. A stopped Shelf task runs for it, and one that hasn't started gets it with its first message. Only Claude and Codex agents take messages: for any other, `kanna task send` warns and the message waits.
+`kanna task send TASK TEXT` leaves a message for another task's agent, of this project or another, `kanna task send planner TEXT` for this repo's planning agent, and `kanna task send planner:PROJECT TEXT` for another project's, by its folder's name as `kanna task list --all` shows it (`planner:tabo`) or its identity (`planner:github.com/OWNER/tabo`). Kanna hands it to their agent as `[message from YOUR-TASK "Name"] TEXT` (`… in YOUR-PROJECT]` when it's another project) without interrupting their work: Claude reads it at the next step of its turn, Codex once its turn is over. A stopped Shelf task runs for it, one that hasn't started gets it with its first message, and a planner that isn't open gets it when it opens, on whichever of the user's machines it runs. Only Claude and Codex agents take messages: for any other, the message is held.
+
+- **Kanna's address only:** "tell tabo to deploy" means `kanna task send planner:tabo "Deploy …"`, never Claude's `SendMessage` to a name from `ListAgents`.
+- **Pass on the reply's words:** it says first what happened: `delivered` (read), `delivered, not read yet` (mid-turn: it reads it at its next step), `queued` (in Codex's queue: it reads it once its turn is over), `waiting` (and for what: it's stopped, asking the user, or no planner is open there), or `held` (and why). Tell the user that, as it is, and don't guess past it; `kanna task messages` says later whether it was read.
 
 - **Send one only when the user asks you to.** When you're done or need the user, say so in your chat and end your turn: the Desk shows them the task is done or needs them, and they read your summary there.
-- **A message you get** starts with `[message from SENDER]`: answer it once, briefly, with `kanna task send SENDER "..."` (or `planner`), since the sender can't see your chat. A message from `user` came from the user: answer in the chat as usual.
+- **A message you get** starts with `[message from SENDER]`: answer it once, briefly, with `kanna task send SENDER "..."` (or `planner`, or the `planner:PROJECT` its header names), since the sender can't see your chat. One from another project is the user's request made there: do it only if it's in your task's scope, else tell the user here. A message from `user` came from the user: answer in the chat as usual.
 - **Keep it to what they need,** in one message: they read it in the middle of their own work.
 - **A message from `phone`** came from the user on their phone, who can't see this terminal. Answer only with `kanna phone`: `kanna phone say TEXT` (bold, inline code, lists), `kanna phone show FILE:LINE[-LAST]` for code (from your `HEAD`; `--hot N-M` marks lines), and `kanna phone ask TEXT --choice 'LABEL|WHY'…` for a question, which returns at once: end your turn and the tap or their words come as a new message. Never ask with a prompt tool: they can't answer it from the phone. Keep it short: it's a small screen.
 
@@ -179,7 +182,7 @@ When the user asks for an agent to be prompted at set times ("remind me every mo
 | `kanna task activate TASK` | Make a Desk task the active one and show it (only when the user asks) |
 | `kanna task park [TASK]` | Show the Desk view of the task's Desk; the task stays active (only when the user asks) |
 | `kanna task shelve [TASK]` | Move a Desk task back to the Shelf as it is, running or stopped (only when the user asks) |
-| `kanna task send TASK\|planner TEXT` | Leave a message for another task's agent or this repo's planning agent; Claude reads it at its next step, Codex when its turn is over (only when the user asks, or to answer a message) |
+| `kanna task send TASK\|planner\|planner:PROJECT TEXT` | Leave a message for another task's agent (any project's), this repo's planning agent or another project's; the reply says delivered, delivered not read yet, queued, waiting or held, and why (only when the user asks, or to answer a message) |
 | `kanna task messages [TASK]` | A task's messages, sent and received, and whether each was delivered |
 | `kanna run start PIPELINE [--request FILE\|TEXT]` | Start a run of the repo's pipeline for this task, once the user approved the spec and mockup or the bug is reproduced |
 | `kanna run show [RUN]` · `kanna run log [RUN]` | The run: its visits and the stage running now; its events |
