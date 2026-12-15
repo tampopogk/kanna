@@ -527,6 +527,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 _ if t["merged"] == true => "merged".to_string(),
                 _ if t["merge"] == "stale" => "stale".to_string(),
                 _ if t["merge"] == "conflicts" => "conflicts".to_string(),
+                _ if t["merge"] == "untested" => "no tests".to_string(),
                 _ if t["merge"] == "ready" => "ready".to_string(),
                 _ if t["replied"] == true => "replied".to_string(),
                 (Some(false), _) if !ids(&t["waits"]).is_empty() || t["conflict"].is_string() => "blocked".to_string(),
@@ -627,6 +628,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
             let said = match task["merge"].as_str() {
                 Some("ready") => format!("{id} is ready at {at}"),
                 Some("conflicts") => format!("{id} is claimed at {at}, but it conflicts with main in {}: it shows conflicts until you merge main and claim again", files.join(", ")),
+                Some("untested") => format!("{id} is claimed at {at}, but main merged with it has no tests for the merge queue, so `kanna task merge` refuses it: commit merge.test in .kanna/config.json or a .kanna/pipelines/merge-queue.kojo"),
                 Some("after") => format!("{id} is claimed at {at}: it merges after {}", names(&task["bases"])),
                 _ => format!("{id} is claimed at {at}: it shows ready once Kanna has checked it merges into main cleanly"),
             };

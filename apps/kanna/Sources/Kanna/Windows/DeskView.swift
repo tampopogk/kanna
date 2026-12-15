@@ -97,6 +97,7 @@ struct ShelfTask: Equatable {
         case "stale": return "stale · behind " + names("stale")
         case "after": return "merges after " + names("bases")
         case "conflicts": return "conflicts"
+        case "untested": return "no tests"
         case "ready": return "ready"
         default: return nil
         }

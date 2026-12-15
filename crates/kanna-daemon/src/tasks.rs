@@ -5582,7 +5582,11 @@ impl Tasks {
         let claim = entry.claimed.as_ref()?;
         let merges = self.merges.borrow();
         let check = merges.get(&entry.id).filter(|c| c.tip == claim.head)?;
-        Some(if check.conflicts.is_empty() { "ready" } else { "conflicts" })
+        Some(match (check.conflicts.is_empty(), check.tests) {
+            (false, _) => "conflicts",
+            (true, false) => "untested",
+            (true, true) => "ready",
+        })
     }
 
     fn stack_fields(&self, entry: &Entry, value: &mut Value) {
@@ -7676,7 +7680,7 @@ esac"#, protocol.display()));
             let out = Command::new("/bin/sh").arg("-c").arg(script).current_dir(dir).env("GIT_AUTHOR_NAME", "e").env("GIT_AUTHOR_EMAIL", "e@e").env("GIT_COMMITTER_NAME", "e").env("GIT_COMMITTER_EMAIL", "e@e").output().unwrap();
             assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
         };
-        sh(&state, "git init -q -b main && git config user.name e && git config user.email e@e && git commit -q --allow-empty -m first");
+        sh(&state, "git init -q -b main && git config user.name e && git config user.email e@e && mkdir -p .kanna && echo '{\"merge\": {\"test\": \"true\"}}' >.kanna/config.json && git add . && git commit -q -m first");
         let core = kanna_mux::Core::default();
         let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
         let repo = state.to_str().unwrap();
@@ -7887,7 +7891,7 @@ esac"#, protocol.display()));
         let _ = fs::remove_dir_all(&state);
         fs::create_dir_all(&state).unwrap();
         let state = fs::canonicalize(&state).unwrap();
-        rig_sh(&state, &format!("git init -q -b main && git config user.name e && git config user.email e@e && for f in {tracked}; do echo base >$f; done && git add . && git commit -q -m first"));
+        rig_sh(&state, &format!("git init -q -b main && git config user.name e && git config user.email e@e && for f in {tracked}; do echo base >$f; done && mkdir -p .kanna && echo '{{\"merge\": {{\"test\": \"true\"}}}}' >.kanna/config.json && git add . && git commit -q -m first"));
         let core = kanna_mux::Core::default();
         let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
         (state, core, tasks)
@@ -8003,6 +8007,13 @@ esac"#, protocol.display()));
         rig_sh(&state, &format!("git merge -q --no-edit {}", git(&fc, &["rev-parse", "HEAD"]).unwrap()));
         listen(&tasks);
         assert_eq!(label(&calm), None, "merged: nothing left to merge");
+
+        let (bare, fb) = rig_task(&tasks, &state, "Bare");
+        rig_sh(&fb, "git rm -q .kanna/config.json && git commit -q -m bare");
+        tasks.mark(&json!({ "task": bare })).unwrap();
+        listen(&tasks);
+        assert_eq!(label(&bare), Some("untested"), "the merge would have no tests, so task merge would refuse it");
+        assert_eq!(tasks.described(&tasks.known(&bare).unwrap())["ready"], json!(false));
         let _ = fs::remove_dir_all(&state);
     }
 
