@@ -97,7 +97,7 @@ Native Sign in with Apple isn't open to a Developer ID app (§1), so the Mac rea
 | e2e `cloud_app` | *Sign In…* shows a code and the page it would open; *Cancel* goes back; confirming the code in a stand-in browser signs the app in. The app opens no browser when started in the background |
 | e2e `cloud_passkey`, `cloud_join` | the link page still works for a machine with no app |
 
-**The mockup** ([`cloud-passkeys.html`](../../references/mockups/cloud-passkeys.html)) still shows the Mac on the link page in a sheet: to be ported.
+**The mockup** ([`cloud-passkeys.html`](../../references/mockups/cloud-passkeys.html)) shows the Mac's side as built: the three controls signed out, macOS's passkey dialog, the code with your browser, a new account and adding a passkey.
 
 **Tried by hand,** on a Developer ID build of Kanna Staging in a private instance, since only macOS's dialog can make and use a real passkey: sign in with a passkey from iCloud Keychain, make a new account, add a passkey, and cancel each dialog; and *Sign In with Apple…* opening the default browser. Not yet done.
 

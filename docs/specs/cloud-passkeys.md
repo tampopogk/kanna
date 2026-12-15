@@ -24,7 +24,7 @@ A passkey is Kanna Cloud's second way in, beside Apple. Like Apple's identity to
 - **The link page** (a Linux machine's code, or the Mac app's sheet): *Sign in with a passkey* below *Sign in with Apple*; the browser shows its passkey sheet.
 - **A new account by passkey:** on a device that isn't signed in, *Sign in with a passkey* offers to make one when you have none (*Create a Kanna passkey*), which makes an account whose only way in is that passkey.
 
-The [mockup](../../references/mockups/cloud-passkeys.html) shows each, on the phone, the Mac and the link page.
+The [mockup](../../references/mockups/cloud-passkeys.html) shows each, on the phone and the Mac.
 
 ## 2. The proof
 
