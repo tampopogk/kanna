@@ -255,8 +255,8 @@ async function api(request: Request, url: URL): Promise<Response> {
 		if (who instanceof Response) {
 			return who;
 		}
-		await links.close(env.DB, who.key);
-		return json({ status: who.account ? "joined" : "cancelled" });
+		const cancelled = await links.cancel(env.DB, who.key);
+		return json({ status: cancelled && !who.account ? "cancelled" : "joined" });
 	}
 	if (path === "/v1/account" && request.method === "GET") {
 		const who = await signed(request, true);

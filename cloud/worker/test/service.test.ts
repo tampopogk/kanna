@@ -311,6 +311,14 @@ describe("linking a machine with no app", () => {
 		expect((await mac.call("POST", "/v1/link/poll")).status).toBe(410);
 	});
 
+	it("a code being confirmed isn't cancelled from under the join", async () => {
+		const mac = await Device.make("confirming mac", "mac");
+		await mac.call("POST", "/v1/link", mac.about());
+		await env.DB.prepare("UPDATE links SET account = 'claiming' WHERE key = ?").bind(mac.key).run();
+		expect((await mac.call("POST", "/v1/link/cancel")).body.status).toBe("joined");
+		expect(await links.byKey(env.DB, mac.key)).not.toBeNull();
+	});
+
 	it("joins once its code is confirmed in a browser that showed the device", async () => {
 		const owner = await Device.make("Studio");
 		await owner.signIn("frank");
