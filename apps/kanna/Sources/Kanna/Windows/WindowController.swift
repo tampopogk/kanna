@@ -264,10 +264,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         var bounds = content.bounds
         let taskless = desk && leadShown != nil || emptyDesk
         let showsDeskView = pageShown == Self.pages[0]
-        if deskView.isHidden == showsDeskView {
-            deskView.isHidden = !showsDeskView
-            if !showsDeskView { deskView.clearSearch() }
-        }
+        if deskView.isHidden == showsDeskView { deskView.isHidden = !showsDeskView }
         machinesPage.isHidden = pageShown != Self.pages[1]
         buildsPage.isHidden = pageShown != Self.pages[2]
         statsPage.isHidden = pageShown != Self.pages[3]
