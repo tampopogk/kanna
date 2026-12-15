@@ -111,7 +111,7 @@ pre.cli { background:var(--panel); border:1px solid var(--line); border-radius:8
 <main>
   <div class="intro">
     <h1>Kanna Cloud: passkeys</h1>
-    <p>Reference model for <span class="mono">docs/specs/cloud-passkeys.md</span>. The Mac's Machines page (its sign-in sheet shows the link page), the phone's Kanna Cloud card, and what a daemon makes of each device's proof. Simulated: no Worker, no authenticator.</p>
+    <p>Reference model for <span class="mono">docs/specs/cloud-passkeys.md</span>. The Mac's Machines page (macOS's own passkey dialog, and Sign in with Apple by a code in your browser: <span class="mono">docs/specs/cloud-mac-sign-in.md</span>), the phone's Kanna Cloud card, and what a daemon makes of each device's proof. Simulated: no Worker, no authenticator.</p>
   </div>
   <div class="controls" id="scenes"><span class="label">Story</span></div>
   <div class="controls">
@@ -151,8 +151,11 @@ const A = {
   phoneAddDone(){ S.phoneSheet=null; addWay("passkey","iPhone, 13 Dec","added by iphone-7e21"); },
   cancel(){ S.phoneSheet=null; S.macSheet=null; },
   removeWay(i){ S.ways[i].removed = true; },
-  macSignIn(){ S.macSheet="page"; },
-  macPasskey(){ S.macSheet="pick"; },
+  macApple(){ S.macSheet="code"; },
+  macCodeDone(){ S.macSheet=null; S.mac="in"; addWay("apple","Apple","Apple ID"); addDev("mbp","mac","Apple"); },
+  macPasskey(){ S.macSheet = S.ways.some(w=>w.kind==="passkey") ? "pick" : "none"; },
+  macNew(){ S.macSheet="create"; },
+  macCreate(){ S.macSheet=null; S.mac="in"; addWay("passkey","mbp, 13 Dec","made on mbp · account's first way in"); addDev("mbp","mac","passkey “mbp, 13 Dec”"); },
   macPick(){ S.macSheet=null; S.mac="in"; addDev("mbp","mac","passkey “iPhone, 13 Dec”"); },
   macAdd(){ S.macSheet="add"; },
   macAddDone(){ S.macSheet=null; addWay("passkey","mbp, 13 Dec","added by mbp"); },
@@ -174,19 +177,24 @@ function devRows(){
     return `<div class="row"><span class="dot${ok?"":" off"}"></span><div class="main"><div class="name">${esc(d.name)}<span class="badge cloud">Kanna Cloud</span></div><div class="meta">${d.kind} · ${ok?`signed in with ${esc(d.proof)} · checked by this Mac`:`<span class="unverified">unverified: the Worker lists it with no proof signed by a way in this Mac trusts · let in nowhere</span>`}</div></div></div>`;
   }).join("");
 }
-function linkPage(){
-  if (S.macSheet==="pick") return `<div class="web"><h3>Sign in to Kanna Cloud</h3><div class="osheet"><h4>Sign in with your passkey?</h4><div class="meta">cloud.kanna.build · “iPhone, 13 Dec” from iCloud Keychain</div><button class="wb primary" ${act("macPick")}>Continue with Touch ID</button><button class="wb" ${act("cancel")}>Cancel</button></div></div>`;
-  return `<div class="web"><h3>Sign in to Kanna Cloud</h3><p class="muted">Adds <b>mbp</b> (Mac) to your account.</p><button class="wb primary">Sign in with Apple</button><button class="wb" ${act("macPasskey")}>Sign in with a passkey</button></div>`;
+function macDialog(){
+  const box = (title, meta, go, label) => `<div class="sheet"><div class="osheet web"><h4>${title}</h4><div class="meta">${meta}</div><button class="wb primary" ${act(go)}>${label}</button><button class="wb" ${act("cancel")}>Cancel</button></div></div>`;
+  if (S.macSheet==="pick") return box("Sign in with your passkey?", "macOS's dialog · cloud.kanna.build · “iPhone, 13 Dec” from iCloud Keychain", "macPick", "Continue with Touch ID");
+  if (S.macSheet==="none") return box("No passkey for Kanna Cloud", "macOS's dialog · cloud.kanna.build · none saved on this Mac; one on a phone or a security key can be used", "cancel", "Use Another Device");
+  if (S.macSheet==="create") return box("Create a passkey for Kanna Cloud?", "macOS's dialog · cloud.kanna.build · saved in iCloud Keychain. This makes a new account.", "macCreate", "Continue with Touch ID");
+  if (S.macSheet==="add") return box("Save a passkey for Kanna Cloud?", "macOS's dialog · cloud.kanna.build · mbp signs the new passkey with its device key, so your other devices accept it.", "macAddDone", "Continue with Touch ID");
+  return "";
 }
 function renderMac(){
   const m = document.getElementById("mac");
   let h = `<h2>Machines</h2><p class="sub">Your machines and phones.</p><div class="group"><div class="grouphead"><b>Kanna Cloud</b></div>`;
-  if (S.mac==="out" && !S.macSheet) h += `<div class="card"><p>Sign in to pair this Mac with your other devices, from anywhere.</p><button class="primary" ${act("macSignIn")}>Sign in…</button></div>`;
-  if (S.macSheet==="page" || S.macSheet==="pick") h += `<div class="sheet"><h3>ASWebAuthenticationSession · cloud.kanna.build/link</h3>${linkPage()}</div>`;
+  if (S.mac==="out" && S.macSheet!=="code") h += `<div class="card"><p>Not signed in.</p><button class="primary" ${act("macApple")}>Sign In with Apple…</button> <button ${act("macPasskey")}>Sign In with a Passkey…</button><p style="margin-top:10px"><button class="link" ${act("macNew")}>No Kanna passkey yet? Make one for a new account…</button></p></div>`;
+  if (S.mac==="out" && S.macSheet==="code") h += `<div class="card"><p>Code <b class="mono">K7QM-2XTD</b>: confirm it in your browser.</p><button ${act("cancel")}>Cancel</button> <button>Open Again</button><p class="muted" style="margin-top:10px">Your default browser is on cloud.kanna.build/link with the code filled in. <button class="link" ${act("macCodeDone")}>(story: confirm it there with Apple)</button></p></div>`;
+  if (S.mac==="out") h += macDialog();
   if (S.mac==="in") {
     h += `<div class="card"><p>Signed in · <span class="muted">account 4f1c…</span></p></div></div><div class="group"><div class="grouphead"><b>Devices</b></div>${devRows()}</div><div class="group"><div class="grouphead"><b>Ways in</b><span>a device you trust adds one; each daemon checks the device's signature</span></div><div class="row"><div class="main"><div class="name">${esc(waySummary())}</div><div class="meta">kanna cloud lists them; remove one there or on the phone</div></div><button ${act("macAdd")}>Add a Passkey…</button></div>`;
-    if (S.macSheet==="add") h += `<div class="sheet"><h3>Add a passkey</h3><p class="muted">Safari's sheet on cloud.kanna.build: save a passkey for Kanna Cloud in iCloud Keychain. mbp signs the new passkey with its device key, so your other devices accept it.</p><div class="acts"><button ${act("cancel")}>Cancel</button><button class="primary" ${act("macAddDone")}>Continue with Touch ID</button></div></div>`;
   }
+  if (S.mac==="in") h += macDialog();
   h += `</div>`;
   m.innerHTML = h;
 }
@@ -209,11 +217,13 @@ const SCENES = [
   ["Phone, signed out", () => {}, "The Kanna Cloud card offers Apple and a passkey. The passkey button opens iOS's own sheet, natively, for the channel's Worker as relying party.", "Not signed in."],
   ["New account by passkey", () => { A.phonePasskey(); }, "No Kanna passkey yet: iOS offers to create one, which makes an account whose only way in is this passkey (decision 1).", ""],
   ["Phone signed in", () => { A.phonePasskey(); A.phoneCreate(); }, "The phone's key joined with the passkey's signature over a challenge holding that key. Ways in lists the passkey.", ""],
-  ["Mac signs in on the link page", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); }, "", "The Mac app opens the link page in a web sheet: Sign in with a passkey sits below Apple. The page builds the challenge from the Mac's device key."],
-  ["Mac: Safari's passkey sheet", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); }, "", "The synced passkey from iCloud Keychain signs the Mac's challenge."],
-  ["Mac signed in", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); A.macPick(); }, "", "Each device listed with how it joined, checked by this Mac itself: the passkey is a way in it trusts, and each proof's challenge holds that device's key."],
-  ["Recovery: add a passkey", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); A.macPick(); A.removeWay(0); A.macAdd(); }, "", "The old passkey is gone. A device on the account adds a new one and signs it with its device key: every daemon that trusts mbp accepts it."],
-  ["A device the Worker forged", () => { A.phonePasskey(); A.phoneCreate(); A.macSignIn(); A.macPasskey(); A.macPick(); A.forge(); }, "The phone shows it unverified too.", "A Worker under someone else's control lists a device with no proof by a way in. The Mac shows it unverified and lets it in nowhere."],
+  ["Mac, signed out", () => { A.phonePasskey(); A.phoneCreate(); }, "", "The Mac offers Apple, a passkey, and a new account by passkey. No web page is shown inside the app."],
+  ["Mac: macOS's passkey dialog", () => { A.phonePasskey(); A.phoneCreate(); A.macPasskey(); }, "", "macOS's own dialog. The synced passkey from iCloud Keychain signs a challenge the Mac's daemon built from its device key."],
+  ["Mac signed in", () => { A.phonePasskey(); A.phoneCreate(); A.macPasskey(); A.macPick(); }, "", "Each device listed with how it joined, checked by this Mac itself: the passkey is a way in it trusts, and each proof's challenge holds that device's key."],
+  ["Mac: Sign in with Apple, by a code", () => { A.phoneApple(); A.macApple(); }, "The phone joined with Apple.", "A Developer ID app can't show Apple's own dialog, so the Mac shows a code and opens your default browser on the link page. It waits until the code is confirmed; Cancel closes the code."],
+  ["Mac: new account by passkey", () => { A.macNew(); }, "", "No Kanna passkey yet: macOS offers to create one, which makes an account whose only way in is this passkey."],
+  ["Recovery: add a passkey", () => { A.phonePasskey(); A.phoneCreate(); A.macPasskey(); A.macPick(); A.removeWay(0); A.macAdd(); }, "", "The old passkey is gone. A device on the account adds a new one in macOS's dialog and signs it with its device key: every daemon that trusts mbp accepts it."],
+  ["A device the Worker forged", () => { A.phonePasskey(); A.phoneCreate(); A.macPasskey(); A.macPick(); A.forge(); }, "The phone shows it unverified too.", "A Worker under someone else's control lists a device with no proof by a way in. The Mac shows it unverified and lets it in nowhere."],
 ];
 let scene = 0;
 function reset(){ Object.assign(S,{phone:"out",phoneSheet:null,mac:"out",macSheet:null,ways:[],devices:[],forged:false}); }

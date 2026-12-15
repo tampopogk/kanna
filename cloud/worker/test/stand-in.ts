@@ -79,9 +79,43 @@ async function signIn(): Promise<unknown> {
 	return { key, ...(await call("/v1/passkey/finish", { ...about, r: begun.r, ...assertion })) };
 }
 
-const result = command === "make" ? await make() : command === "signin" ? await signIn() : null;
+async function authenticator(): Promise<unknown> {
+	const asked = JSON.parse(readFileSync("/dev/stdin", "utf8")) as {
+		rpId: string;
+		challenge: string;
+		handle?: string;
+	};
+	const origin = new URL(url).origin;
+	if (name === "make") {
+		const passkey = await Authenticator.make();
+		const made = await passkey.create(
+			{ challenge: asked.challenge, rpId: asked.rpId, handle: asked.handle ?? "" },
+			origin,
+		);
+		writeFileSync(file, await passkey.save());
+		return { credential: passkey.id, ...made };
+	}
+	let saved: string;
+	try {
+		saved = readFileSync(file, "utf8");
+	} catch {
+		return { cancelled: true };
+	}
+	return (await Authenticator.load(saved)).get(asked, origin);
+}
+
+const result =
+	command === "make"
+		? await make()
+		: command === "signin"
+			? await signIn()
+			: command === "authenticator"
+				? await authenticator()
+				: null;
 if (result === null) {
-	console.error("usage: stand-in.ts make FILE START_URL | signin FILE WORKER NAME");
+	console.error(
+		"usage: stand-in.ts make FILE START_URL | signin FILE WORKER NAME | authenticator FILE WORKER sign|make <request.json",
+	);
 	process.exit(2);
 }
 console.log(JSON.stringify(result));

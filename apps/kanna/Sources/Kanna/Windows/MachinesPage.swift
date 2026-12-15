@@ -23,12 +23,18 @@ final class MachinesPage: NSView {
     private var shown: [MachineRow]?
     private var phones: [String] = []
     private var cloud = CloudSummary.none
-    private(set) var cloudShown: (text: String, button: String?, second: String?)?
+    private var passkeys = false
+    private(set) var cloudShown: (text: String, button: String?, second: String?, third: String?)?
+    private var cloudControls: [String: NSView] = [:]
     var pair: (() -> Void)?
     var revoke: ((String) -> Void)?
     var signIn: (() -> Void)?
     var signOut: (() -> Void)?
     var addPasskey: (() -> Void)?
+    var passkey: (() -> Void)?
+    var cancelLink: (() -> Void)?
+    var openLink: (() -> Void)?
+    var newAccount: (() -> Void)?
     var remove: ((CloudDevice) -> Void)?
     var dismiss: (() -> Void)?
     private var cloudDevices: [CloudDevice] = []
@@ -59,11 +65,12 @@ final class MachinesPage: NSView {
 
     var machines: [MachineRow] { shown ?? [] }
 
-    func show(_ machines: [MachineRow], phones: [String] = [], cloud: CloudSummary = .none) {
-        guard machines != shown || phones != self.phones || cloud != self.cloud else { return }
+    func show(_ machines: [MachineRow], phones: [String] = [], cloud: CloudSummary = .none, passkeys: Bool = false) {
+        guard machines != shown || phones != self.phones || cloud != self.cloud || passkeys != self.passkeys else { return }
         shown = machines
         self.phones = phones
         self.cloud = cloud
+        self.passkeys = passkeys
         lay()
     }
 
@@ -74,6 +81,20 @@ final class MachinesPage: NSView {
     @objc private func signOutPressed() { signOut?() }
 
     @objc private func addPasskeyPressed() { addPasskey?() }
+
+    @objc private func passkeyPressed() { passkey?() }
+
+    @objc private func cancelLinkPressed() { cancelLink?() }
+
+    @objc private func openLinkPressed() { openLink?() }
+
+    @objc private func newAccountPressed() { newAccount?() }
+
+    func center(ofCloud control: String) -> NSPoint? {
+        guard let view = cloudControls[control] else { return nil }
+        document.scrollToVisible(view.frame)
+        return view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    }
 
     @objc private func removePressed(_ sender: NSButton) {
         guard cloudDevices.indices.contains(sender.tag) else { return }
@@ -146,26 +167,38 @@ final class MachinesPage: NSView {
         let text: String
         var button: NSButton?
         var second: NSButton?
+        var third: NSButton?
         cloudShown = nil
+        cloudControls = [:]
         switch cloud {
         case .none:
             return top
         case .unknown:
             text = "Asking Kanna Cloud…"
+        case .signedOut where passkeys:
+            text = "Not signed in."
+            button = NSButton(title: "Sign In with Apple…", target: self, action: #selector(signInPressed))
+            second = NSButton(title: "Sign In with a Passkey…", target: self, action: #selector(passkeyPressed))
+            third = NSButton(title: "No Kanna passkey yet? Make one for a new account…", target: self, action: #selector(newAccountPressed))
         case .signedOut:
             text = "Sign in with Apple or a passkey to put this Mac on your Kanna Cloud account."
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
         case let .signedIn(providers, devices, _):
             text = "Signed in with \(providers) · \(devices.map(\.label).joined(separator: ", "))"
             button = NSButton(title: "Sign Out…", target: self, action: #selector(signOutPressed))
-            second = NSButton(title: "Add a Passkey…", target: self, action: #selector(addPasskeyPressed))
+            if passkeys { second = NSButton(title: "Add a Passkey…", target: self, action: #selector(addPasskeyPressed)) }
         case let .unreachable(why):
             text = why
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
         case let .working(what):
             text = what
+        case let .linking(code, _):
+            text = "Code \(code): confirm it in your browser."
+            button = NSButton(title: "Cancel", target: self, action: #selector(cancelLinkPressed))
+            second = NSButton(title: "Open Again", target: self, action: #selector(openLinkPressed))
         }
-        cloudShown = (text, button?.title, second?.title)
+        cloudShown = (text, button?.title, second?.title, third?.title)
+        cloudControls = ["button": button, "second": second, "third": third].compactMapValues { $0 }
         var y = top + 24
         let head = label("KANNA CLOUD", size: 11, weight: .medium, color: .secondaryLabelColor)
         head.frame.origin = NSPoint(x: left, y: y)
@@ -197,6 +230,15 @@ final class MachinesPage: NSView {
             line.toolTip = text
             line.frame = NSRect(x: left, y: y + 4, width: room, height: line.frame.height)
             y += 36
+            if let third {
+                third.isBordered = false
+                third.contentTintColor = .linkColor
+                third.font = .systemFont(ofSize: 12)
+                third.sizeToFit()
+                third.frame.origin = NSPoint(x: left, y: y - 8)
+                document.addSubview(third)
+                y += 24
+            }
         }
         document.addSubview(MachinesRule(frame: NSRect(x: left, y: y, width: width, height: 1)))
         return y

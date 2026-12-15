@@ -213,7 +213,7 @@ extension AppController {
                          "open": .bool(controller.schedulesPage.isOpen(row.id)), "runs": .bool(controller.schedulesPage.enabled("\(row.id):run")),
                          "firings": .array(row.firings.map { ["at": .string($0.at), "state": .string($0.state), "shown": .string($0.stateText), "note": .string($0.note)] })]
                     }),
-                    "machinesPage": .bool(!controller.machinesPage.isHidden), "cloud": controller.machinesPage.cloudShown.map { ["text": .string($0.text), "button": $0.button.map { .string($0) } ?? .null, "second": $0.second.map { .string($0) } ?? .null, "devices": .array(controller.machinesPage.cloudListed.map { .string($0) }), "notice": controller.machinesPage.cloudNotice.map { .string($0) } ?? .null] } ?? .null, "machines": .array(controller.machinesPage.machines.map { ["name": .string($0.name), "detail": .string($0.detail), "path": .string($0.path), "note": .string($0.note), "tip": .string($0.explanation)] }),
+                    "machinesPage": .bool(!controller.machinesPage.isHidden), "cloud": controller.machinesPage.cloudShown.map { ["text": .string($0.text), "page": cloudLinking.map { .string($0.page.absoluteString) } ?? .null, "button": $0.button.map { .string($0) } ?? .null, "second": $0.second.map { .string($0) } ?? .null, "third": $0.third.map { .string($0) } ?? .null, "devices": .array(controller.machinesPage.cloudListed.map { .string($0) }), "notice": controller.machinesPage.cloudNotice.map { .string($0) } ?? .null] } ?? .null, "machines": .array(controller.machinesPage.machines.map { ["name": .string($0.name), "detail": .string($0.detail), "path": .string($0.path), "note": .string($0.note), "tip": .string($0.explanation)] }),
                     "headerTip": controller.agentHeader.toolTip.map { .string($0) } ?? .null, "places": .array(controller.deskTasks.map { $0.place.map { .string($0) } ?? .null }), "window": window(id) ?? .null, "scroll": scrolled, "search": search, "times": page.times, "rows": page.deskRows,
                     "responder": .string(controller.window.firstResponder.map { String(describing: type(of: $0)) } ?? ""),
                     "keyboard": Self.paneHolding(controller.window.firstResponder).map { .string($0) } ?? .null,
@@ -624,6 +624,11 @@ extension AppController {
             guard let controller = controllers[id], let spot = controller.deskView.shelfLogs.first(where: { $0.task == task }) else { throw KannaError("not_found", "\(task) has no Log on \(id)'s Shelf") }
             window = controller.window
             point = spot.center
+        } else if let control = args["cloud"]?.string {
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id], let spot = controller.machinesPage.center(ofCloud: control) else { throw KannaError("not_found", "no Kanna Cloud \(control) on \(id)'s Machines page") }
+            window = controller.window
+            point = spot
         } else if let page = args["page"]?.string {
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
             guard let controller = controllers[id], let spot = controller.tabBar.pageItems.first(where: { $0.title == page }) else { throw KannaError("not_found", "no \(page) tab on \(id)") }

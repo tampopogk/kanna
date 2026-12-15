@@ -1,6 +1,4 @@
 import AppKit
-import AuthenticationServices
-import KannaSignIn
 import Security
 
 struct CloudDevice: Equatable {
@@ -23,6 +21,7 @@ enum CloudSummary: Equatable {
     case signedIn(providers: String, devices: [CloudDevice], joined: String?)
     case unreachable(String)
     case working(String)
+    case linking(code: String, page: String)
 
     static func from(_ reply: JSON) -> CloudSummary {
         if reply["ok"]?.bool != true {
@@ -58,74 +57,20 @@ enum CloudSummary: Equatable {
     }
 }
 
-@MainActor
-final class CloudSignIn {
-    private let finishWith: ([String: String], @escaping (JSON) -> Void) -> Void
-    private let needs: String
-    private let done: (String?) -> Void
-    private var web: WebSignIn?
-    private var finished = false
-
-    init(window: NSWindow?, needs: String = "proof", finishWith: @escaping ([String: String], @escaping (JSON) -> Void) -> Void, done: @escaping (String?) -> Void) {
-        self.needs = needs
-        self.finishWith = finishWith
-        self.done = done
-        web = WebSignIn(window: window) { [weak self] outcome in self?.back(outcome) }
-    }
-
+enum CloudSignIn {
     static let webCredentials: Set<String> = {
         guard let task = SecTaskCreateFromSelf(nil),
               let domains = SecTaskCopyValueForEntitlement(task, "com.apple.developer.associated-domains" as CFString, nil) as? [String] else { return [] }
         return Set(domains.compactMap { $0.hasPrefix("webcredentials:") ? String($0.dropFirst("webcredentials:".count)) : nil })
     }()
 
-    struct Refused: Error {
-        let message: String
-    }
-
-    static func callback(_ given: String?) throws(Refused) -> ASWebAuthenticationSession.Callback {
-        guard let given else { throw Refused(message: "Kanna Cloud didn't say where its page comes back to.") }
-        if webCredentials.isEmpty { return .customScheme(given) }
-        guard let back = URL(string: given), back.scheme == "https", let host = back.host() else {
-            throw Refused(message: "Kanna Cloud's page would come back on \(given), which other apps could catch.")
-        }
-        guard webCredentials.contains(host) else {
-            throw Refused(message: "This Kanna signs in only to \(webCredentials.sorted().joined(separator: " or ")), not \(host).")
-        }
-        return .https(host: host, path: back.path())
-    }
-
-    func start(page: URL, callback: ASWebAuthenticationSession.Callback) {
-        guard web?.start(page: page, callback: callback) == true else { return finish("Kanna couldn't open Kanna Cloud's page.") }
-    }
-
-    private func back(_ outcome: WebSignIn.Outcome) {
-        let given: [String: String]
-        switch outcome {
-        case .canceled: return finish(nil)
-        case let .failed(why): return finish(why)
-        case let .back(items): given = items
-        }
-        guard given[needs] != nil else {
-            return finish("Kanna Cloud's page didn't say it finished.")
-        }
-        finishWith(given) { [weak self] reply in
-            if reply["ok"]?.bool == true {
-                self?.finish(nil)
-            } else if reply["error"]?["code"]?.string == "expired" {
-                self?.finish("That took too long. Try again.")
-            } else {
-                self?.finish(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.")
-            }
-        }
-    }
-
-    func finish(_ problem: String?) {
-        guard !finished else { return }
-        finished = true
-        web?.cancel()
-        web = nil
-        done(problem)
+    static func linkPage(of service: String?) -> URLComponents? {
+        guard let service, var page = URLComponents(string: service), let host = page.host, page.user == nil,
+              page.scheme == "https" || (page.scheme == "http" && ["127.0.0.1", "localhost"].contains(host)) else { return nil }
+        page.path = "/link"
+        page.query = nil
+        page.fragment = nil
+        return page
     }
 }
 
@@ -134,12 +79,17 @@ extension AppController {
         request("cloud", ["action": "status"]) { [weak self] reply in
             guard let self else { return }
             let summary = CloudSummary.from(reply)
+            cloudService = reply["service"]?.string
             let before = cloudKnown
             cloudKnown = summary.keys
             if let before, case .signedIn = summary, let fresh = summary.keys.subtracting(before).first {
                 cloudJoined = fresh
             }
-            cloudSummary = summary.noticing(cloudJoined)
+            if let linking = cloudLinking, summary == .signedOut {
+                cloudSummary = .linking(code: linking.code, page: linking.page.absoluteString)
+            } else {
+                cloudSummary = summary.noticing(cloudJoined)
+            }
             refresh()
             scheduleCloud()
         }
@@ -177,91 +127,61 @@ extension AppController {
     }
 
     func signInToCloud(over window: NSWindow?) {
-        guard cloudSignIn == nil else { return }
-        cloudSummary = .working("Opening Kanna Cloud's sign-in…")
+        guard cloudPasskeys == nil, cloudLinking == nil else { return }
+        cloudSummary = .working("Asking Kanna Cloud for a code…")
         refresh()
-        var join: [String: JSON] = ["action": "join", "app": true]
-        if !CloudSignIn.webCredentials.isEmpty { join["callback"] = "https" }
-        request("cloud", join) { [weak self] reply in
+        request("cloud", ["action": "join"]) { [weak self] reply in
             guard let self else { return }
-            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let url = URL(string: start) else {
+            guard reply["ok"]?.bool == true, let code = reply["code"]?.string, var page = CloudSignIn.linkPage(of: cloudService) else {
                 if reply["error"]?["code"]?.string != "joined" {
-                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a page to sign in on.", over: window)
+                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a code to sign in with.", over: window)
                 }
                 return loadCloud()
             }
-            let callback: ASWebAuthenticationSession.Callback
-            do throws(CloudSignIn.Refused) {
-                callback = try CloudSignIn.callback(reply["callback"]?.string)
-            } catch {
-                cloudProblem(error.message, over: window)
-                return loadCloud()
-            }
-            cloudSummary = .working("Sign in on Kanna Cloud's page.")
+            page.queryItems = [URLQueryItem(name: "code", value: code)]
+            guard let page = page.url else { return loadCloud() }
+            cloudLinking = (code, page)
+            cloudSummary = .linking(code: code, page: page.absoluteString)
             refresh()
-            let signIn = CloudSignIn(window: window, finishWith: { [weak self] given, answer in
-                self?.request("cloud", ["action": "finish", "proof": .string(given["proof"] ?? "")]) { answer($0) }
-            }, done: { [weak self] problem in
-                guard let self else { return }
-                cloudSignIn = nil
-                if let problem { cloudProblem(problem, over: window) }
-                loadCloud()
-            })
-            cloudSignIn = signIn
-            signIn.start(page: url, callback: callback)
+            openCloudPage()
+            pollCloudLink()
+        }
+    }
+
+    func openCloudPage() {
+        guard let page = cloudLinking?.page, !background else { return }
+        NSWorkspace.shared.open(page)
+    }
+
+    func cancelCloudLink(tell: Bool = true) {
+        cloudLinkTimer?.invalidate()
+        cloudLinkTimer = nil
+        cloudLinking = nil
+        cloudSummary = .unknown
+        refresh()
+        guard tell else { return loadCloud() }
+        request("cloud", ["action": "cancel"]) { [weak self] _ in self?.loadCloud() }
+    }
+
+    private func pollCloudLink() {
+        cloudLinkTimer?.invalidate()
+        cloudLinkTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.cloudLinking != nil else { return }
+                self.request("cloud", ["action": "poll"]) { [weak self] reply in
+                    guard let self, self.cloudLinking != nil else { return }
+                    if reply["ok"]?.bool == true, reply["status"]?.string != "joined" { return self.pollCloudLink() }
+                    if reply["ok"]?.bool != true {
+                        self.cloudProblem(reply["error"]?["code"]?.string == "expired" ? "That took too long. Try again." : reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.", over: NSApp.keyWindow)
+                    }
+                    self.cancelCloudLink(tell: false)
+                }
+            }
         }
     }
 
     func addCloudPasskey(over window: NSWindow?) {
-        guard cloudSignIn == nil else { return }
-        request("cloud", ["action": "status"]) { [weak self] status in
-            guard let account = status["account"]?.string else {
-                self?.cloudProblem(status["error"]?["message"]?.string ?? "This Mac isn't on a Kanna Cloud account.", over: window)
-                return
-            }
-            self?.addCloudPasskey(to: account, over: window)
-        }
-    }
-
-    private func addCloudPasskey(to account: String, over window: NSWindow?) {
-        var asked: [String: JSON] = ["action": "passkey_new"]
-        if !CloudSignIn.webCredentials.isEmpty { asked["callback"] = "https" }
-        request("cloud", asked) { [weak self] reply in
-            guard let self else { return }
-            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let url = URL(string: start) else {
-                cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a page to add a passkey on.", over: window)
-                return loadCloud()
-            }
-            let callback: ASWebAuthenticationSession.Callback
-            do throws(CloudSignIn.Refused) {
-                callback = try CloudSignIn.callback(reply["callback"]?.string)
-            } catch {
-                cloudProblem(error.message, over: window)
-                return loadCloud()
-            }
-            let name = "\(Host.current().localizedName ?? "Mac"), \(Date.now.formatted(.dateTime.day().month()))"
-            let adding = CloudSignIn(window: window, needs: "link_signature", finishWith: { [weak self] given, answer in
-                self?.request("cloud", [
-                    "action": "passkey_add", "account": .string(account), "name": .string(name),
-                    "r": .string(given["r"] ?? ""), "clientDataJSON": .string(given["clientDataJSON"] ?? ""),
-                    "attestationObject": .string(given["attestationObject"] ?? ""),
-                    "at": .string(given["at"] ?? ""),
-                    "link": [
-                        "r": .string(given["link_r"] ?? ""), "credential": .string(given["link_credential"] ?? ""),
-                        "clientDataJSON": .string(given["link_clientDataJSON"] ?? ""),
-                        "authenticatorData": .string(given["link_authenticatorData"] ?? ""),
-                        "signature": .string(given["link_signature"] ?? ""),
-                    ],
-                ]) { answer($0) }
-            }, done: { [weak self] problem in
-                guard let self else { return }
-                cloudSignIn = nil
-                if let problem { cloudProblem(problem, over: window) }
-                loadCloud()
-            })
-            cloudSignIn = adding
-            adding.start(page: url, callback: callback)
-        }
+        addNativePasskey(over: window)
     }
 
     func signOutOfCloud(over window: NSWindow?) {
@@ -279,7 +199,7 @@ extension AppController {
         }
     }
 
-    private func cloudProblem(_ message: String, over window: NSWindow?) {
+    func cloudProblem(_ message: String, over window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "Kanna Cloud"
         alert.informativeText = message
