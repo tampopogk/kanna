@@ -263,6 +263,15 @@ impl Link {
                 }));
                 self.reported.set(None);
             }
+            "cancel" => {
+                (self.call)(&url, "POST", "/v1/link/cancel".into(), Some(json!({})), Box::new(move |reply| {
+                    if reply.as_ref().is_ok_and(|r| r["status"] == "joined") {
+                        set(&known, Joined::Yes);
+                    }
+                    responder.reply(reply.map(object).map_err(error));
+                }));
+                self.reported.set(None);
+            }
             "finish" => {
                 let Some(proof) = string(&args, "proof").map(String::from) else { return responder.reply(Err(KmuxError::new("bad_request", "finish needs the proof the sign-in page gave"))) };
                 (self.call)(&url, "POST", "/v1/link/finish".into(), Some(json!({ "proof": proof })), Box::new(move |reply| {
@@ -413,7 +422,7 @@ impl Link {
                 };
                 (self.call)(&url, "POST", "/v1/passkey/remove".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, app, remove, leave, passkey_begin, passkey_finish, passkey_new, passkey_add or passkey_remove)")))),
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, cancel, finish, app, remove, leave, passkey_begin, passkey_finish, passkey_new, passkey_add or passkey_remove)")))),
         }
     }
 }

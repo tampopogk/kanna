@@ -67,6 +67,8 @@ Native Sign in with Apple isn't open to a Developer ID app (§1), so the Mac rea
 ![The Machines page while signing in: the code, Open Again and Cancel](cloud-mac-sign-in-code.png)
 
 - **A code, as on a machine with no app:** *Sign In with Apple…* asks the daemon to `join`, shows the code on the Machines page, and opens `https://HOST/link?code=CODE` in the default browser, with its address bar, password manager and Apple session. You sign in there and confirm the page that names this Mac ([the service §3](cloud-service.md#3-accounts-and-devices), *On a machine with no app*, whose protections apply).
+- **The page's address is built in the app** from the service's own URL, never taken from the Worker's reply, and only `https` (or `http` to this machine, for a local Worker) is opened.
+- **Cancel closes the code:** the daemon's `cancel` asks `POST /v1/link/cancel` (signed), which deletes the link, so a code you cancelled can't be confirmed afterwards.
 - **The app polls** the daemon's `poll` every 2 seconds until the Mac is on the account, the code expires (10 minutes) or you press *Cancel*. *Open Again* opens the page again.
 - **Its cost** against the sheet: a code to compare and a Confirm press. The sheet's proof came back only to Kanna; here the confirm page, which shows the device, does that job.
 - **The web sheet** (`ASWebAuthenticationSession`) is left only for a dev build's *Add a Passkey…*. The Worker's app links (`/v1/link` with `app`, `/link/back`) stay, unused by the Mac's sign-in.

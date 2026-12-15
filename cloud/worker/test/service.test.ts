@@ -302,6 +302,15 @@ describe("signing in from the app", () => {
 });
 
 describe("linking a machine with no app", () => {
+	it("a cancelled code joins nothing", async () => {
+		const mac = await Device.make("cancelled mac", "mac");
+		const code = (await mac.call("POST", "/v1/link", mac.about())).body.code;
+		expect(await links.byCode(env.DB, code, now())).not.toBeNull();
+		expect((await mac.call("POST", "/v1/link/cancel")).body.status).toBe("cancelled");
+		expect(await links.byCode(env.DB, code, now())).toBeNull();
+		expect((await mac.call("POST", "/v1/link/poll")).status).toBe(410);
+	});
+
 	it("joins once its code is confirmed in a browser that showed the device", async () => {
 		const owner = await Device.make("Studio");
 		await owner.signIn("frank");

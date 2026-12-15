@@ -125,6 +125,8 @@ cloud_app() {
   [[ "$(desk cloud.page "$d")" == "$worker/link?code=$code" && "$(desk cloud.button "$d")" == Cancel ]] || { echo "cloud_app: while signing in, the page shows: $(desk cloud "$d")"; return 1; }
   raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"cloud\":\"button\",\"window\":\"$d\"}}" >/dev/null
   check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == "Sign In…" ]]' || { echo "cloud_app: Cancel left: $(desk cloud "$d")"; return 1; }
+  cloud_browser cancelled "$code" jerome >/dev/null && { echo "cloud_app: a cancelled code was still confirmed"; return 1; }
+  [[ "$(kanna cloud)" == "not on Kanna Cloud: kanna cloud join" ]] || { echo "cloud_app: after Cancel: $(kanna cloud)"; return 1; }
   raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"cloud\":\"button\",\"window\":\"$d\"}}" >/dev/null
   check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == Cancel ]]' || { echo "cloud_app: signing in again shows: $(desk cloud "$d")"; return 1; }
   code="$(desk cloud.text "$d" | grep -o '[B-Z]\{4\}-[B-Z]\{4\}')"

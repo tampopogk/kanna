@@ -84,6 +84,15 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         return Set(domains.compactMap { $0.hasPrefix("webcredentials:") ? String($0.dropFirst("webcredentials:".count)) : nil })
     }()
 
+    static func linkPage(of service: String?) -> URLComponents? {
+        guard let service, var page = URLComponents(string: service), let host = page.host, page.user == nil,
+              page.scheme == "https" || (page.scheme == "http" && ["127.0.0.1", "localhost"].contains(host)) else { return nil }
+        page.path = "/link"
+        page.query = nil
+        page.fragment = nil
+        return page
+    }
+
     struct Refused: Error {
         let message: String
     }
@@ -197,8 +206,7 @@ extension AppController {
         refresh()
         request("cloud", ["action": "join"]) { [weak self] reply in
             guard let self else { return }
-            guard reply["ok"]?.bool == true, let code = reply["code"]?.string, let url = reply["url"]?.string,
-                  var page = URLComponents(string: url) else {
+            guard reply["ok"]?.bool == true, let code = reply["code"]?.string, var page = CloudSignIn.linkPage(of: cloudService) else {
                 if reply["error"]?["code"]?.string != "joined" {
                     cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a code to sign in with.", over: window)
                 }
@@ -219,12 +227,14 @@ extension AppController {
         NSWorkspace.shared.open(page)
     }
 
-    func cancelCloudLink() {
+    func cancelCloudLink(tell: Bool = true) {
         cloudLinkTimer?.invalidate()
         cloudLinkTimer = nil
         cloudLinking = nil
         cloudSummary = .unknown
-        loadCloud()
+        refresh()
+        guard tell else { return loadCloud() }
+        request("cloud", ["action": "cancel"]) { [weak self] _ in self?.loadCloud() }
     }
 
     private func pollCloudLink() {
@@ -238,7 +248,7 @@ extension AppController {
                     if reply["ok"]?.bool != true {
                         self.cloudProblem(reply["error"]?["code"]?.string == "expired" ? "That took too long. Try again." : reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.", over: NSApp.keyWindow)
                     }
-                    self.cancelCloudLink()
+                    self.cancelCloudLink(tell: false)
                 }
             }
         }

@@ -63,6 +63,7 @@ Tailscale and iroh divide it the same way: a small control plane that only intro
 | `POST /v1/signin {provider, token, key, name, kind}` | the app's native sign-in (§3): the device key `key` joins the account the identity names, or makes it |
 | `POST /v1/link {key, name, kind, app?, callback?}` | for a machine with no app: a user code and `https://cloud.kanna.build/link` to open in any browser; with `app`, a start URL for the app to open, and where the proof comes back: `kanna-cloud`, or with `callback: "https"`, `https://HOST/link/back`; the daemon's `cloud` `join` passes `app` and `callback` on from the Mac app |
 | `POST /v1/link/poll` (signed) | `pending`, then the account once the code is confirmed in the browser |
+| `POST /v1/link/cancel` (signed) | the device's code or app link is deleted, so it can't be confirmed afterwards |
 | `POST /v1/link/finish` (signed) | an app's sign-in: the proof the page gave its browser joins the device |
 | `GET /link`, `/link/apple` | the browser's page: sign in, see the device, confirm its code |
 | `GET /v1/account` | the account, its devices (key, name, kind, since, approved by), where each last was |
