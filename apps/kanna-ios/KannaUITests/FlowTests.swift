@@ -593,6 +593,76 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Direct · LAN"].waitForExistence(timeout: 8))
     }
 
+    private func crowd(_ projects: Int) {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna", "-projects", "\(projects)"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Direct · LAN"].waitForExistence(timeout: 8))
+        app.buttons["repo-switcher"].tap()
+    }
+
+    private func pickerRows() -> [XCUIElement] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'repo-' AND identifier != 'repo-switcher'")).allElementsBoundByIndex.filter(\.isHittable)
+    }
+
+    func testACrowdedPickerShowsRecentThenAll() {
+        crowd(20)
+        see("Opened on this phone")
+        XCTAssertTrue(app.buttons["all-repos"].waitForExistence(timeout: 5))
+        see("All 20 projects")
+        XCTAssertEqual(pickerRows().count, 4, "the current project and three more")
+        XCTAssertTrue(app.buttons["repo-tabo"].exists, "a planner asking you fills Recent before you've opened any")
+        XCTAssertTrue(app.buttons["repo-tampopomyoko-stay"].exists, "so does a task that needs you")
+        XCTAssertTrue(app.buttons["pair-again"].isHittable)
+        see("1 needs you on mbp · 2 working on studio")
+        shot("recent-20")
+
+        app.buttons["all-repos"].tap()
+        XCTAssertTrue(app.navigationBars["All projects"].waitForExistence(timeout: 5))
+        see("kanna · mbp")
+        see("kanna · studio")
+        shot("all-20")
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("kong")
+        XCTAssertTrue(app.buttons["repo-kanji-kongbu"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["repo-tabo"].exists)
+        shot("search")
+        search.typeText("\n")
+        XCTAssertTrue(app.buttons["repo-switcher"].staticTexts["kanji-kongbu"].waitForExistence(timeout: 5))
+
+        app.buttons["repo-switcher"].tap()
+        XCTAssertTrue(app.buttons["repo-kanji-kongbu"].waitForExistence(timeout: 5))
+        let rows = pickerRows()
+        XCTAssertEqual(rows.first?.identifier, "repo-kanji-kongbu", "the project opened last comes first")
+        XCTAssertEqual(rows.dropFirst().first?.identifier, "repo-kanna")
+
+        app.buttons["all-repos"].tap()
+        app.searchFields.firstMatch.tap()
+        app.searchFields.firstMatch.typeText("booking\n")
+        XCTAssertTrue(app.buttons["chip"].waitForExistence(timeout: 5))
+        let name = app.buttons["repo-switcher"].frame
+        XCTAssertLessThan(name.maxX, app.buttons["chip"].frame.minX, "a long name stops before the chip")
+        XCTAssertTrue(app.tabBars.firstMatch.isHittable)
+        shot("long-name")
+    }
+
+    func testEightProjectsShowFourRecentAndAll() {
+        crowd(8)
+        see("All 8 projects")
+        XCTAssertEqual(pickerRows().count, 4)
+        XCTAssertTrue(app.buttons["pair-again"].isHittable)
+        shot("recent-8")
+    }
+
+    func testAFewProjectsAreAllInTheSheet() {
+        crowd(0)
+        see("From your machines")
+        XCTAssertTrue(app.buttons["repo-kmux"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["all-repos"].exists)
+        XCTAssertEqual(pickerRows().count, 2)
+    }
+
     func testAnAsleepPlannerMachineStillLetsYouMoveIt() {
         app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna", "-planner", "away"]
         app.launch()

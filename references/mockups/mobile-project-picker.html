@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone: Project Picker Mockup</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --bad: #ef6b6b; --warn: #e3a64a; --work: #5b8cff; --machine: #b48cff; --page: #0d0e10;
+  --tint: rgba(122, 162, 255, .18);
+  --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1860px; margin: 0 auto; }
+h1 { font-size: 15px; margin: 0 0 4px; }
+p.lead { color: var(--muted); margin: 0 0 12px; max-width: 920px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; align-items: center; }
+.controls button, .controls input { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+.controls button { cursor: pointer; }
+.controls button.on { border-color: var(--accent); }
+.wall { display: flex; flex-wrap: wrap; gap: 30px 28px; margin-top: 18px; align-items: flex-start; }
+figure { margin: 0; width: 399px; }
+figcaption { padding: 10px 6px 0; color: var(--muted); }
+figcaption b { display: block; color: var(--text); }
+.phone { width: 399px; height: 691px; padding: 12px; border-radius: 40px; background: #000; box-shadow: 0 0 0 1px #3a3d44; }
+.screen { position: relative; width: 375px; height: 667px; border-radius: 28px; overflow: hidden; background: var(--bg); font: 15px/1.38 var(--sans); display: flex; flex-direction: column; }
+.status { flex: none; height: 20px; padding: 2px 20px 0; font-size: 12px; font-weight: 600; text-align: center; }
+.nav { flex: none; padding: 4px 16px 8px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+.nav .who { flex: 1; min-width: 0; }
+.nav .repo { font-weight: 600; font-size: 17px; display: flex; gap: 4px; align-items: baseline; }
+.nav .repo .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav .repo .c { color: var(--muted); font-size: 11px; }
+.nav .sub { color: var(--muted); font-size: 12px; }
+.chip { flex: none; font-size: 12px; color: var(--muted); padding: 3px 9px; border-radius: 999px; background: var(--panel); }
+.body { flex: 1; padding: 12px 16px; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; }
+.me { align-self: flex-end; max-width: 82%; background: var(--tint); padding: 8px 12px; border-radius: 16px 16px 5px 16px; }
+.comp { flex: none; padding: 8px 16px; }
+.comp div { border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; color: var(--muted); }
+.tabs { flex: none; height: 50px; border-top: 1px solid var(--line); display: flex; justify-content: space-around; align-items: center; color: var(--muted); font-size: 10px; }
+.tabs .on { color: var(--accent); }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.45); }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--panel); border-radius: 14px 14px 0 0; display: flex; flex-direction: column; }
+.grab { width: 36px; height: 5px; border-radius: 3px; background: #444a54; margin: 6px auto 0; flex: none; }
+.sh { flex: none; padding: 10px 16px 6px; display: flex; align-items: baseline; gap: 8px; }
+.sh b { font-size: 17px; }
+.sh span { color: var(--muted); font-size: 13px; }
+.sh .back { color: var(--accent); font-size: 15px; }
+.sh .mid { flex: 1; text-align: center; font-weight: 600; font-size: 16px; margin-right: 54px; }
+.search { flex: none; margin: 4px 16px 8px; background: var(--panel2); border-radius: 10px; padding: 7px 10px; color: var(--muted); font-size: 15px; }
+.search.typed { color: var(--text); }
+.list { flex: 1; overflow: hidden; }
+.row { display: flex; align-items: center; gap: 11px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.row .t { flex: 1; min-width: 0; }
+.row .t1 { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .t1 i { font-style: normal; color: var(--muted); font-weight: 400; }
+.row .t1 mark { background: none; color: var(--accent); }
+.row .t2 { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .t2 .need { color: var(--warn); }
+.row .chk { color: var(--accent); font-weight: 600; }
+.row .chev { color: var(--muted); }
+.row.all .t1 { color: var(--accent); }
+.dot { flex: none; width: 9px; height: 9px; border-radius: 50%; }
+.dot.idle { background: var(--ok); } .dot.work { background: var(--work); } .dot.need { background: var(--warn); }
+.dot.stop { border: 1.5px solid var(--muted); } .dot.off { border: 1.5px dashed var(--bad); }
+.foot { flex: none; text-align: center; color: var(--accent); padding: 12px 0 16px; font-size: 15px; }
+.kb { flex: none; height: 216px; background: #2a2d33; color: #6d7380; display: flex; align-items: center; justify-content: center; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Phone: the project picker</h1>
+<p class="lead">Tap the project's name at the top of any tab. The sheet shows the current project and the three opened last on this phone, then <b>All projects</b>, which pushes a list of every project, A to Z, with a search field. Each row says where its planner and tasks need you or are working. Drawn at 375 × 667, the smallest iPhone that runs iOS 26 (iPhone SE). See <a href="../../docs/specs/mobile-project-picker.md" style="color:var(--accent)">the spec</a>.</p>
+<div class="controls">
+  <span style="color:var(--muted)">Live:</span>
+  <button data-n="3">3 projects</button>
+  <button data-n="8">8 projects</button>
+  <button data-n="20" class="on">20 projects</button>
+  <button id="toall">All projects</button>
+  <button id="torecent">Back</button>
+  <input id="q" placeholder="Search…" size="12">
+</div>
+<div class="wall"><figure><div class="phone"><div class="screen" id="live"></div></div><figcaption><b>Live</b>Tap a row to open it: it moves to the top of Recent.</figcaption></figure></div>
+<div class="wall" id="wall"></div>
+</main>
+<script>
+const P = [
+  { id: "kanna", name: "kanna", m: "studio", dot: "idle", tasks: [["work", 2, "studio"], ["need", 1, "mbp"]] },
+  { id: "kmux", name: "kmux", m: "dev-1", dot: "stop", line: "On dev-1" },
+  { id: "pencilword", name: "pencilword", m: "studio", dot: "work", line: "Working · 3m", tasks: [["work", 1, "studio"]] },
+  { id: "tabo", name: "tabo", m: "studio", dot: "need", ask: true },
+  { id: "tampopomyoko-stay", name: "tampopomyoko-stay", m: "mbp", dot: "idle", tasks: [["need", 1, "mbp"]] },
+  { id: "kanji-kongbu", name: "kanji-kongbu", m: "studio", dot: "idle", line: "Deck export landed" },
+  { id: "kanna-mbp", name: "kanna", m: "mbp", dot: "off", line: "Offline · mbp last seen 8:12" },
+  { id: "booking", name: "tampopomyoko-stay-booking-site-for-the-summer", m: "studio", dot: "idle", tasks: [["work", 1, "studio"]] },
+  { id: "dotfiles", name: "dotfiles", m: "mbp", dot: "idle", line: "On mbp" },
+  { id: "homelab", name: "homelab", m: "studio", dot: "idle", tasks: [["work", 1, "r720-1"]] },
+  { id: "r720-ansible", name: "r720-ansible", m: "studio", dot: "stop", line: "On studio" },
+  { id: "recipes", name: "recipes", m: "mbp", dot: "idle", line: "On mbp" },
+  { id: "sumi", name: "sumi", m: "studio", dot: "idle", line: "On studio" },
+  { id: "notes", name: "notes", m: "mbp", dot: "idle", line: "On mbp" },
+  { id: "blog", name: "blog", m: "studio", dot: "stop", line: "On studio" },
+  { id: "photo-sort", name: "photo-sort", m: "studio", dot: "idle", line: "On studio" },
+  { id: "ledger", name: "ledger", m: "mbp", dot: "idle", line: "On mbp" },
+  { id: "kmux-themes", name: "kmux-themes", m: "studio", dot: "idle", line: "On studio" },
+  { id: "garden-log", name: "garden-log", m: "mbp", dot: "stop", line: "On mbp" },
+  { id: "tiny-term", name: "tiny-term", m: "studio", dot: "idle", line: "On studio" },
+];
+const RECENT = 4, ALL_PAST = 5;
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+function needs(p) { return p.ask || (p.tasks || []).some(t => t[0] === "need"); }
+function line(p) {
+  if (p.dot === "off") return esc(p.line);
+  const parts = [];
+  if (p.ask) parts.push(`<span class="need">Planner asks you</span>`);
+  for (const [k, n, m] of (p.tasks || []).filter(t => t[0] === "need")) parts.push(`<span class="need">${n} need${n > 1 ? "" : "s"} you on ${m}</span>`);
+  for (const [k, n, m] of (p.tasks || []).filter(t => t[0] === "work")) parts.push(`${n} working on ${m}`);
+  return parts.length ? parts.join(" · ") : esc(p.line || `On ${p.m}`);
+}
+function title(p, all, q) {
+  const twin = all.filter(o => o.name === p.name).length > 1;
+  let n = esc(p.name);
+  if (q) { const i = p.name.toLowerCase().indexOf(q.toLowerCase()); if (i >= 0) n = esc(p.name.slice(0, i)) + `<mark>${esc(p.name.slice(i, i + q.length))}</mark>` + esc(p.name.slice(i + q.length)); }
+  return n + (twin ? ` <i>· ${p.m}</i>` : "");
+}
+function row(p, all, cur, q) {
+  return `<div class="row" data-id="${p.id}"><span class="dot ${p.dot}"></span><div class="t"><div class="t1">${title(p, all, q)}</div><div class="t2">${line(p)}</div></div>${p.id === cur ? `<span class="chk">✓</span>` : ""}</div>`;
+}
+function behind(cur) {
+  const p = P.find(x => x.id === cur);
+  return `<div class="status">9:41</div><div class="nav"><div class="who"><div class="repo"><span class="n">${esc(p.name)}</span><span class="c">⌄</span></div><div class="sub">Planner · idle</div></div><span class="chip">● Direct · LAN</span></div>
+    <div class="body"><div class="me">Did the e2e pass?</div><div>All of it, on tests-1.</div></div><div class="comp"><div>Message the planner</div></div>
+    <div class="tabs"><span class="on">Chat</span><span>Shelf</span><span>Quiz</span><span>Stats</span><span>Machines</span></div>`;
+}
+function recentSheet(all, order, cur) {
+  const few = all.length <= ALL_PAST;
+  const shown = few ? order : order.slice(0, RECENT);
+  const rest = all.filter(p => !shown.includes(p) && needs(p));
+  const allRow = few ? "" : `<div class="row all" data-go="all"><span class="dot" style="visibility:hidden"></span><div class="t"><div class="t1">All ${all.length} projects</div><div class="t2">${rest.length ? `<span class="need">${rest.map(p => esc(p.name)).join(", ")} need${rest.length > 1 ? "" : "s"} you</span>` : "Search or scroll, A to Z"}</div></div><span class="chev">›</span></div>`;
+  return `<div class="dim"></div><div class="sheet"><div class="grab"></div><div class="sh"><b>${few ? "Projects" : "Recent"}</b><span>${few ? "From your machines" : "Opened on this phone"}</span></div>
+    <div class="list">${shown.map(p => row(p, all, cur)).join("")}${allRow}</div><div class="foot">Pair with another machine</div></div>`;
+}
+function allSheet(all, cur, q, kb) {
+  const hits = all.filter(p => !q || p.name.toLowerCase().includes(q.toLowerCase()) || p.m.includes(q.toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.m.localeCompare(b.m));
+  let body = hits.map(p => row(p, all, cur, q)).join("");
+  if (!hits.length) body = `<div class="row"><div class="t"><div class="t2">No project or machine matches “${esc(q)}”</div></div></div>`;
+  return `<div class="dim"></div><div class="sheet" style="top:14px"><div class="grab"></div><div class="sh"><span class="back" data-go="recent">‹ Recent</span><span class="mid" style="color:var(--text)">All projects</span></div>
+    <div class="search ${q ? "typed" : ""}">⌕ ${q ? esc(q) : `Search ${all.length} projects or machines`}</div><div class="list">${body}</div>${kb ? `<div class="kb">keyboard</div>` : ""}</div>`;
+}
+function screen(o) {
+  const all = P.slice(0, o.n);
+  const order = o.order.map(id => all.find(p => p.id === id)).filter(Boolean);
+  const fill = all.filter(p => !order.includes(p)).sort((a, b) => (needs(b) - needs(a)) || ((b.dot === "work") - (a.dot === "work")));
+  const full = order.concat(fill);
+  const cur = o.cur || full[0].id;
+  return behind(o.barName ? o.barName : cur) + (o.closed ? "" : o.view === "all" ? allSheet(all, cur, o.q || "", o.kb) : recentSheet(all, full, cur));
+}
+
+let live = { n: 20, order: ["kanna", "tabo", "pencilword", "kanji-kongbu"], view: "recent", q: "" };
+function draw() {
+  const el = document.getElementById("live");
+  el.innerHTML = screen(live);
+  el.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { live.view = b.dataset.go; draw(); });
+  el.querySelectorAll(".row[data-id]").forEach(r => r.onclick = () => { const id = r.dataset.id; live.order = [id].concat(live.order.filter(x => x !== id)); live.view = "recent"; live.q = ""; document.getElementById("q").value = ""; draw(); });
+  document.querySelectorAll("[data-n]").forEach(b => b.classList.toggle("on", +b.dataset.n === live.n));
+}
+document.querySelectorAll("[data-n]").forEach(b => b.onclick = () => { live.n = +b.dataset.n; live.view = "recent"; draw(); });
+document.getElementById("toall").onclick = () => { live.view = "all"; draw(); };
+document.getElementById("torecent").onclick = () => { live.view = "recent"; draw(); };
+document.getElementById("q").oninput = e => { live.q = e.target.value; live.view = "all"; draw(); };
+
+const R = ["kanna", "tabo", "pencilword", "kanji-kongbu"];
+const wall = [
+  ["20 projects: Recent", "The current project first, then the three opened last on this phone. All projects names the others that need you.", { n: 20, order: R, view: "recent" }],
+  ["8 projects: Recent", "Same sheet from six projects up: never taller than five rows.", { n: 8, order: R, view: "recent" }],
+  ["3 projects", "Five or fewer: every project in the sheet, and no All row.", { n: 3, order: ["kanna"], view: "recent" }],
+  ["All projects", "Every project, A to Z. Two projects with one name say their planner machine.", { n: 20, order: R, view: "all" }],
+  ["Searching", "Matches a name or a machine anywhere in it; Return opens the first match.", { n: 20, order: R, view: "all", q: "kan", kb: true }],
+  ["A long name at the top", "The name truncates before the chip and the chevron; the tabs and the message box stay as they are.", { n: 20, order: ["booking"], closed: true, barName: "booking" }],
+];
+document.getElementById("wall").innerHTML = wall.map(([name, why, o]) =>
+  `<figure><div class="phone"><div class="screen">${screen(o)}</div></div><figcaption><b>${name}</b>${why}</figcaption></figure>`).join("");
+draw();
+</script>
+</body>
+</html>
