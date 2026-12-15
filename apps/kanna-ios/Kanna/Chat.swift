@@ -44,7 +44,7 @@ struct ChatView: View {
         .repoNav { PlannerSub() }
     }
 
-    private var asking: Bool { store.repo.planner == .asks }
+    private var asking: Bool { store.repo.planner == .asks && !store.dialogOpen }
 }
 
 struct WorkingRow: View {
@@ -114,6 +114,8 @@ struct ChatRow: View {
                 .padding(.vertical, 8)
                 .background(K.panel, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(K.line))
+        case .dialog(let dialog):
+            DialogCard(dialog: dialog)
         case .sys(let t):
             Text(t)
                 .font(.system(size: 13))

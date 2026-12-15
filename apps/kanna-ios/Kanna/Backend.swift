@@ -18,6 +18,11 @@ struct Doc: Codable, Equatable {
     var round: String?
     var title: String?
     var about: String?
+    var questions: [DialogQuestion]?
+    var state: String?
+    var by: String?
+    var answers: [[String]]?
+    var ended: Double?
 }
 
 struct Item: Codable, Equatable {
@@ -28,6 +33,7 @@ struct Item: Codable, Equatable {
     var read: Double?
     var doc: Doc
     var machine: String?
+    var waits: String?
 }
 
 struct Page: Codable {
@@ -208,6 +214,7 @@ struct ThreadLine: Codable, Equatable {
     var text: String
     var read: Double?
     var client: String?
+    var waits: String?
 }
 
 struct Said: Codable, Equatable {
@@ -261,10 +268,12 @@ protocol Backend: AnyObject {
     func read(repo: String, after: Int) async throws -> Page
     func send(repo: String, id: String, text: String) async throws -> Item
     func choose(repo: String, id: String, seq: Int, choice: String) async throws -> Item
+    func answer(repo: String, id: String, seq: Int, answers: [DialogAnswer]) async throws -> Item
     func tasks(repo: String) async throws -> ShelfPage
     func task(_ id: String) async throws -> TaskPage
     func tell(task: String, id: String, text: String) async throws
     func choose(task: String, id: String, seq: Int, choice: String) async throws
+    func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws
     func pick(task: String, desk: String, room: String?) async throws
     func quizMap(repo: String) async throws -> MapPage
     func quizRounds(repo: String) async throws -> RoundsPage

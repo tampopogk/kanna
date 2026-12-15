@@ -838,6 +838,9 @@ def answering(line):
         out("ASKED\r\n")
         time.sleep(1)
     elif words[:1] == ["dialog"]:
+        if not work(1):
+            composer()
+            return True
         if dialog(DIALOG[:1] if words[1:2] == ["one"] else DIALOG):
             work(1)
     elif words[:1] == ["report"]:

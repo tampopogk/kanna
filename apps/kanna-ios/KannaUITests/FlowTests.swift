@@ -44,6 +44,90 @@ final class FlowTests: XCTestCase {
         tabBar("Shelf")
     }
 
+    private func asks(_ text: String) {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna"]
+        app.launch()
+        say(text)
+        see("Which approach should the app take?")
+    }
+
+    func testAPlannersQuestionsAreAnsweredFromThePhone() {
+        asks("plan the app")
+        see("Asked in its terminal")
+        see("SwiftUI on the phone")
+        XCTAssertFalse(app.buttons["dialog-next"].isEnabled)
+        shot("dialog")
+        say("What about pricing?")
+        see("Waits until the question is answered")
+        shot("dialog-message")
+        tap("Web")
+        see("How do people sign in?")
+        tap("Passkeys")
+        see("Choose any")
+        tap("Trials")
+        tap("Invoices")
+        tap("Something else")
+        let words = app.textFields["own-words"]
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        words.tap()
+        words.typeText("Gift cards, too")
+        shot("dialog-several")
+        app.buttons["dialog-next"].tap()
+        see("Who is it for first?")
+        app.buttons["dialog-back"].tap()
+        see("Choose any")
+        app.buttons["dialog-next"].tap()
+        tap("Teachers")
+        see("Review your answers")
+        see("Trials, Invoices, Gift cards, too")
+        shot("dialog-review")
+        app.buttons["dialog-submit"].tap()
+        see("Answering in its terminal")
+        see("You answered on the phone")
+        XCTAssertFalse(app.staticTexts["Waits until the question is answered"].exists)
+        see("I'll write the tasks")
+        shot("dialog-answered")
+    }
+
+    func testAQuestionAnsweredAtTheMacSaysSo() {
+        asks("plan the app, answered at the Mac")
+        see("Answered at the Mac")
+        XCTAssertFalse(app.buttons["dialog-next"].exists)
+        shot("dialog-mac")
+    }
+
+    func testAQuestionTouchedAtTheMacCantBeSubmitted() {
+        asks("plan the app, touched")
+        see("Someone has started answering this")
+        XCTAssertFalse(app.buttons["dialog-next"].exists)
+        shot("dialog-touched")
+    }
+
+    func testAnswersTheTerminalDidntTakeSaySo() {
+        asks("plan the app, no luck")
+        tap("Native")
+        tap("Apple")
+        tap("Coupons")
+        app.buttons["dialog-next"].tap()
+        tap("Students")
+        app.buttons["dialog-submit"].tap()
+        see("Couldn't answer from here")
+        shot("dialog-failed")
+    }
+
+    func testATaskThatStoppedWhenItAskedIsAnsweredOnItsPage() {
+        shelf()
+        tap("Review build output")
+        say("ask me first")
+        see("It asks in its terminal")
+        tap("Native")
+        see("It stopped when it asked")
+        shot("dialog-task")
+        app.buttons["dialog-submit"].tap()
+        see("You answered on the phone")
+        see("Working")
+    }
+
     func testShelfListsTheRepoSTasks() {
         shelf()
         see("studio's Desk")

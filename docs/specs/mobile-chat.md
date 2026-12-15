@@ -128,7 +128,7 @@ stateDiagram-v2
 |---|---|
 | `repo`, `seq` | The key; `seq` counts up per repo, and `chat.read {after}` reads from it, as an offset does for terminals |
 | `at` | When |
-| `kind` | `me`, `say`, `ask`, `show`, `round`, `sys` |
+| `kind` | `me`, `say`, `ask`, `show`, `round`, `sys`, `dialog` ([an agent's questions](mobile-questions.md)) |
 | `client` | The phone's UUID, for `me` |
 | `message` | → `messages.id`, for `me` |
 | `doc` | The text, choices and the choice made, or the card's lines and commit |

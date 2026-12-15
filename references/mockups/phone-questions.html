@@ -316,14 +316,21 @@ const OUT = [
     cap: "Someone typed in the planner's terminal after it asked. Keys from the phone would land on a half-answered dialog, so the phone stops offering to answer and says why. It's finished at the Mac, or declined there and asked again.",
     body: `<div class="chat">${intro}<div class="dlg">${asked()}${steps(0)}${question(0, [], undefined, { off: true })}<div class="note2">Someone has started answering this in the terminal on studio. Finish it there.</div></div></div>` },
   { id: "out-failed", name: "It didn't take", tab: "chat", nav: chatNav(`<span class="dot needs"></span>Planner · asks you`), comp: comp(),
-    cap: "The keys went in but the agent recorded no answer, or a different one. That's an agent whose dialog changed under Kanna. The card says so and Kanna logs what it sent.",
+    cap: "The keys went in but the agent recorded no answer within 10 seconds. That's an agent whose dialog changed under Kanna. The card says so and Kanna logs what it sent.",
     body: `<div class="chat">${intro}<div class="dlg">${asked()}<div class="fold"><div class="h bad">${I("x")}Couldn't answer from here</div><p>The terminal on studio didn't take the answers. Answer it there.</p></div></div></div>` },
+  { id: "out-gone", name: "No longer asked", tab: "chat", nav: chatNav(`<span class="dot idle"></span>Planner · idle`), comp: comp(),
+    cap: "The agent exited or was interrupted before anyone answered, so there's nothing left to answer.",
+    body: `<div class="chat">${intro}${fold("mac", "x", "No longer asked", null)}</div>` },
 ];
 const TASK = [
   { id: "task-asks", name: "A task that asks", tab: "shelf", nav: title("Shelf"), comp: comp(),
-    banner: `<div class="banner needs">${I("bell")}<div>Asks you<small>In its terminal on dev-1, 4 questions</small></div></div>`,
-    cap: "A task's question shows on its page, in the same card, after its last words. Here a Codex task in Plan mode: Codex has no multiple-choice questions, and its own last choice, <i>None of the above</i>, is Something else with a note.",
-    body: `<div class="hero"><h3>Plan billing</h3><div class="meta"><span class="dot needs"></span>Asks you · dev-1 · codex</div></div><div class="pad" style="display:flex;flex-direction:column;gap:10px"><div class="dlg">${asked("on dev-1")}${steps(1, [0])}${question(1, ["Email link"])}${foot("Back", "Next")}</div></div>` },
+    banner: `<div class="banner needs">${I("bell")}<div>Needs you<small>It asks in its terminal. Answer here, or at the Mac</small></div></div>`,
+    cap: "A task's question shows on its page, in the same card, after its last words. Here a Codex task in Plan mode: Codex's questions take one answer each, and its own last choice, <i>None of the above</i>, is Something else with a note.",
+    body: `<div class="hero"><h3>Plan billing</h3><div class="meta"><span class="dot needs"></span>Needs you · dev-1 · codex</div></div><div class="pad" style="display:flex;flex-direction:column;gap:10px"><div class="dlg">${asked("Plan billing on dev-1")}${steps(1, [0])}${question(1, ["Email link"])}${foot("Back", "Next")}</div></div>` },
+  { id: "task-stopped", name: "A task its runner stopped", tab: "shelf", nav: title("Shelf"), comp: comp(),
+    banner: `<div class="banner needs">${I("bell")}<div>Needs you<small>It asks in its terminal. Answer here, or at the Mac</small></div></div>`,
+    cap: "A Shelf task that asks is stopped to free its runner, so there's no dialog left to type into. Submit sends the answers as a message instead, and the task starts again with them.",
+    body: `<div class="hero"><h3>Plan billing</h3><div class="meta"><span class="dot needs"></span>Needs you · studio · claude</div></div><div class="pad" style="display:flex;flex-direction:column;gap:10px"><div class="dlg">${asked("Plan billing on studio")}${steps(4, [0, 1, 2, 3])}${review()}<div class="qq"><small>It stopped when it asked, so your answers go to it as a message, and it starts again with them.</small></div>${foot("Back", "Submit")}</div></div>` },
 ];
 
 const term = (title, body, cap) => `<figure class="macfig"><div class="term"><div class="tb"><i></i><i></i><i></i>${title}</div><pre>${body}</pre></div><figcaption>${cap}</figcaption></figure>`;

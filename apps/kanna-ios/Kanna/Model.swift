@@ -80,7 +80,7 @@ enum Planner: Equatable {
 
 enum Receipt: Equatable {
     case none, sent, read
-    case waitingTurn, waitingPlanner, waitingStart, dayOld
+    case waitingTurn, waitingQuestion, waitingPlanner, waitingStart, dayOld
     case waitingMachine(String)
     case waitingLink
 }
@@ -136,6 +136,7 @@ enum ChatKind {
     case planner([Block])
     case ask([AskOption])
     case answered(String)
+    case dialog(Dialog)
     case sys(String)
     case round(String, String)
 }
@@ -183,6 +184,7 @@ struct WorkItem: Identifiable {
     var desk: String?
     var machine: String?
     var agent = "claude"
+    var asksInTerminal = false
     var age = ""
     var after = ""
     var branch: String?

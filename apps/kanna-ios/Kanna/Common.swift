@@ -403,6 +403,7 @@ struct ReceiptLine: View {
         case .sent: (false, "Sent")
         case .read: (false, "Read")
         case .waitingTurn: (true, "Waiting for its turn to end")
+        case .waitingQuestion: (true, "Waits until the question is answered")
         case .waitingPlanner: (true, "Waiting for the planner")
         case .waitingStart: (true, "Waits until it starts")
         case .waitingMachine(let m): (true, "Sends when \(m) is back")

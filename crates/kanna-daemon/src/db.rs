@@ -360,6 +360,22 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
     );
 "), Step::Sql("
     alter table messages add column held text;
+"), Step::Sql("
+    create table phone_chat_wider (
+        repo text not null,
+        seq integer not null,
+        at real not null,
+        kind text not null check (kind in ('me', 'say', 'ask', 'show', 'round', 'sys', 'dialog')),
+        client text,
+        message integer references messages (id),
+        read integer not null default 0,
+        doc text not null default '{}' check (json_valid(doc)),
+        primary key (repo, seq)
+    );
+    insert into phone_chat_wider (repo, seq, at, kind, client, message, read, doc) select repo, seq, at, kind, client, message, read, doc from phone_chat;
+    drop table phone_chat;
+    alter table phone_chat_wider rename to phone_chat;
+    create unique index phone_chat_once on phone_chat (repo, client) where client is not null;
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -2431,6 +2447,29 @@ mod tests {
         assert_eq!(db.planner("/w/app").unwrap(), Some(serde_json::json!({ "agent": "claude", "session": "s2" })));
         assert_eq!(db.planner("/w/tool").unwrap(), Some(serde_json::json!({ "agent": "codex" })));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_phone_chat_from_before_dialogs_keeps_its_items_and_takes_one() {
+        let dir = folder("dialogs-migration");
+        let wider = MIGRATIONS.iter().position(|s| matches!(s, Step::Sql(sql) if sql.contains("phone_chat_wider"))).unwrap();
+        let conn = connect(&dir.join(FILE)).unwrap();
+        for step in &MIGRATIONS[..wider] {
+            match step {
+                Step::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Step::Run(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.pragma_update(None, "user_version", wider as i64).unwrap();
+        conn.execute("insert into phone_chat (repo, seq, at, kind, client, read, doc) values ('r', 1, 5.0, 'me', 'c1', 1, '{\"text\":\"hi\"}')", []).unwrap();
+        drop(conn);
+        let db = Db::open(&dir).unwrap();
+        let kept = db.phone_item_of("r", "c1").unwrap().unwrap();
+        assert_eq!((kept.seq, kept.doc["text"].as_str()), (1, Some("hi")));
+        let asked = db.put_phone_item("r", "dialog", None, None, &serde_json::json!({ "state": "open" })).unwrap();
+        assert_eq!(asked.seq, 2);
+        assert_eq!(db.phone_dialogs().unwrap().len(), 1);
+        assert_eq!(db.phone_dialog("r").unwrap().unwrap().seq, 2);
     }
 
     #[test]

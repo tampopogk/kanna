@@ -238,14 +238,35 @@ final class FixtureBackend: Backend {
     private static let code = Doc(file: "crates/kanna-daemon/src/agents.rs", line: 160, commit: "270bf73", hot: [161, 161], lines: ["fn agent_for(name: &str) -> Option<Agent> {", "    let kind = kinds().get(name)?;", "    Some(Agent::new(kind, \"codex\"))", "}"])
 
     func send(repo: String, id: String, text: String) async throws -> Item {
-        let item = put(repo, "me", Doc(text: text), client: id)
+        var item = put(repo, "me", Doc(text: text), client: id)
+        if statuses[repo] == "asks", let last = chats[repo + linked]?.last(where: { $0.kind == "dialog" }), ["open", "touched"].contains(last.doc.state ?? ""), let index = chats[repo + linked]?.indices.last {
+            item.waits = "question"
+            chats[repo + linked]?[index] = item
+            return item
+        }
         Task { await run(repo, text) }
         return item
     }
 
     private func run(_ repo: String, _ text: String) async {
         await wait(0.5)
-        if repo == "kmux" {
+        if text.contains("plan the app") {
+            markRead(repo)
+            status(repo, "working")
+            await wait(0.5)
+            let ends = text.contains("at the Mac") ? "mac" : text.contains("touched") ? "touched" : text.contains("no luck") ? "failed" : "phone"
+            say(repo, "say", Doc(text: "Four things to settle before I write the tasks."))
+            say(repo, "dialog", Self.asked(ends))
+            status(repo, "asks")
+            guard ends == "mac" || ends == "touched" else { return }
+            await wait(3)
+            if ends == "mac" {
+                settle(repo, "answered", by: "mac", [["Native"], ["Apple"], ["Trials"], ["Students"]])
+                status(repo, "idle")
+            } else {
+                settle(repo, "touched")
+            }
+        } else if repo == "kmux" {
             say(repo, "sys", Doc(text: "No planner was running for kmux, so one is starting on \(linked)"))
             status(repo, "starting")
             await wait(6)
@@ -271,6 +292,55 @@ final class FixtureBackend: Backend {
             say(repo, "ask", Doc(text: "What should happen to it?", choices: [Choice(label: "Cut it down", why: "Keep the list, drop the page"), Choice(label: "Leave it", why: "Do it later")]))
             status(repo, "asks")
         }
+    }
+
+    static func asked(_ ends: String) -> Doc {
+        func options(_ pairs: [(String, String)]) -> [DialogOption] { pairs.map { DialogOption(label: $0.0, description: $0.1) } }
+        return Doc(text: ends, questions: [
+            DialogQuestion(header: "Approach", question: "Which approach should the app take?", multi: false, options: options([("Native", "SwiftUI on the phone"), ("Web", "A page in Safari")])),
+            DialogQuestion(header: "Sign-in", question: "How do people sign in?", multi: false, options: options([("Passkeys", "No passwords at all"), ("Email link", "A link in their inbox"), ("Apple", "Sign in with Apple")])),
+            DialogQuestion(header: "Billing", question: "Which billing features?", multi: true, options: options([("Trials", "Fourteen days free"), ("Coupons", "Codes at checkout"), ("Invoices", "PDFs by email")])),
+            DialogQuestion(header: "Target", question: "Who is it for first?", multi: false, options: options([("Teachers", "Classrooms"), ("Students", "Homework")])),
+        ], state: "open")
+    }
+
+    private func settle(_ repo: String, _ state: String, by: String? = nil, _ answers: [[String]]? = nil) {
+        let key = repo + linked
+        guard let index = chats[key]?.lastIndex(where: { $0.kind == "dialog" }) else { return }
+        chats[key]?[index].doc.state = state
+        chats[key]?[index].doc.by = by
+        chats[key]?[index].doc.answers = answers
+        if by != nil { chats[key]?[index].doc.ended = Date().timeIntervalSince1970 }
+        for message in chats[key]?.indices ?? 0..<0 where chats[key]?[message].waits != nil && by != nil {
+            chats[key]?[message].waits = nil
+            chats[key]?[message].read = Date().timeIntervalSince1970
+            if let item = chats[key]?[message] { onNotice?(.chat(repo: repo, item: item)) }
+        }
+        if let item = chats[key]?[index] { onNotice?(.chat(repo: repo, item: item)) }
+    }
+
+    func answer(repo: String, id: String, seq: Int, answers: [DialogAnswer]) async throws -> Item {
+        guard let item = chats[repo + linked]?.first(where: { $0.seq == seq }), item.doc.state == "open" else { throw Refused(code: "answered", message: "it was answered already") }
+        settle(repo, "sending")
+        Task {
+            await wait(1.5)
+            if item.doc.text == "failed" { return settle(repo, "failed") }
+            settle(repo, "answered", by: "phone", answers.map(\.shown))
+            status(repo, "working")
+            await wait(1)
+            say(repo, "say", Doc(text: "Thanks. I'll write the tasks."))
+            status(repo, "idle")
+        }
+        return chats[repo + linked]?.first { $0.seq == seq } ?? item
+    }
+
+    func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws {
+        guard let index = spoken[task]?.firstIndex(where: { $0.seq == seq }) else { throw Refused(code: "gone", message: "it isn't asked any more") }
+        spoken[task]?[index].doc.state = "answered"
+        spoken[task]?[index].doc.by = "phone"
+        spoken[task]?[index].doc.answers = answers.map(\.shown)
+        spoken[task]?[index].doc.ended = Date().timeIntervalSince1970
+        set(task) { $0.status = "working"; $0.since = Date().timeIntervalSince1970 }
     }
 
     func choose(repo: String, id: String, seq: Int, choice: String) async throws -> Item {
@@ -369,7 +439,13 @@ final class FixtureBackend: Backend {
             if let index = threads[task]?.lastIndex(where: { $0.you }) { threads[task]?[index].read = Date().timeIntervalSince1970 }
             changed()
             await wait(1)
-            if text.contains("show me") {
+            if text.contains("ask me") {
+                var doc = Self.asked("phone")
+                doc.questions = Array((doc.questions ?? []).prefix(1))
+                doc.state = "stopped"
+                speak(task, "dialog", doc)
+                set(task) { $0.status = "needs"; $0.since = Date().timeIntervalSince1970 }
+            } else if text.contains("show me") {
                 speak(task, "say", Doc(text: "It's **here**, in `build_view.swift`:"))
                 speak(task, "show", Doc(file: "apps/build_view.swift", line: 12, commit: "abcdef1234", hot: [13, 13], lines: ["let old = palette.legacy", "let new = palette.status"]))
                 speak(task, "ask", Doc(text: "Which do I keep?", choices: [Choice(label: "The new one", why: "Restyle the crash page"), Choice(label: "Both")]))
