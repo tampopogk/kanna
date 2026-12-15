@@ -1,6 +1,6 @@
 # Phone: an Agent's Questions
 
-**Status:** built · **Tested:** e2e `phone_questions`, `phone_questions_task`, `real_agent_questions`, `cargo test -p kanna-detect questions`, `-p kanna-daemon` (the store), `FlowTests` (§8) · **Part of:** [Kanna on the phone](mobile-app.md) · **Mockup:** [`references/mockups/phone-questions.html`](../../references/mockups/phone-questions.html) · **Builds on:** [chat](mobile-chat.md), [the Shelf](mobile-shelf.md), [agent status](agent-status.md), [agent messaging](agent-messaging.md)
+**Status:** built · **Tested:** e2e `phone_questions`, `phone_questions_task`, `real_agent_questions`, `cargo test -p kanna-detect questions`, `-p kanna-daemon` (the store), `FlowTests` (§8; written and compiling, not run yet) · **Part of:** [Kanna on the phone](mobile-app.md) · **Mockup:** [`references/mockups/phone-questions.html`](../../references/mockups/phone-questions.html) · **Builds on:** [chat](mobile-chat.md), [the Shelf](mobile-shelf.md), [agent status](agent-status.md), [agent messaging](agent-messaging.md)
 
 When an agent waits on its own question dialog (Claude's AskUserQuestion, Codex's `request_user_input`), the phone shows that dialog: each question, its options with their descriptions, a free-text choice, and Submit. Submit types the answers into the agent's terminal, so the dialog closes there as if answered at the Mac. Before this, the phone showed only *needs you*, and a message from the phone waited behind the dialog, so a planner that asked looked stuck until someone reached the Mac.
 
