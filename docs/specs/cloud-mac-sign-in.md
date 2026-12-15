@@ -99,7 +99,7 @@ Native Sign in with Apple isn't open to a Developer ID app (§1), so the Mac rea
 
 **The mockup** ([`cloud-passkeys.html`](../../references/mockups/cloud-passkeys.html)) shows the Mac's side as built: the three controls signed out, macOS's passkey dialog, the code with your browser, a new account and adding a passkey.
 
-**Tried by hand,** on a Developer ID build of Kanna Staging in a private instance, since only macOS's dialog can make and use a real passkey: sign in with a passkey from iCloud Keychain, make a new account, add a passkey, and cancel each dialog; and *Sign In with Apple…* opening the default browser. Not yet done.
+**Tried by hand,** on a Developer ID build of Kanna Staging in a private instance, since only macOS's dialog can make and use a real passkey: sign in with a passkey from iCloud Keychain, make a new account, add a passkey, and cancel each dialog; and *Sign In with Apple…* opening the default browser. On 15 Dec 2026 the user signed a dev build's private instance in to staging with Apple this way, in their default browser. The passkey dialog is not yet tried: a dev build isn't signed for the Worker's domain, so it shows only *Sign In…*.
 
 ## 7. Rejected
 
