@@ -1,4 +1,4 @@
-use crate::{Error, Kind, Pipeline, Rule, Sizes, Stage, DONE};
+use crate::{Error, Kind, Pipeline, Rule, Sizes, Stage, DONE, QUEUE_PIPELINE};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Default)]
@@ -8,6 +8,7 @@ pub struct Context {
     pub machines: Vec<String>,
     pub roles: Vec<String>,
     pub sizes: Sizes,
+    pub name: Option<String>,
 }
 
 const STRUCTURE: &[Rule] = &[Rule::Undefined, Rule::AfterDone, Rule::Verdict, Rule::Progress, Rule::Reset, Rule::Unbounded];
@@ -18,6 +19,7 @@ pub fn check(pipeline: &Pipeline, context: &Context) -> Result<(), Vec<Error>> {
     arrows(pipeline, &stages, &mut errors);
     reach(pipeline, &stages, &mut errors);
     loops(pipeline, &mut errors);
+    batches(pipeline, &stages, context, &mut errors);
     for stage in &pipeline.stages {
         references(pipeline, &stages, stage, context, &mut errors);
         placement(stage, context, &mut errors);
@@ -119,6 +121,38 @@ fn loops(pipeline: &Pipeline, errors: &mut Vec<Error>) {
         if let Some(line) = visit(pipeline, &stage.name, &mut state) {
             errors.push(Error::new(line, Rule::Unbounded, "this loop has no [max N] on any of its arrows, so the run might never end"));
             return;
+        }
+    }
+}
+
+fn batches(pipeline: &Pipeline, stages: &HashMap<&str, &Stage>, context: &Context, errors: &mut Vec<Error>) {
+    let each: Vec<&Stage> = pipeline.stages.iter().filter(|s| s.each_entry).collect();
+    let settles: Vec<&Stage> = pipeline.stages.iter().filter(|s| s.is_settle()).collect();
+    let Some(batch) = &pipeline.batch else {
+        for stage in each {
+            errors.push(Error::new(stage.line, Rule::Batch, format!("'{}' has each entry, which needs a `batch = N` line", stage.name)));
+        }
+        for stage in settles {
+            errors.push(Error::new(stage.line, Rule::Batch, format!("'{}' is a settle stage, which needs a `batch = N` line", stage.name)));
+        }
+        return;
+    };
+    if context.name.as_deref().is_some_and(|name| name != QUEUE_PIPELINE) {
+        errors.push(Error::new(batch.line, Rule::Batch, format!("batch is for {QUEUE_PIPELINE}.kojo only: a task's run has no entries")));
+    }
+    if !stages.get(pipeline.start.as_str()).is_some_and(|s| s.each_entry) {
+        errors.push(Error::new(batch.line, Rule::Batch, format!("a batch's run starts at a stage with each entry, the one that merges each entry, and '{}' has none", pipeline.start)));
+    }
+    for extra in settles.iter().skip(1) {
+        errors.push(Error::new(extra.line, Rule::Batch, format!("'{}' is a second settle stage: a batch has one", extra.name)));
+    }
+    for arrow in &pipeline.arrows {
+        let (Some(from), Some(to)) = (stages.get(arrow.from.as_str()), stages.get(arrow.to.as_str())) else { continue };
+        if to.each_entry && !from.each_entry && !from.is_settle() {
+            errors.push(Error::new(arrow.line, Rule::Batch, format!("'{}' runs once on the candidate, so it can't lead back to '{}', which runs for each entry: only a settle stage sets up another candidate", from.name, to.name)));
+        }
+        if to.is_settle() && from.each_entry {
+            errors.push(Error::new(arrow.line, Rule::Batch, format!("'{}' runs for each entry, so it can't lead to '{}': settle takes the verdict of a stage that ran on the candidate", from.name, to.name)));
         }
     }
 }

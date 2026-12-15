@@ -1,10 +1,11 @@
-use crate::{Agent, Arrow, Attempts, Budget, Error, Kind, Output, Pipeline, Rule, Stage, Verdict, AGENTS, DONE, REPO_AGENT};
+use crate::{Agent, Arrow, Attempts, Batch, Budget, Error, Kind, Output, Pipeline, Rule, Stage, Verdict, AGENTS, DONE, ENTRIES, MAX_BATCH, REPO_AGENT};
 use std::time::Duration;
 
 pub(crate) enum Line {
     Stage(Box<Stage>),
     Flow(Vec<String>, Vec<Arrow>),
     Budget(Budget),
+    Batch(Batch),
 }
 
 pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
@@ -12,6 +13,7 @@ pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
     let mut stages: Vec<Stage> = Vec::new();
     let mut arrows = Vec::new();
     let mut budget: Option<Budget> = None;
+    let mut batch: Option<Batch> = None;
     let mut start = None;
     for line in lines {
         match line {
@@ -30,6 +32,10 @@ pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
             Line::Budget(found) => match &budget {
                 Some(first) => errors.push(Error::new(found.line, Rule::Syntax, format!("the budget is given twice (first on line {})", first.line))),
                 None => budget = Some(found),
+            },
+            Line::Batch(found) => match &batch {
+                Some(first) => errors.push(Error::new(found.line, Rule::Syntax, format!("batch is given twice (first on line {})", first.line))),
+                None => batch = Some(found),
             },
         }
     }
@@ -56,7 +62,7 @@ pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
         errors.sort_by_key(|e| e.line);
         return Err(errors);
     }
-    Ok(Pipeline { stages, arrows, budget, start, text: text.to_string() })
+    Ok(Pipeline { stages, arrows, budget, batch, start, text: text.to_string() })
 }
 
 pub(crate) fn read(text: &str) -> (Vec<Line>, Vec<Error>) {
@@ -92,6 +98,10 @@ fn read_line(line: &str, number: usize) -> Result<Line, String> {
     if let Some((name, body)) = definition(line) {
         if name == "budget" {
             return budget(body, number).map(Line::Budget);
+        }
+        if name == "batch" {
+            let size = body.parse().ok().filter(|n| (1..=MAX_BATCH).contains(n)).ok_or_else(|| format!("expected `batch = N`, the most entries a merge-queue run takes (1 to {MAX_BATCH}), got '{body}'"))?;
+            return Ok(Line::Batch(Batch { size, line: number }));
         }
         if name == DONE {
             return Err("'done' is reserved: it ends the run".into());
@@ -247,7 +257,7 @@ fn label(body: &str) -> Result<(&str, Option<String>), String> {
 
 fn stage(name: &str, body: &str, number: usize) -> Result<Stage, String> {
     let (body, label) = label(body)?;
-    let mut stage = Stage { name: name.into(), line: number, kind: Kind::Run { command: String::new() }, on: None, within: None, label };
+    let mut stage = Stage { name: name.into(), line: number, kind: Kind::Run { command: String::new() }, on: None, within: None, each_entry: false, label };
     let all = words(body);
     let Some(&(_, first)) = all.first() else {
         return Err(format!("stage '{name}' needs a body: an agent (claude, codex, …), `run COMMAND`, `ask \"QUESTION\"` or `merge STAGE`"));
@@ -255,8 +265,13 @@ fn stage(name: &str, body: &str, number: usize) -> Result<Stage, String> {
     match first {
         "run" => {
             let mut rest = &all[1..];
-            while let [head @ .., (_, key @ ("on" | "within")), (_, value)] = rest {
-                if !placed(&mut stage, key, value)? {
+            while let [head @ .., (_, key @ ("on" | "within" | "each")), (_, value)] = rest {
+                if *key == "each" {
+                    if *value != ENTRIES || stage.each_entry {
+                        break;
+                    }
+                    stage.each_entry = true;
+                } else if !placed(&mut stage, key, value)? {
                     break;
                 }
                 rest = head;
@@ -289,7 +304,19 @@ fn stage(name: &str, body: &str, number: usize) -> Result<Stage, String> {
             only_placement(&mut stage, &body[at + all[1].1.len()..], "merge")?;
             stage.kind = Kind::Merge(into);
         }
+        "settle" => {
+            let halves = matches!(all.get(1..3), Some([(_, "by"), (_, "halves")]));
+            if !halves && all.get(1).is_some_and(|(_, word)| *word == "by") {
+                return Err("`settle` narrows a failed batch `by halves`, or with no word after it only as its judge says".into());
+            }
+            let after = all.get(if halves { 2 } else { 0 }).map_or(body.len(), |(at, word)| at + word.len());
+            only_placement(&mut stage, &body[after..], "settle")?;
+            stage.kind = Kind::Settle { halves };
+        }
         _ => stage.kind = Kind::Agent(Box::new(agent(&mut stage, &all)?)),
+    }
+    if stage.each_entry && stage.on.is_some() {
+        return Err("an `each entry` stage runs where the queue lands, so it takes no `on`".into());
     }
     Ok(stage)
 }
@@ -326,7 +353,7 @@ fn agent(stage: &mut Stage, all: &[(usize, &str)]) -> Result<Agent, String> {
         None => (all[0].1, None),
     };
     if !AGENTS.contains(&tool) && tool != REPO_AGENT {
-        return Err(format!("unknown agent '{tool}'; use {}, {REPO_AGENT} for the repo's tasks.agent, or run, ask or merge", AGENTS.join(", ")));
+        return Err(format!("unknown agent '{tool}'; use {}, {REPO_AGENT} for the repo's tasks.agent, or run, ask, merge or settle", AGENTS.join(", ")));
     }
     let efforts: &[&str] = if tool == "codex" { &["low", "medium", "high", "xhigh"] } else { &["low", "medium", "high"] };
     if let Some(effort) = effort.filter(|e| !efforts.contains(e)) {
@@ -355,6 +382,10 @@ fn agent(stage: &mut Stage, all: &[(usize, &str)]) -> Result<Agent, String> {
             "model" => agent.model = Some(value("a model's name")?.into()),
             "each" => {
                 let output = value("STAGE.KEY, a named list a stage before it produced")?;
+                if output == ENTRIES {
+                    stage.each_entry = true;
+                    continue;
+                }
                 let Some((from, key)) = output.split_once('.').filter(|(s, k)| is_name(s) && !k.is_empty()) else {
                     return Err(format!("each takes STAGE.KEY, as in each plan.parts, got '{output}'"));
                 };
@@ -381,6 +412,9 @@ fn agent(stage: &mut Stage, all: &[(usize, &str)]) -> Result<Agent, String> {
             "label" => return Err("label \"TEXT\" goes last in a stage".into()),
             _ => return Err(format!("unexpected '{word}'; an agent stage takes prompt NAME, verdict, each STAGE.KEY, xN by STAGE, guard STAGE, emits, on PLACEMENT, within DURATION, resume STAGE, model NAME and label \"TEXT\"")),
         }
+    }
+    if stage.each_entry && (agent.attempts.is_some() || agent.guard.is_some()) {
+        return Err("`each entry` doesn't go with xN or guard".into());
     }
     Ok(agent)
 }

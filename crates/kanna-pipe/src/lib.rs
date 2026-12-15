@@ -17,12 +17,16 @@ pub const DONE: &str = "done";
 pub const AGENTS: &[&str] = &["claude", "codex", "opencode", "agy"];
 pub const REPO_AGENT: &str = "agent";
 pub const ASSUMED_PARTS: u32 = 2;
+pub const ENTRIES: &str = "entry";
+pub const QUEUE_PIPELINE: &str = "merge-queue";
+pub const MAX_BATCH: u32 = 32;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pipeline {
     pub stages: Vec<Stage>,
     pub arrows: Vec<Arrow>,
     pub budget: Option<Budget>,
+    pub batch: Option<Batch>,
     pub start: String,
     pub text: String,
 }
@@ -34,6 +38,7 @@ pub struct Stage {
     pub kind: Kind,
     pub on: Option<String>,
     pub within: Option<Duration>,
+    pub each_entry: bool,
     pub label: Option<String>,
 }
 
@@ -43,6 +48,7 @@ pub enum Kind {
     Run { command: String },
     Ask { question: String },
     Merge(String),
+    Settle { halves: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,6 +101,12 @@ pub struct Budget {
     pub line: usize,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    pub size: u32,
+    pub line: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     Syntax,
@@ -115,6 +127,7 @@ pub enum Rule {
     Placement,
     Budget,
     Emits,
+    Batch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,14 +193,20 @@ impl Stage {
             Kind::Run { .. } => "a run stage",
             Kind::Ask { .. } => "an ask stage",
             Kind::Merge(_) => "a merge stage",
+            Kind::Settle { .. } => "a settle stage",
         }
+    }
+
+    pub fn is_settle(&self) -> bool {
+        matches!(self.kind, Kind::Settle { .. })
     }
 
     pub fn sessions(&self, sizes: &Sizes) -> u32 {
         let Some(agent) = self.agent() else { return 0 };
         let attempts = agent.attempts.as_ref().map_or(1, |a| a.count);
         let parts = agent.each.as_ref().map_or(1, |each| sizes.get(&each.to_string()).copied().unwrap_or(ASSUMED_PARTS));
-        attempts * parts
+        let entries = if self.each_entry { sizes.get(ENTRIES).copied().unwrap_or(1) } else { 1 };
+        attempts * parts * entries
     }
 }
 
@@ -244,7 +263,27 @@ impl Pipeline {
     }
 
     pub fn max_sessions(&self, sizes: &Sizes) -> u32 {
-        self.worst(|stage| stage.sessions(sizes))
+        let mut sizes = sizes.clone();
+        if let Some(batch) = &self.batch {
+            sizes.entry(ENTRIES.to_string()).or_insert(batch.size);
+        }
+        self.worst(|stage| stage.sessions(&sizes))
+    }
+
+    pub fn settle(&self) -> Option<&Stage> {
+        self.stages.iter().find(|s| s.is_settle())
+    }
+
+    pub fn entered(&self, group: &str) -> Option<&str> {
+        let mut at = group;
+        for _ in 0..self.stages.len() + 1 {
+            let arrow = self.arrows.iter().find(|a| a.from == at && a.when != Some(Verdict::Fail))?;
+            match self.stage(&arrow.to) {
+                Some(next) if next.each_entry => at = &next.name,
+                _ => return Some(&arrow.to),
+            }
+        }
+        None
     }
 
     pub fn fanouts(&self) -> Vec<&Stage> {
