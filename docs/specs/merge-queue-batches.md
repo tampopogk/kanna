@@ -141,13 +141,26 @@ flowchart TD
 
 ## 9. Several tests at once
 
-`batch = 8, 2 at once` lets two candidates be under test together, each on a different machine among those the test stage's `on` names, in that machine's warm queue worktree. Two tests on one machine are never worth it: on 3 Dec a test stage beside task builds took 26 m 38 s against its usual 5, and timing tests failed.
+A later version tests on a pool: several of your machines that declare one role ([remote stages §1](remote-stages.md#1-placement)), each with a warm queue worktree. The pipeline names it where it names any machine, on the test stage:
 
-| When | The spare machine tests | Worth it |
+```
+test = run scripts/merge-test.sh on merge-test label "testing"
+```
+
+`settle` then sets up as many candidates as the pool has machines free, and each is tested on one of them. A pool of one is this spec as written. A machine never runs two tests: on 3 Dec a test stage beside task builds took 26 m 38 s against its usual 5, and timing tests failed.
+
+| When | The spare machines test | Worth it |
 |---|---|---|
-| narrowing by halves | a second prefix, so each round cuts the suspects to a third | always: 8 entries take 2 rounds of 30 minutes where one machine takes 3 |
+| narrowing by halves | a prefix on each, so k machines leave one suspect in k+1 after a round | always: with 7 machines a bad batch of 8 is settled in one round of 30 minutes, where one machine takes 3 |
 | the judge put an entry back | that entry alone on main, so the blame is checked from both sides in one round | when the judge's guesses are often wrong |
 | a batch is under test and entries wait | the next batch, merged on top of this candidate; kept only if this one passes whole | while batches nearly always pass, as measured |
+
+**What this version keeps open for it:**
+
+- **`settle` sets up a list of candidates,** of one for now, and takes verdicts in any order. The suspects come from the tests by commit, whichever machine ran them and however many ran at once.
+- **A candidate is a commit,** not the state of one worktree: the chain is built where the queue lands, and a test only needs that commit, which is what a remote stage is sent.
+- **The judge's `pick`** can name more than one candidate when there are machines for them.
+- **The batch's row keeps each candidate** with its commit, machine and verdict, and the tab lists them, so several under test show as rows of the same list.
 
 It needs [merge queue across machines](merge-queue-machines.md) and is built after it.
 
