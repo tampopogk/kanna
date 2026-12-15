@@ -3,35 +3,38 @@ import SwiftUI
 struct ChatView: View {
     @Environment(Store.self) private var store
     @State private var viewport: CGFloat = 0
+    @State private var position = ScrollPosition(edge: .bottom)
 
     var body: some View {
         VStack(spacing: 0) {
             OfflineBanner()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(store.repo.chat) { item in
-                            ChatRow(item: item)
-                                .id(item.id)
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                        }
-                        if !store.offline { WorkingRow().id("working") }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(store.repo.chat) { item in
+                        ChatRow(item: item)
+                            .id(item.id)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 8)
-                    .frame(minHeight: viewport, alignment: .bottom)
-                    .tapDismissesKeyboard()
+                    if !store.offline { WorkingRow().id("working") }
                 }
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { viewport = $0 }
-                .defaultScrollAnchor(.bottom)
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: store.repo.chat.count) {
-                    withAnimation(.snappy) { proxy.scrollTo("working", anchor: .bottom) }
-                }
-                .onChange(of: store.currentID) {
-                    proxy.scrollTo("working", anchor: .bottom)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+                .frame(minHeight: viewport, alignment: .bottom)
+                .tapDismissesKeyboard()
+            }
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { viewport = $0 }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .scrollPosition($position)
+            .onChange(of: store.repo.chat.count) {
+                withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
+            }
+            .onChange(of: store.currentID) {
+                position.scrollTo(edge: .bottom)
+            }
+            .onChange(of: store.toLatest) {
+                withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
             }
         }
         .background(K.bg)

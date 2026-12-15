@@ -3,6 +3,7 @@ use crate::stats::{section, tile, Commit};
 use kanna_mux::json::{json, string, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub const LAND: &str = "Time to land: from the run's start to main moving to its commit, so a merge-queue run's is its merge and tests, not the task's work";
 pub const CAVEAT: &str = "Bugs traced back are SZZ's guesses: its F1 is about 0.6, so read them across many runs, not for one. A Fixes: trailer makes a trace exact.";
 
 const SERIES: usize = 3;
@@ -526,13 +527,13 @@ pub fn section_of(runs: &[Numbers], stages: &HashMap<String, Vec<StageRow>>, day
         }
         names
     });
-    let summary_note = format!("Per run unless said otherwise: medians. Tokens: in, cache writes and out; cache reads are in the JSON. Bugs traced back: fix commits on main blamed to the run's merge (SZZ). Changed lines covered: lines the run's merge changed that a test later ran. Quality delta: the points erosion / verbosity moved at the merge. {CAVEAT}");
+    let summary_note = format!("Per run unless said otherwise: medians. {LAND}. Tokens: in, cache writes and out; cache reads are in the JSON. Bugs traced back: fix commits on main blamed to the run's merge (SZZ). Changed lines covered: lines the run's merge changed that a test later ran. Quality delta: the points erosion / verbosity moved at the merge. {CAVEAT}");
     let mut body = section("pipelines", "Pipelines", note, vec![
         tile("pipelines", "", Value::Null, None, summary_note, 6, summary_table(&found)),
         dots("run-land", "Time to land", "hours", &found, from, now, |r| r.to_land.map(|s| s / HOUR), |v| hours(v * HOUR)),
         dots("run-tokens", "Tokens", "millions", &found, from, now, |r| Some(r.tokens() as f64 / 1e6), |v| amount(v * 1e6)),
         dots("run-rework", "Rework loops", "fix visits", &found, from, now, |r| Some(r.rework as f64), tenth),
-        tile("recent", "Recent runs", Value::Null, None, String::new(), 6, runs_table(&found, &recent, today)),
+        tile("recent", "Recent runs", Value::Null, None, LAND.to_string(), 6, runs_table(&found, &recent, today)),
         tile("machines", "Stage times by machine", Value::Null, None, "median · visits".to_string(), 6, machines_table(&times)),
     ]);
     body["filters"] = json!({ "days": days, "pipelines": names });

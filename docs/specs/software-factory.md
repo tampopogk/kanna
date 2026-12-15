@@ -138,7 +138,7 @@ Every visit writes a row; everything below is a query over them, shown on the Ru
 
 | Per run | Is |
 |---|---|
-| time to land; time to hand back; active time | started to the merge on main; started to handed back; the sum of visits |
+| time to land; time to hand back; active time | started to main moving to its merge; started to handed back; the sum of visits |
 | sessions, turns, tokens, cost | sums |
 | rework loops | fail arrows taken, by stage |
 | review findings; test failures | sums; `run` visits that failed |

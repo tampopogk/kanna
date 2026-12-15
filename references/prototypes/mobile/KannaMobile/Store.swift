@@ -14,6 +14,7 @@ final class Store {
     var repos = Fixtures.repos
     var currentID = "kanna"
     var tab = AppTab.chat
+    var toLatest = 0
     var shelfPath: [UUID] = []
     var machinePath: [MachineRoute] = []
     var quizPath: [String] = []
@@ -43,6 +44,12 @@ final class Store {
     var scrub: Int?
     var scrollStats: String?
     private var generation = 0
+
+    func select(_ new: AppTab) {
+        if new == .chat { toLatest += 1 }
+        tab = new
+    }
+
     func nextGeneration() { generation += 1 }
     private var pending: [UUID] = []
 

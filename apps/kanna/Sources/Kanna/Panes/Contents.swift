@@ -536,7 +536,7 @@ final class Contents {
                 return view.receive(DiffResult.failed(folder: source.path, args: source.args, error: message), serial: 0)
             }
             diffContents[id] = content
-            if let latest = diffLatest[content], let digest = answer["digest"]?.string, latest["diff"]?["digest"]?.string == digest {
+            if let latest = diffLatest[content], DiffAnswer.showsLatest(latest: latest["diff"]?["digest"]?.string, answered: answer["digest"]?.string) {
                 show(diff: latest, in: view)
             } else {
                 show(diff: answer, in: view)

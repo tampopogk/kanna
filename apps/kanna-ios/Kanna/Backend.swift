@@ -70,6 +70,7 @@ struct Paired: Codable {
     var good: String?
     var known: [Reach]?
     var relay: String?
+    var cloud: Bool?
 }
 
 struct MachineInfo: Codable, Equatable, Identifiable {
@@ -239,6 +240,8 @@ protocol Backend: AnyObject {
     var phoneName: String { get }
     var paired: Paired? { get }
     func pair(scanned: String) async throws -> Paired
+    func adopt(_ machine: Paired)
+    func leave()
     func connect(to machine: Reach?) async throws -> Hello
     func networkChanged()
     func askLocalNetwork()

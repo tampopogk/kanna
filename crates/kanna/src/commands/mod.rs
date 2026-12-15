@@ -4,6 +4,7 @@ pub mod arrange;
 pub mod build;
 pub mod builds;
 pub mod capabilities;
+pub mod cloud;
 pub mod close;
 pub mod comment;
 pub mod completions;
@@ -147,6 +148,7 @@ pub static COMMANDS: &[Command] = &[
     project::COMMAND,
     machine::COMMAND,
     accounts::COMMAND,
+    cloud::COMMAND,
     agents::COMMAND,
     markup::COMMAND,
     comment::COMMAND,

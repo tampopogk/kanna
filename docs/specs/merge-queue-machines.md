@@ -57,6 +57,9 @@ judge   -[pass]-> done
 - **`here` is the landing machine** in a merge-queue pipeline, since that is where its run lives. A stage with no `on` runs there.
 - **Checked** by `kanna pipeline check merge-queue` and when an entry starts: `lands` admitted only in `merge-queue.kojo`, at most once, its placement answered by exactly one machine; each stage's placements answered by some machine (`no such machine`, [remote stages §1](remote-stages.md#1-placement)). A pipeline whose `resolve` is placed off the landing machine is a warning: a conflicting merge can't travel ([4](#4-stages-on-other-machines)).
 
+- **Which copy counts:** `lands` is read from main, the stages from the merge ([merge queue §3.2](merge-queue.md#32-the-pipeline-interface)). A branch that edits a stage or its `on` runs its own; a branch that edits `lands` still lands where main says, and its line applies from the next entry.
+- **When a landing changes `lands`,** the old machine sends main to the new one ([8](#8-other-machines-mains-and-origin)), then its waiting entries as joins, in their order. Until the new machine's main has moved, they wait where they are and say why.
+
 **A pipeline that names no machine,** and the default pipeline, which has none:
 
 | The project is cloned on | With no `lands` line, the queue lands on |
@@ -83,7 +86,7 @@ sequenceDiagram
     L-->>T: the task's record Done, and main's bundle (8)
 ```
 
-- **Where it goes:** the task's daemon reads the landing machine from its own main's kojo, else the record's `queue` field ([2](#2-the-kojo)). The landing machine reads its own, and refuses an entry if they disagree (`this queue lands on jeremys-mac-studio now`); the task's machine retries there.
+- **Where it goes:** the task's daemon reads the landing machine from its own main's kojo, else the record's `queue` field ([2](#2-the-kojo)). The landing machine reads its own, and refuses an entry if they disagree (`this queue lands on jeremys-mac-studio now`); the task's machine retries there. The task's machine checks the merge's pipeline against its own main, so `kanna task merge` can refuse at once; the landing machine checks again against its main, which may be newer, and a refusal there reaches the task as a failure does ([5](#5-failures-take-out-and-resume)).
 - **The branch travels by bundle** on a `transfer` stream, `args {queue, task, head, message, by}`: [transfer's](task-transfer.md#2-what-moves) `bundle` of the branch at the recorded head, less what the landing clone has. Nothing goes through origin, so the task's machine needs no push credentials and the entry doesn't depend on it after this: it can sleep. The landing machine keeps the head as `refs/kanna/queue-in/TASK` until the entry ends.
 - **Order** is arrival at the landing machine, as GitHub and bors order by when the merge was asked of them. A request that waited for an offline landing machine ([7](#7-offline-wait-dont-fail)) goes behind the entries already there.
 - **The task** leaves the Desk or Shelf of its own machine, as today; its record says `queued` with the entry's id. Its worktree and branch stay on its machine until Done.
@@ -167,8 +170,9 @@ e2e `merge_queue_machines`, two paired private daemons (`a` and `b`, iroh loopba
 4. `a` stopped: `b`'s tab shows `a is offline` with the entries as last said and the count kept; a merge on `b` waits to join and joins when `a` is back. `b` stopped mid-test with `on b` alone: the entry waits and says so, and with `, here` the test runs on `a` after the away limit (shortened for the test).
 5. Take out from `b` of an entry on `a`.
 6. Migration: `b` with an entry in its own queue from before restarts on this version; the entry joins `a`'s queue and lands there.
+7. A branch that changes `lands` to `b` lands on `a`; the entry queued behind it moves to `b` and lands there.
 
-Units: `cargo test -p kanna-pipe` for `lands` (parse; only in `merge-queue.kojo`; exactly one machine; not a list) and `on` lists; `-p kanna-daemon queue::` for `view` (the count is the live rows, ended rows aren't counted, a landing machine away keeps its rows marked stale) and the landing machine chosen from the kojo, else the field, else the planner machine.
+Units: `cargo test -p kanna-pipe` for `lands` (parse; only in `merge-queue.kojo`; exactly one machine; not a list) and `on` lists; `-p kanna-daemon queue::` for `view` (the count is the live rows, ended rows aren't counted, a landing machine away keeps its rows marked stale) and the landing machine chosen from main's kojo (never the branch's), else the field, else the planner machine.
 
 ## 11. Rejected
 

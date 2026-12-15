@@ -57,7 +57,7 @@ flowchart TB
 | [The app link](specs/app-link.md) | The app's connection to the daemon: messages, snapshots, the app starting the daemon |
 | [Daemon build](specs/daemon-build.md) | A relaunched app of another build replaces the daemon |
 | [Your machines](specs/machines.md) · [identity and pairing](specs/machine-identity.md) · [tasks across machines](specs/machine-tasks.md) · [agent sign-in](specs/agent-sign-in.md) | The machines your daemons trust, paired by code, sharing a backlog: free, LAN first |
-| [Kanna Cloud](specs/kanna-cloud.md) · [the Prototype](specs/cloud-prototype.md) · [build Macs](specs/build-macs.md) | A service that runs your tasks on Kanna's VMs, its directory and relays, build Macs; open source, so anyone can run one |
+| [Kanna Cloud](specs/kanna-cloud.md) · [the Prototype](specs/cloud-prototype.md) · [the service](specs/cloud-service.md) · [build Macs](specs/build-macs.md) | A service that runs your tasks on Kanna's VMs, its directory and relays, build Macs; open source, so anyone can run one |
 | [Restarting the daemon](specs/daemon-restart.md) | Terminals on disk, adopting the keeper's ptys |
 | [Pane sizes](specs/pane-sizes.md) | A program sees its view's size across a relaunch and a restart, and on the Shelf and in the backlog |
 | [The daemon's socket](specs/daemon-socket.md) | The app keeps `kanna.sock`'s listener, so it answers through a daemon restart |

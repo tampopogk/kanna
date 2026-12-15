@@ -102,6 +102,10 @@ impl Client {
         self.endpoint.id().to_string()
     }
 
+    pub fn claim(&self, device: &str, time: u64) -> Value {
+        crate::app_claim::sign(self.endpoint.secret_key(), device, time)
+    }
+
     fn conns(&self) -> std::sync::MutexGuard<'_, HashMap<String, Connection>> {
         self.conns.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

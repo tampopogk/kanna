@@ -352,7 +352,7 @@ shelf_search() {
   check test "$(search selected)" == 0 || { desk search; return 1; }
   key down; key return
   check wait_for 10 eval '[[ "$(desk shelf)" != *"$(tid 4)"* && "$(desk tasks.0.title)" == "Start tasks past the Shelf" ]]' || { desk shelf; desk tasks; desk note; return 1; }
-  check wait_for 5 eval '[[ "$(search query)" == "" ]]' || { echo "shelf_search: the search stayed after starting its task"; desk search; return 1; }
+  check test "$(search query),$(search found)" == 'shelf,["'"$(tid 3)"'"]' || { echo "shelf_search: the search didn't stay after moving its task to the Desk"; desk search; return 1; }
   local listed; listed="$(cd "$repo" && kanna task list shelf | placed)"
   check test "$(wc -l <<<"$listed" | tr -d ' ')" == 2 || { echo "$listed"; return 1; }
   [[ "$listed" == *"Start tasks past the Shelf"*"Desk"* && "$listed" == *"$(sid 3)"*"Shelf"* ]] || { echo "shelf_search: kanna task list QUERY"; echo "$listed"; return 1; }
@@ -910,6 +910,45 @@ print(next((t.get("folder") or "" for t in r["shelf"] + r.get("merging", []) if 
   touch "$gate"
   check wait_for 60 eval '[[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select place from tasks where id = '"'$a'"'")" == done ]]' || { echo "merge_claims_ready: A didn't land"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select task, state, doc from merge_queue"; return 1; }
   check wait_for 10 eval 'in_repo task messages "$b" | grep -q "\"A\"'"'"'s work is in main now. Nothing you build on"' || { echo "merge_claims_ready: B didn't hear base-merged"; in_repo task messages "$b"; return 1; }
+  stop_agents
+}
+
+scenario merge_queue_merged_pipeline M4
+merge_queue_merged_pipeline() {
+  local me=merge_queue_merged_pipeline
+  start_daemon && start_app || { echo "$me line $LINENO"; return 1; }
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/merged" agent="$repo_root/tools/mock-agent/mock-agent"
+  mkdir -p "$repo" && git -C "$repo" init -q -b main || { echo "$me line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
+  printf '.kanna/tmp/\n' >"$repo/.gitignore"
+  git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "$me line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  folder() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
+r = json.load(sys.stdin)
+print(next((t.get("folder") or "" for t in r.get("desk", []) + r["shelf"] + r.get("merging", []) if t["id"] == sys.argv[1]), ""))' "$1"; }
+  stages() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select group_concat(stage || ':' || verdict, ' ') from (select * from run_stages where run = (select run from merge_queue where task = '$1') order by id)"; }
+  landed() { [[ "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select place from tasks where id = '$1'")" == done ]]; }
+  in_repo task new Old "hello there" --agent "$agent" >/dev/null && in_repo task new Edits "hello there" --agent "$agent" >/dev/null || { echo "$me line $LINENO"; return 1; }
+  local a b fa fb said; a="$(tid 1)" b="$(tid 2)"
+  in_repo task start "$a" >/dev/null && fa="$(folder "$a")" && [[ -n "$fa" ]] || { echo "$me: Old didn't start"; return 1; }
+  echo a >"$fa/a.txt" && git -C "$fa" add a.txt && git -C "$fa" commit -qm a && in_repo task ready "$a" >/dev/null || { echo "$me line $LINENO"; return 1; }
+  check wait_for 20 eval 'in_repo task list | grep -qE "^$(sid 1) +Old +no tests"' || { echo "$me: Old, claimed in a repo with no tests, doesn't say no tests:"; in_repo task list; return 1; }
+  said="$(in_repo task merge "$a" -m old 2>&1)" && { echo "$me: Old was queued with no tests anywhere: $said"; return 1; }
+  [[ "$said" == *"has no tests for the merge queue"* ]] || { echo "$me: the refusal said: $said"; return 1; }
+  mkdir -p "$repo/.kanna/pipelines" && printf 'merge = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD"\nmainline = run true\nmerge -[pass]-> mainline\nmainline -[pass]-> done\n' >"$repo/.kanna/pipelines/merge-queue.kojo" || { echo "$me line $LINENO"; return 1; }
+  git -C "$repo" add -A && git -C "$repo" commit -qm "main gets a merge-queue pipeline" || { echo "$me line $LINENO"; return 1; }
+  [[ ! -e "$fa/.kanna/pipelines/merge-queue.kojo" ]] || { echo "$me: Old's branch has the pipeline, so it doesn't test the bug"; return 1; }
+  check wait_for 20 eval 'in_repo task list | grep -qE "^$(sid 1) +Old +ready"' || { echo "$me: Old doesn't say ready once main has a pipeline:"; in_repo task list; return 1; }
+  in_repo task start "$b" >/dev/null && fb="$(folder "$b")" && [[ -n "$fb" ]] || { echo "$me: Edits didn't start"; return 1; }
+  sed -i '' 's/mainline/branchline/g' "$fb/.kanna/pipelines/merge-queue.kojo" && git -C "$fb" commit -qam "its own pipeline" || { echo "$me line $LINENO"; return 1; }
+  said="$(in_repo task merge "$a" -m old 2>&1)" || { echo "$me: Old, made before main had its pipeline, was refused: $said"; return 1; }
+  check wait_for 60 landed "$a" || { echo "$me: Old didn't land"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select task, state, doc from merge_queue"; return 1; }
+  check test "$(stages "$a")" == "merge:pass mainline:pass" || { echo "$me: Old didn't run main's pipeline: $(stages "$a")"; return 1; }
+  said="$(in_repo task merge "$b" -m edits 2>&1)" || { echo "$me: Edits was refused: $said"; return 1; }
+  check wait_for 60 landed "$b" || { echo "$me: Edits didn't land"; sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select task, state, doc from merge_queue"; return 1; }
+  check test "$(stages "$b")" == "merge:pass branchline:pass" || { echo "$me: Edits didn't run its own pipeline: $(stages "$b")"; return 1; }
+  grep -q branchline "$repo/.kanna/pipelines/merge-queue.kojo" || { echo "$me: Edits' pipeline isn't in main"; return 1; }
   stop_agents
 }
 

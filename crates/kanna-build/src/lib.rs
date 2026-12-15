@@ -32,6 +32,8 @@ pub const PROTOCOL: u32 = 5;
 
 pub const COMMIT: &str = env!("KANNA_BUILD_COMMIT");
 
+pub const CLOUD: &str = env!("KANNA_BUILD_CLOUD");
+
 pub fn build_id(binary: &Path) -> Option<String> {
     let mut file = std::fs::File::open(binary).ok()?;
     let mut hasher = Sha256::new();
