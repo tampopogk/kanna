@@ -1204,7 +1204,7 @@ impl Runs {
             .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), fs::read_to_string(&p).ok()?)))
             .collect();
         let shown = file.display().to_string();
-        let pipeline = self.checked(&text, &shown, &prompts)?;
+        let pipeline = self.checked(&text, &shown, &prompts, &name)?;
         let request = match string(args, "request").filter(|r| !r.trim().is_empty()) {
             Some(request) => request.to_string(),
             None => task.message.clone().unwrap_or_default(),
@@ -1233,9 +1233,9 @@ impl Runs {
         ]))
     }
 
-    fn checked(&self, text: &str, shown: &str, prompts: &BTreeMap<String, String>) -> Result<Pipeline, KmuxError> {
+    fn checked(&self, text: &str, shown: &str, prompts: &BTreeMap<String, String>, name: &str) -> Result<Pipeline, KmuxError> {
         let (machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
-        let context = Context { prompts: prompts.clone(), machine: Some(self.host.clone()), machines, roles, ..Context::default() };
+        let context = Context { prompts: prompts.clone(), machine: Some(self.host.clone()), machines, roles, name: Some(name.to_string()), ..Context::default() };
         let pipeline = kanna_pipe::parse(text).map_err(|errors| KmuxError::new("invalid", errors.iter().map(|e| e.at(shown)).collect::<Vec<_>>().join("\n")))?;
         let unbuilt = unbuilt(&pipeline);
         let nowhere: Vec<String> = pipeline.stages.iter().filter_map(|stage| match self.placed(stage.on.as_deref()) {
@@ -1253,7 +1253,7 @@ impl Runs {
     }
 
     pub fn start_owned(&self, started: Started) -> Result<String, KmuxError> {
-        let pipeline = self.checked(&started.text, &started.shown, &started.prompts)?;
+        let pipeline = self.checked(&started.text, &started.shown, &started.prompts, &started.name)?;
         self.open_run(started, pipeline).map(|(id, _)| id)
     }
 

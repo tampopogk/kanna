@@ -146,6 +146,7 @@ pub struct Batch {
     pub starts: u64,
     pub size: u32,
     pub halves: bool,
+    pub tests: bool,
     pub settle: Option<String>,
     pub each: Vec<String>,
     pub labels: Value,
@@ -176,7 +177,7 @@ impl Batch {
         });
         let doc = json!({
             "main": self.main, "now": self.now, "worker": self.worker, "branch": self.branch, "attempt": self.attempt, "starts": self.starts, "size": self.size,
-            "halves": self.halves, "settle": opt(self.settle.as_deref()), "each": self.each, "labels": self.labels,
+            "halves": self.halves, "tests": self.tests, "settle": opt(self.settle.as_deref()), "each": self.each, "labels": self.labels,
             "entries": self.members.iter().map(Member::to_value).collect::<Vec<_>>(),
             "candidates": self.candidates.iter().map(Candidate::to_value).collect::<Vec<_>>(),
             "choice": self.choice, "chains": self.chains, "landed": self.landed,
@@ -210,6 +211,7 @@ impl Batch {
             starts: doc.get("starts").and_then(Value::as_u64).unwrap_or(0),
             size: doc.get("size").and_then(Value::as_u64).unwrap_or(1) as u32,
             halves: flag("halves"),
+            tests: flag("tests"),
             settle: string(doc, "settle").map(String::from),
             each: list_of(doc, "each"),
             labels: doc.get("labels").cloned().unwrap_or(Value::Null),
@@ -409,15 +411,16 @@ impl Queue {
             batch.settle = parsed.settle().map(|s| s.name.clone());
             batch.halves = parsed.settle().is_some_and(|s| matches!(s.kind, kanna_pipe::Kind::Settle { halves: true }));
             batch.each = parsed.stages.iter().filter(|s| s.each_entry).map(|s| s.name.clone()).collect();
+            batch.tests = parsed.stages.iter().any(|s| !s.each_entry && matches!(s.kind, kanna_pipe::Kind::Run { .. } | kanna_pipe::Kind::Agent(_)));
         }
         batch.labels = labels(&pipeline);
         (batch.settling, batch.pending, batch.done, batch.over, batch.recorded, batch.choice) = (false, false, false, None, 0, None);
         (batch.stage, batch.label, batch.needs, batch.told, batch.waits) = (None, None, None, None, None);
-        let candidate = batch.candidate();
-        self.set_up(&batch, &candidate);
         let mut prompts = prompts(&worktree);
         prompts.entry(RESOLVE_PROMPT.to_string()).or_insert_with(|| fill_batch(BATCH_RESOLVE_TEXT, &batch.main, &batch.now, &branch));
         prompts.entry(PROMPT.to_string()).or_insert_with(|| fill_batch(BATCH_JUDGE_TEXT, &batch.main, &batch.now, &branch));
+        let candidate = batch.candidate();
+        self.set_up(&batch, &candidate);
         let mut env = BTreeMap::from([(BASE_VAR.to_string(), batch.now.clone()), (ENTRIES_VAR.to_string(), worktree.join(ENTRIES_FILE).to_string_lossy().into_owned()), (BATCH_VAR.to_string(), batch.id.clone())]);
         if let Some(command) = test_command(&repo) {
             env.insert(TEST_VAR.to_string(), command);
@@ -768,11 +771,22 @@ impl Queue {
         }
     }
 
-    fn verdict_of(&self, batch: &Batch) -> Option<(StageRow, bool)> {
-        let stages = self.db.stages(batch.run.as_deref()?).unwrap_or_default();
+    fn verdict_of(&self, batch: &Batch) -> Result<Option<(StageRow, bool)>, String> {
+        let Some(run) = batch.run.as_deref() else { return Ok(None) };
+        let stages = self.db.stages(run).map_err(|e| e.to_string())?;
         let from = stages.iter().rposition(|s| s.kind == "settle" && s.ended_at.is_some()).map_or(0, |i| i + 1);
-        let found = stages[from..].iter().rev().find(|s| matches!(s.kind.as_str(), "run" | "agent") && !batch.each.contains(&s.stage) && s.instance.as_deref() != Some(BASE) && matches!(s.verdict.as_deref(), Some("pass" | "fail")))?;
-        Some((found.clone(), found.verdict.as_deref() == Some("pass")))
+        let found = stages[from..].iter().rev().find(|s| matches!(s.kind.as_str(), "run" | "agent") && !batch.each.contains(&s.stage) && s.instance.as_deref() != Some(BASE) && matches!(s.verdict.as_deref(), Some("pass" | "fail")));
+        Ok(found.map(|found| (found.clone(), found.verdict.as_deref() == Some("pass"))))
+    }
+
+    fn unread(&self, batch: &Batch, error: &str) {
+        log!("kanna-daemon: {} can't read its run's stages, so nothing lands yet: {error}", batch.id);
+        self.retry.set(Some(Instant::now() + RETRY));
+    }
+
+    fn tested_at_tip(batch: &Batch, stage: &StageRow) -> bool {
+        let tip = batch.candidates.last().and_then(|c| c.tip.as_deref());
+        tip.is_some() && string(&stage.doc, "start") == tip
     }
 
     fn land_tip(&self, batch: &Batch, tip: &str) -> Landing {
@@ -858,8 +872,14 @@ impl Queue {
             (true, _) => None,
             (false, Some(known)) => Some(known == "pass"),
             (false, None) => {
-                let found = self.verdict_of(&batch);
-                let pass = found.as_ref().is_none_or(|(_, pass)| *pass);
+                let found = match self.verdict_of(&batch) {
+                    Ok(found) => found,
+                    Err(error) => return self.unread(&batch, &error),
+                };
+                if found.as_ref().is_some_and(|(stage, pass)| *pass && !Queue::tested_at_tip(&batch, stage)) {
+                    return self.restart_batch(batch, "the commit its tests passed on isn't its candidate's tip", true);
+                }
+                let pass = found.as_ref().is_some_and(|(_, pass)| *pass);
                 if let Some(last) = batch.candidates.last_mut() {
                     last.verdict = Some(if pass { "pass" } else { "fail" }.into());
                     last.stage = found.map(|(stage, _)| stage.stage);
@@ -995,8 +1015,19 @@ impl Queue {
 
     fn conclude(self: &Rc<Self>, mut batch: Batch) {
         let ok = matches!(batch.over, Some(Ok(_)));
-        let found = self.verdict_of(&batch);
-        let passed = ok && batch.settle.is_none() && found.as_ref().is_none_or(|(_, pass)| *pass);
+        let found = match self.verdict_of(&batch) {
+            Ok(found) => found,
+            Err(error) => return self.unread(&batch, &error),
+        };
+        let verdict = match &found {
+            Some((stage, true)) if !Queue::tested_at_tip(&batch, stage) && ok && batch.settle.is_none() => {
+                batch.over = None;
+                return self.restart_batch(batch, "the commit its tests passed on isn't its candidate's tip", true);
+            }
+            Some((_, pass)) => *pass,
+            None => !batch.tests,
+        };
+        let passed = ok && batch.settle.is_none() && verdict;
         if passed {
             if let Some(last) = batch.candidates.last_mut() {
                 last.verdict = Some("pass".into());

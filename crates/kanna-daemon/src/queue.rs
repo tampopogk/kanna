@@ -1090,7 +1090,7 @@ mod tests {
         assert_eq!((text.as_str(), shown.as_str()), (DEFAULT_PIPELINE, "the default merge-queue.kojo"), "the default pipeline is a plain Kojo file, with nothing filled in");
         let pipeline = kanna_pipe::parse(&text).unwrap();
         assert_eq!(pipeline.start, "merge", "the merge is the pipeline's first stage");
-        assert_eq!(labels(&text), json!({ "merge": "merging", "resolve": "resolving conflicts", "test": "testing", "judge": "judging a failure" }), "the pipeline names what each stage shows while it runs");
+        assert_eq!(labels(&text), json!({ "merge": "merging", "resolve": "resolving conflicts", "test": "testing", "judge": "judging a failure", "settle": "narrowing" }), "the pipeline names what each stage shows while it runs");
         let merge = pipeline.stage("merge").unwrap();
         assert!(matches!(&merge.kind, kanna_pipe::Kind::Run { command } if command == MERGE_COMMAND), "{text}");
         let resolve = pipeline.stage("resolve").unwrap();
@@ -1104,12 +1104,13 @@ mod tests {
         let judge = pipeline.stage("judge").unwrap();
         assert!(judge.agent().is_some_and(|a| a.verdict && a.agent == kanna_pipe::REPO_AGENT), "{text}");
         assert_eq!((judge.prompt(), judge.within), (Some(PROMPT), None));
-        assert_eq!(pipeline.max_sessions(&kanna_pipe::Sizes::new()), 2, "at most a resolver and a judge an entry");
+        assert_eq!(pipeline.max_sessions(&kanna_pipe::Sizes::new()), 54, "at most a resolver for each of 8 entries and a judge, for the first candidate and each of the loop's 5 more");
         let fresh = || runs::Doc { taken: vec![0; pipeline.arrows.len()], ..runs::Doc::default() };
         let to = |name: &str| runs::Next::Stage { name: name.into(), reset: false };
         let mut doc = fresh();
         assert_eq!(runs::decide(&pipeline, &mut doc, "merge", Some(kanna_pipe::Verdict::Pass), Some(vec![])), to("test"), "a clean merge goes straight to the tests, with no resolver");
-        assert_eq!(runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Pass), Some(vec![])), runs::Next::Done, "a pass lands with no agent");
+        assert_eq!(runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Pass), Some(vec![])), to("settle"), "a pass goes to settle with no agent");
+        assert_eq!(runs::decide(&pipeline, &mut doc, "settle", Some(kanna_pipe::Verdict::Pass), None), runs::Next::Done, "and a settled batch is done");
         let mut doc = fresh();
         assert_eq!(runs::decide(&pipeline, &mut doc, "merge", Some(kanna_pipe::Verdict::Fail), Some(vec!["CONFLICT (content): Merge conflict in shared.txt".into()])), to("resolve"), "a conflict goes to the resolver");
         assert_eq!(runs::decide(&pipeline, &mut doc, "resolve", Some(kanna_pipe::Verdict::Pass), None), to("test"), "and its resolution is tested");
@@ -1119,10 +1120,11 @@ mod tests {
         let mut doc = fresh();
         runs::decide(&pipeline, &mut doc, "merge", Some(kanna_pipe::Verdict::Pass), None);
         assert_eq!(runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Fail), Some(vec!["FAILED a".into()])), to("judge"));
-        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Pass), None), runs::Next::Done);
+        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Pass), None), to("settle"));
         let mut doc = fresh();
         runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Fail), None);
-        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Fail), None), runs::Next::Stuck);
+        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Fail), None), to("settle"), "the judge's fail goes to settle too");
+        assert_eq!(runs::decide(&pipeline, &mut doc, "settle", Some(kanna_pipe::Verdict::Fail), None), to("merge"), "an unsettled batch merges its next candidate");
         assert!(runs::ends_owned(true, Some("timed out")) && !runs::ends_owned(false, Some("timed out")) && !runs::ends_owned(true, None), "a queue run's stage that times out ends the entry, with no judge");
         fs::create_dir_all(dir.join(".kanna/pipelines")).unwrap();
         fs::write(dir.join(".kanna/pipelines/merge-queue.kojo"), "check = run true\ncheck -[pass]-> done\n").unwrap();
@@ -1142,6 +1144,19 @@ mod tests {
         fs::write(&mine, r#"{"version": 1, "tasks": {"agent": "my-wrapper --fast"}}"#).unwrap();
         assert_eq!(tasks::stage_agent_name(&[mine], kanna_pipe::REPO_AGENT), tasks::DEFAULT_AGENT, "a command isn't an agent a stage can name");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_default_pipeline_takes_a_batch_of_8_and_settles_a_failure_by_halves() {
+        let pipeline = kanna_pipe::parse(DEFAULT_PIPELINE).unwrap();
+        let prompts = BTreeMap::from([(PROMPT.to_string(), String::new()), (RESOLVE_PROMPT.to_string(), String::new())]);
+        let context = kanna_pipe::Context { prompts, name: Some(PIPELINE.to_string()), ..kanna_pipe::Context::default() };
+        assert_eq!(pipeline.check(&context), Ok(()));
+        assert_eq!(pipeline.batch.as_ref().map(|b| b.size), Some(8));
+        assert!(pipeline.settle().is_some_and(|s| matches!(s.kind, kanna_pipe::Kind::Settle { halves: true })));
+        assert_eq!(pipeline.stages.iter().filter(|s| s.each_entry).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["merge", "resolve"]);
+        let ours = kanna_pipe::parse(include_str!("../../../.kanna/pipelines/merge-queue.kojo")).unwrap();
+        assert_eq!(ours.check(&context), Ok(()), "this repo's own merge-queue.kojo");
     }
 
     #[test]
