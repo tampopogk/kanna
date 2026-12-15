@@ -33,7 +33,10 @@ pub fn show(_: &Value, reply: &Value) -> String {
     let mut out = vec![format!("imported {from} into {}", tilde(reply["to"].as_str().unwrap_or("?")))];
     let sessions = &reply["sessions"];
     let counted = |items: &[(&str, &Value)]| -> Vec<String> { items.iter().filter_map(|(what, n)| n.as_u64().filter(|n| *n > 0).map(|n| format!("{n} {what}{}", if n == 1 { "" } else { "s" }))).collect() };
-    let copied = counted(&[("worktree", &reply["worktrees"]), ("Claude folder", &sessions["claude"])]);
+    let mut copied = counted(&[("worktree", &reply["worktrees"]), ("Claude folder", &sessions["claude"])]);
+    if sessions["trusted"] == true {
+        copied.push("Claude's trust in the folder".into());
+    }
     if !copied.is_empty() {
         out.push(format!("  copied with it: {}", copied.join(", ")));
     }

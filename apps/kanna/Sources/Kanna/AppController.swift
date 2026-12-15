@@ -23,6 +23,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var places: [String: JSON] = [:]
     var identities: [String: String] = [:]
     var lastSeen: [String: Date] = [:]
+    var cloudSummary = CloudSummary.none
+    var cloudPasskeys: PasskeyAuthenticator?
+    var cloudService: String?
+    var cloudLinking: (code: String, page: URL)?
+    var cloudLinkTimer: Timer?
+    var cloudKnown: Set<String>?
+    var cloudJoined: String?
+    var cloudTimer: Timer?
     private var server: SocketServer?
     private var signalSources: [DispatchSourceSignal] = []
     private var ownerSource: DispatchSourceProcess?
@@ -292,6 +300,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.onStart = { [weak self] pane in self?.startContent(pane) }
         link.onStop = { [weak self] pane in self?.contents.stop(pane) }
         link.onDiff = { [weak self] content, message in self?.contents.received(diff: message, content: content) }
+        link.onDiffPiece = { [weak self] content, message in self?.contents.received(diffPiece: message, content: content) }
         link.onLog = { [weak self] content, message in self?.contents.received(log: message, content: content) }
         link.onFile = { [weak self] content, message in self?.contents.received(file: message, content: content) }
         link.onMarkup = { [weak self] content, message in self?.contents.received(markup: message, content: content) }
@@ -715,6 +724,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.headerText = docked.map(headerText) ?? leadHeader(window, controller.projectRoot)
             controller.machines = rows
             controller.phones = phoneNames
+            controller.cloud = cloudSummary
+            controller.cloudPasskeys = nativePasskeys
             controller.stale = staleText(docked ?? lead)
             controller.headerTip = (docked ?? lead).map(placeText)
             draw(controller, window)
@@ -757,6 +768,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.onDeskTab = { [weak self] page, tab in self?.physical.setDeskTab(id, page: page, tab: tab) }
         controller.machinesPage.pair = { [weak self, weak controller] in self?.pairPhone(over: controller?.window) }
         controller.machinesPage.revoke = { [weak self, weak controller] name in self?.revokePhone(name, over: controller?.window) }
+        controller.machinesPage.signIn = { [weak self, weak controller] in self?.signInToCloud(over: controller?.window) }
+        controller.machinesPage.signOut = { [weak self, weak controller] in self?.signOutOfCloud(over: controller?.window) }
+        controller.machinesPage.remove = { [weak self, weak controller] device in self?.removeFromCloud(device, over: controller?.window) }
+        controller.machinesPage.dismiss = { [weak self] in self?.dismissCloudNotice() }
+        controller.machinesPage.addPasskey = { [weak self, weak controller] in self?.addCloudPasskey(over: controller?.window) }
+        controller.machinesPage.cancelLink = { [weak self] in self?.cancelCloudLink() }
+        controller.machinesPage.openLink = { [weak self] in self?.openCloudPage() }
+        controller.machinesPage.passkey = { [weak self, weak controller] in self?.signInWithPasskey(over: controller?.window) }
+        controller.machinesPage.newAccount = { [weak self, weak controller] in self?.newAccountWithPasskey(over: controller?.window) }
         controller.onFrameChange = { [weak self] in
             self?.recordFrame(id)
         }
@@ -789,7 +809,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.tabBar.onPage = { [weak self, weak controller] page in
             guard let self, let controller else { return }
             controller.page = page
-            if page == WindowController.pages[1] { links?.refresh() }
+            if page == WindowController.pages[1] {
+                links?.refresh()
+                loadCloud()
+            }
             if page == WindowController.pages[2] { loadBuilds() }
             if page == WindowController.pages[3] { loadStats(controller) }
             if page == WindowController.pages[4] { loadSchedules(controller) }

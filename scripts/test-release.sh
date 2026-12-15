@@ -21,6 +21,7 @@ printf '.worktrees/\ntarget/\n' >"$work/.gitignore"
 commit() { echo "$1" >"$work/$1.txt" && g add -A && g commit -q -m "$2" && g rev-parse HEAD; }
 commit a "first" >/dev/null
 g tag -a v4.1.0 -m "Kanna v4.1.0"
+mkdir -p "$work/crates/kanna-net/src" && echo 'pub const VERSION: u64 = 3;' >"$work/crates/kanna-net/src/phone.rs"
 b="$(commit b "second")"
 g push -q origin main refs/tags/v4.1.0
 
@@ -33,6 +34,7 @@ published_build() { :; }
 toolchain() { echo "${FAKE_TOOLCHAIN:-rustc 1.0 · Swift 6.0 · Xcode 26.0}"; }
 write_notes() { echo "notes for $1"; }
 publish_feeds() { echo "$channel $build_number" >>"$T/feeds.log"; }
+phone_release() { echo "$app_name $tag $commit dry=$dry_run" >>"$T/phone.log"; }
 build_and_package() {
   echo "$channel $version $commit $(git -C "$src" rev-parse HEAD) $(cd "$src" && ls *.txt | tr '\n' ' ')" >>"$T/builds.log"
   echo dmg >"$dist/$dmg_prefix-$version.dmg"
@@ -95,6 +97,7 @@ said "first candidate of 4.1.1: cutting release/4.1.1" || fail "first candidate,
 grep -q "^staging 4.1.1-staging.1 $b $b " "$dir/builds.log" || fail "first candidate, dry run: didn't build HEAD: $(cat "$dir/builds.log")"
 [[ -z "$(on_origin refs/heads/release/4.1.1)$(on_origin refs/tags/v4.1.1-staging.1)" ]] || fail "first candidate, dry run: pushed something"
 [[ ! -s "$dir/feeds.log" ]] || fail "first candidate, dry run: published feeds"
+grep -qx "Kanna Staging v4.1.1-staging.1 $b dry=true" "$dir/phone.log" || fail "first candidate, dry run: no dry run of the phone's staging app: $(cat "$dir/phone.log" 2>/dev/null)"
 
 GIT_COMMITTER_DATE="$(ago 345600)" release --staging || { fail "first candidate: exit $?"; show; }
 [[ "$(on_origin refs/heads/release/4.1.1)" == "$b" ]] || fail "first candidate: origin's release/4.1.1 isn't at its commit"
@@ -103,6 +106,7 @@ g for-each-ref --format='%(contents)' refs/tags/v4.1.1-staging.1 | grep -qx "Bra
 g for-each-ref --format='%(contents)' refs/tags/v4.1.1-staging.1 | grep -q "^Toolchain: rustc 1.0" || fail "first candidate: the tag doesn't record the toolchain"
 [[ -f "$dir/gh/v4.1.1-staging.1.pre" ]] || fail "first candidate: not a pre-release"
 grep -q "^staging " "$dir/feeds.log" || fail "first candidate: no staging feeds"
+tail -1 "$dir/phone.log" | grep -qx "Kanna Staging v4.1.1-staging.1 $b dry=false" || fail "first candidate: the phone's staging app wasn't released: $(tail -1 "$dir/phone.log")"
 
 c="$(commit c "unrelated")"
 f="$(commit f "the fix")"
@@ -156,6 +160,14 @@ said "this Mac now has rustc 2.0" || fail "soak report: doesn't say the toolchai
 [[ -z "$(on_origin refs/tags/v4.1.1)" ]] || fail "promote, dry run: tagged"
 release --promote --dry-run || { fail "promote of a young candidate, dry run: exit $?"; show; }
 said "warning: v4.1.1-staging.2 is 1d 0h old" || fail "promote of a young candidate, dry run: no warning"
+! said "the App Store's phone" || fail "promote with no phone on the App Store: warned about it"
+g tag -a ios/submitted/v4.1.0 -m "phone" -m "Phone: 1" "v4.1.0^{}"
+release --promote --dry-run || { fail "promote that cuts off the App Store's phone, dry run: exit $?"; show; }
+said "warning: this serves phone stream 3 and the App Store's phone (4.1.0) speaks 1" || { fail "promote that cuts off the App Store's phone: no warning"; show; }
+g tag -d ios/submitted/v4.1.0 >/dev/null && g tag -a ios/submitted/v4.1.0 -m "phone" -m "Phone: 2" "v4.1.0^{}"
+release --promote --dry-run || { fail "promote the App Store's phone still talks to, dry run: exit $?"; show; }
+! said "the App Store's phone" || fail "promote the App Store's phone still talks to: warned"
+g tag -d ios/submitted/v4.1.0 >/dev/null
 
 release --fail v4.1.1-staging.1 --dry-run the Desk loses focus || { fail "fail, dry run: exit $?"; show; }
 [[ -z "$(on_origin refs/tags/failed/v4.1.1-staging.1)" ]] || fail "fail, dry run: tagged"
@@ -180,6 +192,7 @@ g for-each-ref --format='%(contents)' refs/tags/v4.1.1 | grep -qx "Candidate: v4
 g for-each-ref --format='%(contents)' refs/tags/v4.1.1 | grep -qx "Soak: 0 days (default 3)" || fail "promote: the tag doesn't record the override"
 [[ ! -f "$dir/gh/v4.1.1.pre" ]] || fail "promote: a pre-release"
 tail -1 "$dir/feeds.log" | grep -q "^production " || fail "promote: no production feeds"
+tail -1 "$dir/phone.log" | grep -qx "Kanna v4.1.1 $tip dry=false" || fail "promote: the phone's production app wasn't released from the candidate's commit: $(tail -1 "$dir/phone.log")"
 release --fail v4.1.1-staging.2 late && fail "fail of a promoted candidate: ran"
 release --promote --yes && fail "promote with no open version: ran"
 release --status && said "no version is open" || { fail "status after the promote"; show; }

@@ -48,7 +48,7 @@ The first message on a repo with no `planner` writes the machine that took it. T
 - **`hello`** lists every project with its `planner` and `plannerKey`, and `machines`: each one's name, key and addresses, which the phone keeps. `status` comes only for repos whose planner is on the machine that answered; for others the phone keeps what it last knew.
 - **Switching repo** to another planner machine closes the link and opens one there, as coming back from the background does: the endpoint restarts, so nothing lingers on the old machine.
 - **A `projects` notice** says the records changed, and the phone reads `hello` again. A planner that moved takes the link with it.
-- **A planner machine that can't be reached:** the phone dials the others, in `hello`'s order, and stays on the first that answers. The chip stays Offline and the chat queues, since only the planner machine has the chat, but the Machines tab reads through that machine and can move the planner. While on such a link it asks `machines` on each 5 s poll, and goes back when the planner machine is up.
+- **A planner machine that can't be reached:** the phone dials the others, in `hello`'s order, and stays on the first that answers. The chip says *Connecting…* while it dials, then Offline once the planner machine's dial has failed, and the chat queues, since only the planner machine has the chat, but the Machines tab reads through that machine and can move the planner. While on such a link it asks `machines` on each 5 s poll, and goes back when the planner machine is up.
 - **A message queued for a repo** waits until the link is to that repo's planner machine. A daemon that's no longer the planner refuses `chat.send` with `moved`; the phone reads `hello`, follows, and sends again.
 
 ## 4. Moving the planner
@@ -69,7 +69,7 @@ sequenceDiagram
 
 - **`no_clone`** if the machine has no clone. The phone offers only machines that have one and are up.
 - **Linked through another machine,** the phone tries the planner machine itself: at once when its network changes, then every 30 s. It doesn't go by what the other machine says, since that machine can be wrong about it, or on an older build.
-- **With no link at all,** every machine reads *Offline*: the Machines tab keeps its last page, but that's what one machine said then, not what the phone reaches now.
+- **With no link at all,** every machine reads *Offline*, or *Connecting…* while a dial is under way ([link §5](mobile-link.md#5-connected-connecting-offline)): the Machines tab keeps its last page, but that's what one machine said then, not what the phone reaches now.
 - **It works with the old planner machine asleep,** since the phone goes through any machine it can reach.
 - **A planner machine's daemon runs in the user's login session,** from Kanna.app or launchd (`kanna machine serve`). Started over SSH, the login keychain is locked and `claude` reports it isn't logged in.
 - **The old planner keeps running.** A Mac's Desk keeps its planner, as [chat §1](mobile-chat.md#1-the-planner-machine) says: this only changes which one the phone talks to.

@@ -33,6 +33,14 @@ enum Rust {
         try object(request.withCString { try take(kanna_phone_open($0)) })
     }
 
+    static func cloud(_ request: String) throws -> [String: Any] {
+        try object(request.withCString { try take(kanna_phone_cloud($0)) })
+    }
+
+    static func cloudMachines(_ request: String) throws -> [String: Any] {
+        try object(request.withCString { try take(kanna_phone_cloud_machines($0)) })
+    }
+
     static func write(_ stream: UInt64, _ line: String) throws {
         _ = try line.withCString { try take(kanna_phone_write(stream, $0)) }
     }
@@ -56,6 +64,34 @@ enum Rust {
 
     static func path(_ key: String) -> [String: Any] {
         ((try? key.withCString { try take(kanna_phone_path($0)) }).map(object) ?? [:])["path"] as? [String: Any] ?? [:]
+    }
+
+    static func link(_ state: LinkState?, _ event: LinkEvent) -> LinkState? {
+        let held = state.flatMap { try? JSONEncoder().encode(Wire(state: $0)) }.map { String(decoding: $0, as: UTF8.self) }
+        let event = text(event.wire)
+        let reply: Data?
+        if let held {
+            reply = try? held.withCString { state in try event.withCString { try take(kanna_phone_link(state, $0)) } }
+        } else {
+            reply = try? event.withCString { try take(kanna_phone_link(nil, $0)) }
+        }
+        return reply.flatMap { try? JSONDecoder().decode(LinkState.self, from: $0) }
+    }
+
+    private struct Wire: Encodable {
+        let state: LinkState
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: Key.self)
+            try c.encode(state.state, forKey: .state)
+            try c.encodeIfPresent(state.path, forKey: .path)
+            try c.encodeIfPresent(state.why, forKey: .why)
+            try c.encode(UInt64(state.since), forKey: .since)
+            try c.encodeIfPresent(state.until.map(UInt64.init), forKey: .until)
+            try c.encodeIfPresent(state.seen.map(UInt64.init), forKey: .seen)
+        }
+
+        enum Key: String, CodingKey { case state, path, why, since, until, seen }
     }
 
     static func instance(_ key: String) -> String? {

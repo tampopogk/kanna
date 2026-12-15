@@ -129,6 +129,10 @@ fn claude_session_file(pid: i32) -> Option<PathBuf> {
 }
 
 impl Tasks {
+    pub fn stopped_asking(&self, pane: &str, task: &str) -> bool {
+        self.quitting.borrow().contains_key(pane) || self.finishing.borrow().contains_key(pane) || self.entries.borrow().iter().any(|e| e.id == task && e.stopped.as_deref() == Some(Status::NeedsYou.as_str()))
+    }
+
     pub fn session_file(&self, pane: &str, agent: &str, pid: i32, cwd: Option<&Path>) -> Option<PathBuf> {
         match agent {
             "claude" => claude_session_file(pid),
@@ -295,9 +299,14 @@ impl Tasks {
         ids.into_iter().map(|id| json!({ "id": id, "name": opt(name(id).as_deref()) })).collect()
     }
 
-    fn item(&self, entry: &Entry, pane: Option<&str>, desk: Option<String>) -> Value {
+    fn phone_status(&self, entry: &Entry, pane: Option<&str>) -> (String, f64) {
         let (status, since) = self.status_of(entry, pane);
         let status = if !["working", "needs", "waiting", "blocked"].contains(&status.as_str()) && self.asks_the_phone(&entry.id) { "needs".to_string() } else { status };
+        (status, since)
+    }
+
+    fn item(&self, entry: &Entry, pane: Option<&str>, desk: Option<String>) -> Value {
+        let (status, since) = self.phone_status(entry, pane);
         json!({
             "id": entry.id,
             "name": entry.name.clone().unwrap_or_else(|| self.short(&entry.id)),
@@ -323,6 +332,27 @@ impl Tasks {
             tasks.push(self.item(e, e.held.as_deref(), None));
         }
         tasks
+    }
+
+    pub fn busy_here(&self) -> Map {
+        let mut busy: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+        let mut count = |repo: &str, status: String| {
+            let slot = match status.as_str() {
+                "working" => 0,
+                "needs" => 1,
+                _ => return,
+            };
+            let Some(project) = identity(repo) else { return };
+            let counts = busy.entry(project).or_default();
+            if slot == 0 { counts.0 += 1 } else { counts.1 += 1 }
+        };
+        for r in self.running.borrow().iter() {
+            count(&r.entry.repo, self.phone_status(&r.entry, Some(&r.pane)).0);
+        }
+        for e in self.entries.borrow().iter() {
+            count(&e.repo, self.phone_status(e, e.held.as_deref()).0);
+        }
+        busy.into_iter().map(|(project, (working, needs))| (project, json!({ "working": working, "needs": needs }))).collect()
     }
 
     pub fn shelf_records(&self, project: &str, shown: &HashSet<String>) -> Vec<Value> {
@@ -421,7 +451,7 @@ impl Tasks {
         let started = entry.folder.is_some() || entry.held.is_some();
         let notes = entry.notes.iter().map(|n| json!({ "at": num(n.at), "from": from(&n.from), "you": you(&n.from), "text": n.text, "read": started.then(|| num(n.at)), "client": n.id }));
         let told = self.db.messages(Some(&id)).unwrap_or_default();
-        let asking = crate::questions::waits_on_question(&self.db, &id);
+        let asking = crate::questions::waits(&self.db, &id);
         let mut thread: Vec<Value> = notes.chain(told.iter().map(|m| json!({ "at": num(m.at), "from": from(&m.sender), "you": you(&m.sender), "text": m.text, "read": m.delivered.map(num), "waits": (asking && m.delivered.is_none() && m.recipient == id).then_some("question") }))).collect();
         thread.sort_by(|a, b| a["at"].as_f64().partial_cmp(&b["at"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
         let said: Vec<Value> = self.db.said(&id).unwrap_or_default().iter().map(|w| json!({ "at": num(w.at), "asking": w.asking, "text": w.text })).collect();

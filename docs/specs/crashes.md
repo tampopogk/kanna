@@ -1,6 +1,6 @@
 # Crashes
 
-**Status:** built · **Tested:** e2e `crash_app_draw`, `crash_daemon_panic`, `crash_report_unheld` (a bypassing mock Claude planner takes the report unheld); `crates/kanna/tests/cli.rs` (`crashes`); `kanna-crash` unit tests · **Mockup:** [`references/mockups/crashes.html`](../../references/mockups/crashes.html) · **Builds on:** [app link](app-link.md), [toasts](toasts.md), [agent messaging](agent-messaging.md)
+**Status:** built · **Tested:** e2e `crash_app_draw`, `crash_app_abort`, `crash_daemon_panic`, `crash_report_unheld` (a bypassing mock Claude planner takes the report unheld); `crates/kanna/tests/cli.rs` (`crashes`); `kanna-crash` unit tests · **Mockup:** [`references/mockups/crashes.html`](../../references/mockups/crashes.html) · **Builds on:** [app link](app-link.md), [toasts](toasts.md), [agent messaging](agent-messaging.md)
 
 Kanna catches its own crashes. Each Kanna process that dies of a bug (the app, the daemon, the keeper) first writes a **crash record** in its state folder; the daemon relaunches a crashed app with its windows, the relaunched app shows a banner, `kanna crashes` lists the records with the matching macOS crash report, and dev and staging builds tell the repo's planning agent about each new kind of crash.
 
@@ -72,9 +72,26 @@ One JSON file per crash, `<state folder>/crashes/<time>-<process>.json`, such as
 | `kind` | `exception` (an uncaught Objective-C exception), `signal` (SIGSEGV, SIGABRT, a Swift trap's SIGTRAP, …), `panic` (Rust) |
 | `reason` | `NAME: reason` of an exception, the signal's name, or a panic's message and `file:line` |
 | `stack` | the crashing thread's frames, innermost first, symbolised (Swift demangled): `image`, `symbol`, and `offset` or `at` (a Rust `file:line`) |
-| `signature` | the first 16 hex digits of SHA-256 over the process and the symbols of the top 5 frames, after the crash machinery (`objc_exception_throw`, `_sigtramp`, `std::panicking`, the handlers themselves) is skipped: the same bug gives the same signature across builds |
+| `signature` | the first 16 hex digits of SHA-256 over the process and the symbols of the crash's own top 5 frames ([the signature](#the-signature)): the same bug gives the same signature across builds |
 | `build` | the build ID (the SHA-256 of the bundle's `kanna-daemon`, as in the [app link](app-link.md#1-the-wire)), channel, commit and version |
 | `panes` | the panes open: the app's views, the daemon's panes; the keeper writes none |
+
+### The signature
+
+A crash's stack starts with frames every crash of its kind shares: the C library aborting, a language runtime's panic or fatal error, the unwinder, Kanna's own handlers. They say how the process died, not where the bug is, so the signature skips them and hashes the next 5 frames, the first that are the crash's own.
+
+| Skipped | Frames |
+|---|---|
+| macOS | the images `libsystem_kernel`, `libsystem_pthread`, `libsystem_platform`, `libsystem_c`, `libc++abi`, `libunwind`, `CoreFoundation`, `libobjc`; `_sigtramp`, `abort`, `__assert_rtn` |
+| Objective-C | `objc_exception_throw`, `-[NSException raise]` |
+| Zig (GhosttyKit) | `process.abort`, `posix.abort`, `debug.defaultPanic`, `debug.panic…`, `debug.FullPanic(…)…`, `debug.simple_panic`, `builtin.default_panic` |
+| Rust | `std::panicking`, `core::panicking`, `std::process::abort`, `rust_begin_unwind`, `rust_panic`, `__rust_start_panic`, `panic_unwind`, `_Unwind_…`, `unwrap_failed`, `expect_failed`, `std::backtrace` |
+| Swift | `Swift._assertionFailure`, `Swift.fatalError`, `Swift._fatalErrorMessage`, `Swift.preconditionFailure`, `swift_unexpectedError`, `swift::fatalError` |
+| Kanna | `Kanna.CrashHandlers.…`, `kanna_crash::install`, `kanna_ffi::crash`, frames in `crates/kanna-crash/` |
+
+The same list gives the stack `kanna crashes` and the planner's message start at (`kanna_crash::site`). Two GhosttyKit panics, a click on an ended terminal and typing Japanese, both start `__pthread_kill`, `pthread_kill`, `abort`, `process.abort`, `debug.defaultPanic`; the signature starts at `Surface.mouseButtonCallback` and `Renderer.rebuildRow`, so they're two signatures.
+
+**Records already written keep their signature.** A record is never changed, and the signature is the writer's; the daemon's database, the planner's "already reported" and `release.sh --status` all read the field as written. The records this was found with can't be re-signed anyway: before the app took its stack from the signal's context ([capture](#2-capture)), every signal record had an empty stack, so each was signed by its process alone (`app` gives `a172cedcae47474b`), and only its `.ips` has its frames. So `a172cedcae47474b` stays in the 4.1.4 soak's count as one signature for those records, and the same bug recorded by a newer build has a new signature, reported to the planner once more. A rule change later does the same: the signature is a build's, compared within a version.
 
 **One format, one writer.** The record is made by one Rust crate, `crates/kanna-crash`: the daemon and keeper link it, and the app calls it through `kanna-ffi` (`kanna_crash_write`, a JSON request in, the record's path out). Each process gives it what only it knows (reason, stack, panes, build); the crate adds the time, file name and signature, and reads records back for the daemon and the CLI.
 
@@ -82,7 +99,7 @@ One JSON file per crash, `<state folder>/crashes/<time>-<process>.json`, such as
 
 | Process | How it catches a crash | Then |
 |---|---|---|
-| app | `NSApplicationCrashOnExceptions` (registered at launch), so an exception AppKit would log and swallow, in an event or a draw or layer display, ends in `+[NSApplication _crashOnException:]`, which traps (SIGTRAP). An exception preprocessor (`objc_setExceptionPreprocessor`) keeps the last exception thrown, so that SIGTRAP, or a SIGABRT, within 5 s of one is recorded as the exception, with its own stack; `NSSetUncaughtExceptionHandler` and `reportException:` record the others. Handlers for SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE and SIGABRT, on an alternate stack, record the rest. A Rust panic in the app's library goes through the same hook as the daemon's. | the default handler runs again: the process dies of the signal and macOS writes its `.ips` |
+| app | `NSApplicationCrashOnExceptions` (registered at launch), so an exception AppKit would log and swallow, in an event or a draw or layer display, ends in `+[NSApplication _crashOnException:]`, which traps (SIGTRAP). An exception preprocessor (`objc_setExceptionPreprocessor`) keeps the last exception thrown, so that SIGTRAP, or a SIGABRT, within 5 s of one is recorded as the exception, with its own stack; `NSSetUncaughtExceptionHandler` and `reportException:` record the others. Handlers for SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE and SIGABRT, on an alternate stack, record the rest, on whichever thread the signal came: their stack is the interrupted thread's, walked from the signal's context (`SA_SIGINFO`: its `pc`, its `lr` when that is in another function, then the frame-pointer chain within the thread's stack) and symbolised with `backtrace_symbols`. `Thread.callStackSymbols` there would walk the handler's own alternate stack and give nothing. A Rust panic in the app's library goes through the same hook as the daemon's. | the default handler runs again: the process dies of the signal and macOS writes its `.ips` |
 | daemon | a panic hook | on the main thread, whether in the loop or in any task on it, the hook ends the process with status 101 after the record is written, and the app starts another ([app link §4](app-link.md#4-the-app-starts-the-daemon)); nothing unwinds ([daemon runtime §6](daemon-runtime.md#6-decisions)). On any other thread the panic goes on as before: that thread ends and the daemon carries on |
 | keeper | a panic hook | as before; a crash never restarts the keeper |
 
@@ -144,8 +161,10 @@ stateDiagram-v2
 
 ## 6. Tests
 
-- **Debug commands** (with `KANNA_DEBUG=1`): `debug.crash` makes the app raise an `NSException` in a view's `draw(_:)` on its next display; `debug.panic` panics the daemon's main loop in a request's handler, and with `{"task": true}` answers, then panics in a local task.
+- **Debug commands** (with `KANNA_DEBUG=1`): `debug.crash` makes the app raise an `NSException` in a view's `draw(_:)` on its next display, and with `{"abort": true}` abort on a thread of its own; `debug.panic` panics the daemon's main loop in a request's handler, and with `{"task": true}` answers, then panics in a local task.
+- **e2e** `crash_app_abort`: `debug.crash {"abort": true}` aborts on a thread of its own; the record is `signal`, `SIGABRT`, its stack the aborting thread's from `__pthread_kill` down to `CrashOnAThread.abortHere`, with no handler frames.
 - **e2e** `crash_app_draw`: `debug.crash` on a private instance in the background; checks the record (kind, reason, stack, panes), the relaunch, the banner, `kanna crashes` with the `.ips`, and the planner's message. `crash_daemon_panic`: the record, the app starting a daemon again, the banner and the message. `crash_report_unheld`: a mock Claude planner started with `--dangerously-skip-permissions`, in a scratch repo's Desk and `cd`'d into the build's checkout (the planner's repo is its pane's cwd, and a private instance opens only projects in its own `~/.kanna-v4/repos`), gets the `debug.crash` report as a peer message rather than `held peer message`.
+- **Unit** `kanna-crash`: the two GhosttyKit stacks of 2026-11-29 and 2026-12-01 give two signatures, each the same without its runtime frames; Rust and Swift failures and the unwinder are skipped.
 - **CLI** `crates/kanna/tests/cli.rs`: both forms of `debug.panic` end the daemon with a failing status and leave one record whose top frame is the panic's site.
 - **Every test run fails on a crash:** after each e2e scenario, and when a CLI test's private daemon is dropped, a record in the instance's `crashes/` fails it and is printed. The crash scenarios take away the records (and `.ips`) they made once they've checked them.
 
@@ -155,5 +174,5 @@ stateDiagram-v2
 |---|---|
 | **Crash record** | Kanna's own JSON account of one crash, in the state folder. |
 | **.ips** | The crash report macOS's ReportCrash writes for a process killed by a signal, in `~/Library/Logs/DiagnosticReports`. |
-| **Signature** | A short hash of a crash's top frames: which bug it is, whatever the build or time. |
+| **Signature** | A short hash of a crash's own top frames, after the runtime's abort and panic frames: which bug it is, whatever the build or time. |
 | **Goodbye** | `app.goodbye`, the app's last message when it quits on purpose. |

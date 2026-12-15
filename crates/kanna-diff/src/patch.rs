@@ -53,6 +53,8 @@ pub enum Fold {
     LockFile,
     Generated,
     Large(u32),
+    Size(u64),
+    Listed,
 }
 
 impl Fold {
@@ -62,6 +64,8 @@ impl Fold {
             Fold::LockFile => format!("{name} is a lock file: not shown."),
             Fold::Generated => format!("{name} is generated: not shown."),
             Fold::Large(lines) => format!("{} changed lines: not shown.", thousands(*lines)),
+            Fold::Size(bytes) => format!("{}: too big to show.", size(*bytes)),
+            Fold::Listed => "Listed only.".into(),
         }
     }
 
@@ -70,11 +74,36 @@ impl Fold {
             Fold::LockFile => "lock",
             Fold::Generated => "generated",
             Fold::Large(_) => "large",
+            Fold::Size(_) => "size",
+            Fold::Listed => "list",
         }
+    }
+
+    pub fn opens(&self) -> bool {
+        !matches!(self, Fold::Size(_))
     }
 }
 
-fn thousands(n: u32) -> String {
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} bytes");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+pub fn thousands(n: impl Into<u64>) -> String {
+    let n: u64 = n.into();
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -95,13 +124,14 @@ pub struct File {
     pub removed: u32,
     pub binary: bool,
     pub untracked: bool,
+    pub size: Option<u64>,
     pub fold: Option<Fold>,
     pub hunks: Vec<Hunk>,
 }
 
 impl File {
     pub fn new(path: &str, status: Status) -> File {
-        File { path: path.into(), old_path: None, status, added: 0, removed: 0, binary: false, untracked: false, fold: None, hunks: vec![] }
+        File { path: path.into(), old_path: None, status, added: 0, removed: 0, binary: false, untracked: false, size: None, fold: None, hunks: vec![] }
     }
 
     pub fn to_json(&self) -> Value {
@@ -135,6 +165,10 @@ impl File {
         }
         if self.untracked {
             out["untracked"] = json!(true);
+        }
+        if let Some(size) = self.size {
+            out["size"] = json!(size);
+            out["sizeText"] = json!(self::size(size));
         }
         if let Some(fold) = &self.fold {
             out["fold"] = json!(fold.name());

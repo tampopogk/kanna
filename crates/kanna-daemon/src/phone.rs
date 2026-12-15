@@ -126,8 +126,8 @@ pub struct Phone {
     pub questions: Rc<Questions>,
 }
 
-fn item_value(item: &PhoneItem, read: Option<f64>, asking: bool) -> Value {
-    let waits = (item.kind == "me" && read.is_none() && asking).then_some("question");
+fn item_value(item: &PhoneItem, read: Option<f64>, waits: bool) -> Value {
+    let waits = waits.then_some("question");
     json!({ "seq": item.seq, "at": num(item.at), "kind": item.kind, "client": item.client, "read": read.map(num), "waits": waits, "doc": item.doc })
 }
 
@@ -198,6 +198,8 @@ impl Phone {
             "task.send" => self.task_send(&args, responder),
             "task.pick" => self.task_pick(&args, responder),
             "here.shelf" => responder.reply(self.here_shelf(&args)),
+            "here.busy" => responder.reply(Ok(Map::from_iter([("projects".to_string(), Value::Object(self.tasks.busy_here()))]))),
+            "projects.busy" => self.projects_busy(responder),
             "quiz.map" => match self.path_of(&args) {
                 Ok(path) => self.quiz.map(&path, responder),
                 Err(error) => responder.reply(Err(error)),
@@ -453,14 +455,10 @@ impl Phone {
         self.repos.borrow().iter().find(|(_, p)| p.as_str() == path).map(|(repo, _)| repo.clone())
     }
 
-    fn value(&self, item: &PhoneItem) -> Value {
+    fn value(&self, path: &str, item: &PhoneItem) -> Value {
         let read = item.message.and_then(|id| self.db.message(id).ok().flatten()).and_then(|m| m.delivered);
-        let asking = item.kind == "me" && read.is_none() && self.db.message(item.message.unwrap_or_default()).ok().flatten().is_some_and(|m| questions::waits_on_question(&self.db, &self.thread_path(&m.repo)));
-        item_value(item, read, asking)
-    }
-
-    fn thread_path(&self, repo: &str) -> String {
-        self.repos.borrow().values().find(|path| Path::new(path.as_str()) == Path::new(repo)).cloned().unwrap_or_else(|| repo.to_string())
+        let waits = item.kind == "me" && read.is_none() && questions::waits(&self.db, path);
+        item_value(item, read, waits)
     }
 
     fn thread_of(&self, pane: &str) -> Option<String> {
@@ -471,10 +469,8 @@ impl Phone {
         paths.into_iter().find(|path| self.tasks.planner_pane(path).as_deref() == Some(pane))
     }
 
-    pub fn agent_status(&self, pane: &str, status: Option<&str>, ended: bool) {
-        let status = status.and_then(kanna_detect::Status::parse);
-        let thread = (status == Some(kanna_detect::Status::NeedsYou)).then(|| self.thread_of(pane)).flatten();
-        self.questions.status(pane, thread, status, ended);
+    pub fn agent_status(&self, pane: &str, status: Option<&str>) {
+        self.questions.status(pane, self.thread_of(pane), status);
     }
 
     pub fn typed(&self, pane: &str) {
@@ -491,7 +487,7 @@ impl Phone {
         let client = string(args, "id").ok_or_else(|| bad("an answer from the phone carries its id"))?;
         let seq = args.get("seq").and_then(Value::as_i64).ok_or_else(|| bad("say which question"))?;
         let item = self.questions.answer(thread, seq, client, args.get("answers").unwrap_or(&Value::Null))?;
-        Ok(Map::from_iter([("item".to_string(), self.value(&item))]))
+        Ok(Map::from_iter([("item".to_string(), self.value(thread, &item))]))
     }
 
     fn answer_here(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -510,7 +506,7 @@ impl Phone {
 
     fn tell(&self, path: &str, item: &PhoneItem) {
         if let Some(repo) = self.identity_of(path) {
-            notify(&json!({ "notice": "chat", "repo": repo, "item": self.value(item) }));
+            notify(&json!({ "notice": "chat", "repo": repo, "item": self.value(path, item) }));
         }
     }
 
@@ -525,14 +521,14 @@ impl Phone {
         let after = args.get("after").and_then(Value::as_i64).unwrap_or(0);
         let items = self.db.phone_items(&path, after).map_err(|e| failed("read the phone's chat", e))?;
         let (status, since) = self.status(&path);
-        Ok(Map::from_iter([("items".to_string(), Value::Array(items.iter().map(|i| self.value(i)).collect())), ("status".to_string(), json!(status)), ("since".to_string(), num(since))]))
+        Ok(Map::from_iter([("items".to_string(), Value::Array(items.iter().map(|i| self.value(&path, i)).collect())), ("status".to_string(), json!(status)), ("since".to_string(), num(since))]))
     }
 
     fn send(self: &Rc<Self>, args: &Value) -> Result<Map, KmuxError> {
         let path = self.path_of(args)?;
         let client = string(args, "id").ok_or_else(|| bad("a message from the phone carries its id"))?;
         if let Some(item) = self.db.phone_item_of(&path, client).map_err(|e| failed("look up the phone's message", e))? {
-            return Ok(Map::from_iter([("item".to_string(), self.value(&item))]));
+            return Ok(Map::from_iter([("item".to_string(), self.value(&path, &item))]));
         }
         let text = string(args, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("say what"))?;
         self.claim(&path)?;
@@ -543,7 +539,7 @@ impl Phone {
         let path = self.path_of(args)?;
         let client = string(args, "id").ok_or_else(|| bad("a choice from the phone carries its id"))?;
         if let Some(item) = self.db.phone_item_of(&path, client).map_err(|e| failed("look up the phone's choice", e))? {
-            return Ok(Map::from_iter([("item".to_string(), self.value(&item))]));
+            return Ok(Map::from_iter([("item".to_string(), self.value(&path, &item))]));
         }
         self.claim(&path)?;
         let seq = args.get("seq").and_then(Value::as_i64).ok_or_else(|| bad("say which question"))?;
@@ -564,7 +560,7 @@ impl Phone {
         } else {
             self.tick_repo(path);
         }
-        Ok(Map::from_iter([("item".to_string(), self.value(&item))]))
+        Ok(Map::from_iter([("item".to_string(), self.value(path, &item))]))
     }
 
     fn machine(&self) -> String {
@@ -640,7 +636,7 @@ impl Phone {
         let items = self.db.phone_items(path, 0).map_err(|e| failed("read the phone's chat", e))?;
         let last = args.get("last").and_then(Value::as_u64).unwrap_or(items.len() as u64) as usize;
         let from = items.len().saturating_sub(last);
-        Ok(Map::from_iter([("items".to_string(), Value::Array(items[from..].iter().map(|i| self.value(i)).collect()))]))
+        Ok(Map::from_iter([("items".to_string(), Value::Array(items[from..].iter().map(|i| self.value(path, i)).collect()))]))
     }
 
     fn peers(&self) -> Vec<Value> {
@@ -672,6 +668,38 @@ impl Phone {
                 _ => Err(KmuxError::new("unreachable", format!("{name} didn't answer"))),
             });
         });
+    }
+
+    fn projects_busy(self: &Rc<Self>, responder: Responder) {
+        let busy = Rc::new(RefCell::new(vec![(self.machine(), self.tasks.busy_here())]));
+        let now = Instant::now();
+        let peers: Vec<Value> = self.peers().into_iter().filter(|peer| !self.tasks.is_away(peer["key"].as_str().unwrap_or_default(), now)).collect();
+        let left = Rc::new(std::cell::Cell::new(peers.len()));
+        let answer = Rc::new(RefCell::new(Some(responder)));
+        let finish = {
+            let busy = busy.clone();
+            Rc::new(move || {
+                let Some(responder) = answer.borrow_mut().take() else { return };
+                let projects: Vec<Value> = busy.take().into_iter().flat_map(|(machine, projects)| projects.into_iter().map(move |(repo, counts)| json!({ "repo": repo, "machine": machine, "working": counts["working"], "needs": counts["needs"] }))).collect();
+                responder.reply(Ok(Map::from_iter([("projects".to_string(), Value::Array(projects))])));
+            })
+        };
+        if peers.is_empty() {
+            return finish();
+        }
+        for peer in peers {
+            let name = peer["name"].as_str().unwrap_or_default().to_string();
+            let (busy, left, finish) = (busy.clone(), left.clone(), finish.clone());
+            self.ask(peer["name"].as_str(), COMMAND, json!({ "request": "here.busy" }), PEER_WAIT, move |reply| {
+                if let Some(projects) = reply.ok().and_then(|r| r["projects"].as_object().cloned()) {
+                    busy.borrow_mut().push((name, projects));
+                }
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    finish();
+                }
+            });
+        }
     }
 
     fn tasks_list(self: &Rc<Self>, args: &Value, responder: Responder) {
@@ -838,6 +866,7 @@ impl Phone {
                 notify(&json!({ "notice": "projects" }));
             }
         }
+        self.questions.tick();
         let ticks = self.ticks.get();
         self.ticks.set(ticks + 1);
         let known = self.db.projects().map_or(0, |projects| projects.len());

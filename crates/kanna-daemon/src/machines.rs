@@ -71,6 +71,10 @@ impl Host for DaemonHost {
     fn bundle(&self, _from: String, path: String, stream: std::os::unix::net::UnixStream) {
         let _ = std::thread::Builder::new().name("kanna.bundle.send".into()).spawn(move || crate::ios_apps::serve(&path, stream));
     }
+
+    fn nudged(&self) {
+        crate::cloud::nudged();
+    }
 }
 
 #[derive(Clone)]
@@ -134,8 +138,13 @@ impl Caller {
 }
 
 pub fn refuse_remote(request: &Value) -> Option<Value> {
-    let certify = request.get("cmd").and_then(Value::as_str) == Some("machine") && request.pointer("/args/action").and_then(Value::as_str) == Some("certify");
-    certify.then(|| json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "local_only", "message": "only this machine's own Kanna.app can have its endpoint certified" } }))
+    let action = request.pointer("/args/action").and_then(Value::as_str).unwrap_or_default();
+    let refused = |message: &str| Some(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "local_only", "message": message } }));
+    match (request.get("cmd").and_then(Value::as_str), action) {
+        (Some("machine"), "certify") => refused("only this machine's own Kanna.app can have its endpoint certified"),
+        (Some(crate::cloud::COMMAND), "app") => refused("only this machine's own Kanna.app can have its key reported to Kanna Cloud"),
+        _ => None,
+    }
 }
 
 pub fn refuse_link(request: &Value) -> Option<Value> {
@@ -284,7 +293,7 @@ impl Machines {
                     })
                 });
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown machine action \"{other}\" (status, name, offer, wait, pair, revoke, addr, relay, ping, sync, certify, update or call)")))),
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown machine action \"{other}\" (status, name, offer, wait, pair, revoke, addr, relay, ping, sync, certify, tenant, update or call)")))),
         }
     }
 
@@ -307,7 +316,7 @@ impl Machines {
     }
 
     pub fn roster(&self) -> Roster {
-        let Ok(node) = &self.node else { return Roster { me: Peer { key: String::new(), name: hostname() }, peers: vec![] } };
+        let Ok(node) = &self.node else { return Roster { me: Peer { key: String::new(), name: hostname() }, ..Default::default() } };
         let status = node.status();
         let me = Peer { key: node.key(), name: status["name"].as_str().unwrap_or_default().to_string() };
         let peers = status["peers"]
@@ -319,6 +328,103 @@ impl Machines {
             .collect();
         Roster { me, peers }
     }
+
+    pub fn ask_worker(&self, url: &str, method: &'static str, path: String, body: Option<Value>, done: crate::cloud::Done) {
+        let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
+        let service = match node.worker(url) {
+            Ok(service) => service,
+            Err(failure) => return done(Err(failure)),
+        };
+        self.runtime.spawn(async move { done(service.call(method, &path, body.as_ref()).await) });
+    }
+
+    pub fn cloud_vouch(&self, url: &str, sign: &Value, body: &mut Value) -> Result<(), kanna_net::Failure> {
+        let Ok(node) = &self.node else { return Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint")) };
+        let mut sign = sign.clone();
+        if sign["removed"].is_null() {
+            let way = node.account().map(|a| a.id).ok_or_else(|| kanna_net::Failure::new("unchecked", "this machine hasn't checked its own sign-in yet: try again in a moment"))?;
+            sign["way"] = Value::String(way);
+        }
+        node.worker(url)?.vouch(&sign, body)
+    }
+
+    pub fn cloud_ask(&self, url: String, method: &'static str, path: String, body: Option<Value>, test: bool, done: crate::cloud::Done) {
+        let Ok(node) = &self.node else { return done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))) };
+        let service = match node.worker(&url) {
+            Ok(service) => service,
+            Err(failure) => return done(Err(failure)),
+        };
+        let node = node.clone();
+        self.runtime.spawn(async move {
+            let reply = match service.call(method, &path, body.as_ref()).await {
+                Ok(reply) => reply,
+                Err(failure) => {
+                    if failure.code == "signed_out" {
+                        node.set_account(None);
+                    }
+                    return done(Err(failure));
+                }
+            };
+            match node.take_account(&reply, &url, test).await {
+                Ok((account, fresh)) => {
+                    let status = node.status();
+                    let name = |key: &str| status["peers"].as_array().into_iter().flatten().find(|p| p["key"] == key).and_then(|p| p["name"].as_str().map(String::from));
+                    done(Ok(crate::cloud::annotate(&reply, &account, &node.key(), &name)));
+                    for key in fresh {
+                        let _ = node.nudge(&key).await;
+                    }
+                }
+                Err(failure) => {
+                    log!("kanna-daemon: Kanna Cloud's devices can't be checked here: {} [{}]", failure.message, failure.code);
+                    let mut reply = reply;
+                    reply["trust"] = json!(failure.message);
+                    if let Some(fields) = reply.as_object_mut() {
+                        fields.remove("removals");
+                    }
+                    for device in reply["devices"].as_array_mut().into_iter().flatten() {
+                        if let Some(fields) = device.as_object_mut() {
+                            fields.remove("proof");
+                        }
+                    }
+                    done(Ok(reply))
+                }
+            }
+        });
+    }
+
+    pub fn cloud_clear(&self) {
+        if let Ok(node) = &self.node {
+            node.set_account(None);
+        }
+    }
+
+    pub fn cloud_remove(&self, host: &str) -> Result<(String, String, Value), kanna_net::Failure> {
+        match &self.node {
+            Ok(node) => node.cloud_remove(host),
+            Err(reason) => Err(kanna_net::Failure::new("unavailable", reason.clone())),
+        }
+    }
+
+    pub fn cloud_nudger(&self, also: Option<String>) -> Box<dyn FnOnce() + Send> {
+        let Ok(node) = &self.node else { return Box::new(|| {}) };
+        let node = node.clone();
+        let mut keys = node.account_machines();
+        keys.extend(also);
+        let handle = self.runtime.handle().clone();
+        Box::new(move || {
+            handle.spawn(async move {
+                for key in keys {
+                    let _ = node.nudge(&key).await;
+                }
+            });
+        })
+    }
+
+    pub fn whereabouts(&self) -> Option<Value> {
+        let status = self.node.as_ref().ok()?.status();
+        Some(json!({ "key": status["key"], "name": status["name"], "relay": status["home_relay"], "addrs": status["addrs"] }))
+    }
+
 
     pub fn exchange(&self, key: String, request: Value, done: Box<dyn FnOnce(Result<Value, String>) + Send>) {
         let Ok(node) = &self.node else { return done(Err("this daemon has no endpoint".into())) };

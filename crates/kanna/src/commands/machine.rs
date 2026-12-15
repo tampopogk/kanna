@@ -142,12 +142,16 @@ pub fn show(request: &Value, reply: &Value) -> String {
             }
             out.push(format!("{} (this machine)  key {}  UDP port {}", reply["name"].as_str().unwrap_or("?"), reply["key"].as_str().unwrap_or("?"), reply["port"]));
             if let Some(relay) = reply["relay"].as_str() {
-                let state = if reply["home_relay"].as_str().is_some() { "connected" } else { "not connected yet" };
+                let state = match (reply["relay_connected"] == true, reply["relay_denied"].as_str()) {
+                    (true, _) => "connected".to_string(),
+                    (false, Some(why)) => format!("refused: {why}"),
+                    (false, None) => "not connected yet".to_string(),
+                };
                 out.push(format!("relay {relay} ({state})"));
             }
             let peers: Vec<&Value> = reply["peers"].as_array().map(|p| p.iter().filter(|p| p["me"] != true).collect()).unwrap_or_default();
-            if reply["paired"] != true {
-                out.push("not paired with any machine: kanna machine pair".into());
+            if reply["paired"] != true && !reply["account"].is_string() {
+                out.push("not paired with any machine: kanna machine pair, or sign in to Kanna Cloud: kanna cloud join".into());
             } else if peers.is_empty() {
                 out.push("no other machines yet".into());
             }
@@ -161,14 +165,19 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 };
                 let runs = release(&peer["release"]);
                 let runs = if runs.is_empty() { String::new() } else { format!("  Kanna {runs}") };
-                out.push(format!("  {:<14} {:<14} {}  {}{runs}", peer["name"].as_str().unwrap_or("?"), state, short_key(&peer["key"]), join(&peer["addrs"])));
+                let how = match (peer["paired"] == true, peer["account"] == true) {
+                    (false, true) => "  (Kanna Cloud)",
+                    (true, true) => "  (paired, Kanna Cloud)",
+                    _ => "",
+                };
+                out.push(format!("  {:<14} {:<14} {}  {}{runs}{how}", peer["name"].as_str().unwrap_or("?"), state, short_key(&peer["key"]), join(&peer["addrs"])));
             }
             let phones: Vec<&Value> = reply["phones"].as_array().map(|p| p.iter().collect()).unwrap_or_default();
             if !phones.is_empty() {
                 out.push("phones:".into());
             }
             for phone in phones {
-                out.push(format!("  {:<14} {:<14} {}", phone["name"].as_str().unwrap_or("?"), if phone["revoked"] == true { "revoked" } else { "paired" }, short_key(&phone["key"])));
+                out.push(format!("  {:<14} {:<14} {}", phone["name"].as_str().unwrap_or("?"), if phone["revoked"] == true { "revoked" } else if phone["paired"] == false && phone["account"] == true { "Kanna Cloud" } else { "paired" }, short_key(&phone["key"])));
             }
             for nearby in reply["nearby"].as_array().into_iter().flatten().filter(|n| n["pairing"] == true) {
                 out.push(format!("waiting to pair on this LAN: {}  {}", short_key(&nearby["key"]), join(&nearby["addrs"])));

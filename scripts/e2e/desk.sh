@@ -456,6 +456,39 @@ new_desk() {
   check wait_for 5 eval '[[ "$(desk responder d2)" == TerminalSurfaceView ]]' || { echo "new_desk: New Desk's keyboard is on $(desk responder d2), not the planning terminal"; return 1; }
 }
 
+scenario new_github_project M4
+new_github_project() {
+  local gh="$KANNA_STATE_DIR/gh" fresh="$KANNA_AGENTS_HOME/.kanna-v4/repos/someone/fresh"
+  cat >"$gh" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+  "repo clone") echo "GraphQL: Could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1 ;;
+  "api repos/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "api user") echo someone; exit 0 ;;
+  "config get") echo https; exit 0 ;;
+esac
+exit 1
+EOF
+  chmod +x "$gh" || { echo "new_github_project line $LINENO"; return 1; }
+  KANNA_PLANNER_GH="$gh" KANNA_PLANNING_AGENTS="$repo_root/tools/mock-agent/mock-agent" start_daemon && start_app || return 1
+  local planner; planner="$(planner_desk)" || { echo "new_github_project: no Desk with a planner"; return 1; }
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$2\"}}" | field "$1"; }
+  check wait_for 10 shows "$planner" "Folder, repo or name:" || { kanna read "$planner"; return 1; }
+  kanna send "$planner" someone/fresh >/dev/null || { echo "new_github_project line $LINENO"; return 1; }
+  check wait_for 10 spaceless "$planner" "someone/fresh isn't on GitHub. Start it as a new project? [Y/n]" || { echo "new_github_project: owner/repo GitHub doesn't have wasn't offered as a new project"; kanna read "$planner"; return 1; }
+  kanna send "$planner" y >/dev/null || { echo "new_github_project line $LINENO"; return 1; }
+  check wait_for 10 test -d "$fresh/.git" || { echo "new_github_project: yes made no repo at repos/someone/fresh"; kanna read "$planner"; return 1; }
+  fresh="$(cd "$fresh" && pwd -P)"
+  check test "$(git -C "$fresh" remote get-url origin)" == "https://github.com/someone/fresh.git" || { echo "new_github_project: its origin isn't the GitHub repo"; return 1; }
+  check wait_for 10 eval '[[ "$(desk header d1)" == "Planning · "*"someone/fresh"* ]]' || { echo "new_github_project: the Desk didn't follow to the new project"; desk header d1; return 1; }
+  check wait_for 10 spaceless "$planner" "You are the Kanna planning agent." || { echo "new_github_project: the planner didn't start in the new project"; kanna read "$planner"; return 1; }
+  check test "$(cd "$(pane "$planner" cwd)" && pwd -P)" == "$fresh" || { echo "new_github_project: the planning terminal isn't in the new project"; return 1; }
+  ! spaceless "$planner" "Import it into" || { echo "new_github_project: the new project was out of place"; kanna read "$planner"; return 1; }
+  check wait_for 5 eval '[[ "$(kanna projects --json | jq -r ".projects[0].label")" == someone/fresh ]]' || { echo "new_github_project: the recent project isn't someone/fresh"; kanna projects --json; return 1; }
+  local opened; opened="$(cd / && kanna "$fresh")" || { echo "new_github_project: kanna PATH refused the new project: $opened"; return 1; }
+  [[ "$opened" == "brought forward d1 on ${fresh#/private}" ]] || { echo "new_github_project: kanna PATH didn't bring its Desk forward: $opened"; return 1; }
+}
+
 scenario restored_panes_draw M4
 restored_panes_draw() {
   local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" dir="$KANNA_STATE_DIR/restored" shots="$KANNA_STATE_DIR/restored-shots"
@@ -666,7 +699,9 @@ print(next((i["shortcut"] for i in items if i["menu"] == "Task" and i["item"] ==
   check test "$(search selection)" == "$(tid 2)" || { desk search; return 1; }
   raw '{"id":1,"cmd":"debug.app","args":{"appearance":"light"}}' >/dev/null; sleep 0.3; snap d1 desk_keys-light >/dev/null
   raw '{"id":1,"cmd":"debug.app","args":{"appearance":"dark"}}' >/dev/null; sleep 0.3; snap d1 desk_keys-dark >/dev/null
-  key cmd+shift+delete
+  real_key cmd+shift+forward-delete
+  check test "$(desk running)" == 3 || { echo "desk_keys: ⇧⌘⌦ moved a task to the Shelf"; return 1; }
+  real_key cmd+shift+delete
   check wait_for 10 eval '[[ "$(desk running)" == 2 && "$(desk shelf)" == *"$(tid 2)"* ]]' || { echo "desk_keys: ⇧⌘⌫ didn't move Bravo to the Shelf"; desk note; return 1; }
   check wait_for 5 eval '[[ "$(search selection)" == "$(tid 2)" && "$(hint selected go)" == "↩ Move to Desk" ]]' || { echo "desk_keys: the selection didn't follow Bravo to the Shelf"; desk search; return 1; }
 
@@ -702,6 +737,74 @@ print(next((i["shortcut"] for i in items if i["menu"] == "Task" and i["item"] ==
   check test "$(search selection)" == "$was" || { echo "desk_keys: ⇧⌘P didn't come back"; desk search; return 1; }
   key escape
   check test "$(desk responder),$(search keyed)" == "TerminalSurfaceView,False" || { desk responder; return 1; }
+}
+
+scenario shelf_search_stays M4
+shelf_search_stays() {
+  local agent="$repo_root/tools/mock-agent/mock-agent" repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo"
+  mkdir -p "$repo" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "shelf_search_stays line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  start_daemon || { echo "shelf_search_stays line $LINENO"; return 1; }
+  env -u KANNA_NO_INITIAL_WINDOW KANNA_START_DIR="$repo" "$app" --bg >>"$out/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 10 app_attached || { echo "the app did not attach"; return 1; }
+  desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
+  search() { desk search."$1"; }
+  type() { raw "{\"id\":1,\"cmd\":\"debug.type\",\"args\":{\"focused\":true,\"text\":\"$1\"}}" >/dev/null; sleep 0.3; }
+  state_of() { (cd "$repo" && kanna task list) | placed | awk -v n="$1" '$2 " " $3 == n { print $4 " " $5 }'; }
+  ids() { local list="" n; for n in "$@"; do list+="${list:+, }\"$(tid $n)\""; done; echo "[$list]"; }
+  kept() { want="$(ids "$@")"; check wait_for 5 eval '[[ "$(search query)" == fix && "$(search found)" == "$want" ]]' || { echo "shelf_search_stays: the search didn't stay $where"; desk search; return 1; }; }
+  check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { echo "shelf_search_stays: no planning terminal"; kanna workspace list --all; return 1; }
+  local name where want
+  for name in "Fix A" "Fix B" "Fix C" "Fix D" "Fix E" "Docs pass"; do (cd "$repo" && kanna task new "$name" "hello" --agent "$agent") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }; done
+  check wait_for 5 eval '[[ "$(desk shelf)" == *"$(tid 6)"* && "$(search shown)" == True ]]' || { desk shelf; return 1; }
+  key cmd+f; type fix
+  where="as typed"; kept 1 2 3 4 5 || return 1
+
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$(tid 1)\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { echo "shelf_search_stays: couldn't click Fix A"; return 1; }
+  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Fix A" ]]' || { echo "shelf_search_stays: the click didn't move Fix A to the Desk"; desk note; return 1; }
+  where="through a click's move to the Desk"; kept 2 3 4 5 || return 1
+
+  key cmd+f; key down
+  check test "$(search selection)" == "$(tid 2)" || { desk search; return 1; }
+  key return
+  check wait_for 10 eval '[[ "$(desk running)" == 2 && "$(desk shelf)" != *"$(tid 2)"* ]]' || { echo "shelf_search_stays: ↩ didn't move Fix B to the Desk"; desk tasks; desk note; return 1; }
+  where="through ↩'s move to the Desk"; kept 3 4 5 || return 1
+
+  (cd "$repo" && kanna task pick "$(tid 3)") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(desk running)" == 3 ]]' || { desk tasks; return 1; }
+  where="through kanna task pick"; kept 4 5 || return 1
+
+  (cd "$repo" && kanna task start "$(tid 4)") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(state_of "Fix D")" =~ ^Shelf\ (idle|working)$ ]]' || { (cd "$repo" && kanna task list); return 1; }
+  where="through a Shelf task starting"; kept 4 5 || return 1
+  (cd "$repo" && kanna task stop "$(tid 4)") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(state_of "Fix D")" == "Shelf stopped" ]]' || { (cd "$repo" && kanna task list); return 1; }
+  where="through a Shelf task stopping"; kept 4 5 || return 1
+
+  key cmd+f; key cmd+down; key up
+  check test "$(search selection)" == "$(tid 4)" || { desk search; return 1; }
+  key return
+  check wait_for 5 eval '[[ "$(desk note)" == "The Desk is full: move a task to the Shelf first (drag it, or ⇧⌘⌫ on its row)." ]]' || { echo "shelf_search_stays: a full Desk didn't refuse"; desk note; return 1; }
+  where="through the Desk's note"; kept 4 5 || return 1
+
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$(pane "Fix C" id)\",\"window\":\"d1\",\"drop\":\"shelf\"}}" | grep -q '"ok":true' || { echo "shelf_search_stays: couldn't drag Fix C"; return 1; }
+  check wait_for 10 eval '[[ "$(desk running)" == 2 ]]' || { echo "shelf_search_stays: the drag didn't move Fix C to the Shelf"; desk tasks; return 1; }
+  where="through a drag to the Shelf"; kept 3 4 5 || return 1
+
+  key cmd+f; key cmd+up
+  check test "$(search selection)" == "$(tid 1)" || { desk search; return 1; }
+  key return
+  check wait_for 10 eval '[[ "$(desk title)" == *" — Fix A" && "$(desk page)" == False ]]' || { echo "shelf_search_stays: ↩ didn't make Fix A active"; desk title; return 1; }
+  where="with the task shown"; kept 3 4 5 || return 1
+  key cmd+.
+  check wait_for 5 eval '[[ "$(desk page)" == True ]]' || return 1
+  where="back on the Desk view"; kept 3 4 5 || return 1
+  check test "$(search shown)" == True || { echo "shelf_search_stays: the search field is hidden"; desk search; return 1; }
+
+  key cmd+f; key escape
+  check test "$(search query)" == "" || { echo "shelf_search_stays: esc didn't clear the search"; desk search; return 1; }
+  check test "$(search found)" == "$(ids 3 4 5 6)" || { desk search; return 1; }
 }
 
 scenario desk_zoom M4

@@ -27,6 +27,22 @@ fn main() {
     println!("cargo::rerun-if-env-changed=KANNA_COMMIT");
     let commit = std::env::var("KANNA_COMMIT").ok().filter(|c| !c.is_empty()).or_else(|| head(&checkout)).unwrap_or_else(|| "unknown".into());
     println!("cargo::rustc-env=KANNA_BUILD_COMMIT={commit}");
+    let services = manifest.join("cloud.json");
+    println!("cargo::rerun-if-changed={}", services.display());
+    let cloud = cloud_service(&std::fs::read_to_string(&services).unwrap_or_default(), &channel);
+    println!("cargo::rustc-env=KANNA_BUILD_CLOUD={cloud}");
+}
+
+fn cloud_service(text: &str, channel: &str) -> String {
+    let quoted = format!("\"{channel}\"");
+    let Some(at) = text.find(&quoted) else { return String::new() };
+    let rest = text[at + quoted.len()..].trim_start().trim_start_matches(':').trim_start();
+    let url = rest.strip_prefix('"').and_then(|r| r.split_once('"')).map(|(url, _)| url).unwrap_or_default();
+    let host = url.strip_prefix("https://").unwrap_or_default();
+    if !url.is_empty() && (host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))) {
+        panic!("crates/kanna-build/cloud.json's {channel} service is \"{url}\": use https://HOST");
+    }
+    url.to_string()
 }
 
 fn tag_version(checkout: &std::path::Path) -> String {

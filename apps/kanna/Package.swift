@@ -52,6 +52,8 @@ let package = Package(
         .target(name: "KannaUpdates"),
         .testTarget(name: "KannaUpdatesTests", dependencies: ["KannaUpdates"]),
         .target(name: "KannaWindows"),
+        .target(name: "KannaSignIn", linkerSettings: ["AppKit", "AuthenticationServices"].map { .linkedFramework($0) }),
+        .testTarget(name: "KannaSignInTests", dependencies: ["KannaSignIn"]),
         .testTarget(name: "KannaWindowsTests", dependencies: ["KannaWindows"]),
         .testTarget(name: "KannaMachinesTests", dependencies: ["KannaMachines"]),
         .testTarget(name: "KannaStatusTests", dependencies: ["KannaStatus"]),
@@ -60,7 +62,7 @@ let package = Package(
         .target(name: "SimBridge", linkerSettings: ["AppKit", "IOSurface", "QuartzCore"].map { .linkedFramework($0) }),
         .executableTarget(
             name: "Kanna",
-            dependencies: ["GhosttyKit", "KannaLayoutC", "KannaMachinesC", "KannaCrashC", "KannaDiagram", "KannaDocs", "KannaMarkdown", "KannaCode", "KannaDiff", "KannaLog", "KannaSerial", "KannaRun", "KannaOverview", "KannaLinks", "KannaDrop", "KannaStatus", "KannaMachines", "KannaUpdates", "KannaPerf", "KannaWindows", "SimBridge", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["GhosttyKit", "KannaLayoutC", "KannaMachinesC", "KannaCrashC", "KannaDiagram", "KannaDocs", "KannaMarkdown", "KannaCode", "KannaDiff", "KannaLog", "KannaSerial", "KannaRun", "KannaOverview", "KannaLinks", "KannaDrop", "KannaStatus", "KannaMachines", "KannaUpdates", "KannaPerf", "KannaWindows", "KannaSignIn", "SimBridge", .product(name: "Sparkle", package: "Sparkle")],
             linkerSettings: [.linkedLibrary("c++"), kannaFFI, .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
                 + ["AppKit", "Carbon", "CoreText", "IOSurface", "Metal", "QuartzCore", "Security", "SystemConfiguration", "UniformTypeIdentifiers", "WebKit"].map { .linkedFramework($0) }
         ),

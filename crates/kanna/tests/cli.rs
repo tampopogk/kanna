@@ -156,7 +156,17 @@ fn the_daemon_diffs_a_subscribed_folder_and_diffs_again_when_the_worktree_change
     std::fs::write(repo.join("a.txt"), "one\n2\n").unwrap();
     let folder = repo.to_string_lossy().to_string();
     app.send(json!({"id": 1, "cmd": "diff.subscribe", "args": {"view": "diff-1", "path": folder, "args": []}}));
-    let read = || app.heard.lock().unwrap().iter().rev().find(|m| !m["diff"].is_null()).cloned().unwrap_or(json!({}));
+    let read = || {
+        let heard = app.heard.lock().unwrap();
+        let Some(at) = heard.iter().rposition(|m| !m["diff"].is_null() && m.get("pieces").is_some()) else { return json!({}) };
+        let mut whole = heard[at].clone();
+        let pieces: Vec<&serde_json::Value> = heard[at..].iter().filter(|m| m["content"] == whole["content"] && m["serial"] == whole["serial"] && m.get("index").is_some()).collect();
+        if pieces.len() as u64 != whole["pieces"].as_u64().unwrap_or(0) {
+            return json!({});
+        }
+        whole["diff"]["files"] = serde_json::Value::Array(pieces.iter().flat_map(|p| p["files"].as_array().cloned().unwrap_or_default()).collect());
+        whole
+    };
     wait_for("the first diff", || read()["serial"] == 1);
     let first = read();
     assert_eq!(first["content"].as_str().map(|id| id.starts_with("diff-")), Some(true));
@@ -352,7 +362,7 @@ fn every_command_works_through_the_daemon_and_the_app() {
 
     let capabilities = daemon.kanna(&["capabilities"]).ok();
     assert!(capabilities.starts_with("pane types: term, web, ios, md, code, diff, log, serial, run
-commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool, capabilities, close, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, ios.fetch, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
+commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool, capabilities, close, cloud, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, ios.fetch, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
     assert!(capabilities.ends_with("Kanna.app: attached"), "{capabilities}");
     assert_eq!(daemon.kanna(&["toast", "Build finished", "it took", "3m"]).ok(), "raised toast-1");
     assert_eq!(daemon.kanna(&["toast", "Messages wait", "--pane", "a", "--key", "k1"]).ok(), "raised toast-2");
@@ -640,11 +650,11 @@ fn help_never_starts_anything_and_marks_what_the_running_kanna_lacks() {
     assert!(kanna_at(&dir, Some(&nowhere), &["raw", "--help"]).ok().starts_with("usage: kanna raw REQUEST"));
     kanna_at(&dir, Some(&nowhere), &["help", "nope"]).fails(2, "unknown command \"nope\"");
     let commands = kanna_at(&dir, Some(&nowhere), &["commands"]).ok();
-    assert_eq!(commands.lines().count(), 40);
+    assert_eq!(commands.lines().count(), 41);
     assert!(commands.starts_with("open          Open a terminal"), "{commands}");
     let described = kanna_at(&dir, Some(&nowhere), &["commands", "--json"]).json();
     assert_eq!(described["running"], false);
-    assert_eq!(described["commands"].as_array().unwrap().len(), 40);
+    assert_eq!(described["commands"].as_array().unwrap().len(), 41);
     assert_eq!(described["exitCodes"]["6"], "needs Kanna.app, which isn't attached and wasn't started");
     assert!(described["globalOptions"].as_array().unwrap().iter().any(|o| o["flag"] == "--"));
 

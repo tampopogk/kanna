@@ -10,6 +10,7 @@ pub struct View {
     pub names: BTreeMap<String, BTreeSet<String>>,
     pub revoked: BTreeSet<String>,
     pub descriptors: BTreeMap<String, Value>,
+    pub account: BTreeSet<String>,
 }
 
 impl View {
@@ -99,7 +100,7 @@ impl PeerLog {
     }
 
     fn view_of<'a>(&'a self, ids: impl Iterator<Item = &'a String>) -> View {
-        let mut view = View { names: BTreeMap::new(), revoked: BTreeSet::new(), descriptors: BTreeMap::new() };
+        let mut view = View { names: BTreeMap::new(), revoked: BTreeSet::new(), descriptors: BTreeMap::new(), account: BTreeSet::new() };
         let anchor_key = self.anchor["key"].as_str().unwrap_or_default().to_string();
         view.names.entry(self.anchor["name"].as_str().unwrap_or_default().to_string()).or_default().insert(anchor_key.clone());
         view.descriptors.insert(anchor_key.clone(), self.anchor.clone());
@@ -263,14 +264,22 @@ impl PeerLog {
         if view.machines().contains(key) {
             return Ok(());
         }
-        let certificate = certificate.ok_or_else(untrusted)?;
-        let body = &certificate["body"];
-        verify(body["device"].as_str().unwrap_or_default(), certificate["signature"].as_str().unwrap_or_default(), &canonical(body))?;
-        if body["domain"] != format!("{DOMAIN}/app").as_str() || body["key"] != key || !view.machines().contains(body["device"].as_str().unwrap_or_default()) {
+        let device = certified(key, certificate.ok_or_else(untrusted)?)?;
+        if !view.machines().contains(&device) {
             return Err(untrusted());
         }
         Ok(())
     }
+}
+
+pub fn certified(key: &str, certificate: &Value) -> Result<String, Refused> {
+    let body = &certificate["body"];
+    let device = body["device"].as_str().unwrap_or_default();
+    verify(device, certificate["signature"].as_str().unwrap_or_default(), &canonical(body))?;
+    if body["domain"] != format!("{DOMAIN}/app").as_str() || body["key"] != key {
+        return Err(Refused::new("untrusted_endpoint"));
+    }
+    Ok(device.to_string())
 }
 
 fn merge_descriptor(known: &Value, newer: &Value) -> Value {

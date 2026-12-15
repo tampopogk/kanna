@@ -90,13 +90,13 @@ fn questions(input: &Value) -> Vec<Question> {
         .collect()
 }
 
-fn rows(lines: &str) -> impl Iterator<Item = Value> + '_ {
+fn rows_of(lines: &str) -> impl Iterator<Item = Value> + '_ {
     lines.lines().filter_map(|line| serde_json::from_str(line).ok())
 }
 
 pub fn claude(lines: &str) -> Option<Dialog> {
     let mut pending: Option<Dialog> = None;
-    for row in rows(lines).filter(|row| row["isSidechain"] != true) {
+    for row in rows_of(lines).filter(|row| row["isSidechain"] != true) {
         for block in row["message"]["content"].as_array().into_iter().flatten() {
             match (row["type"].as_str(), block["type"].as_str()) {
                 (Some("assistant"), Some("tool_use")) if block["name"] == CLAUDE_TOOL => {
@@ -112,7 +112,7 @@ pub fn claude(lines: &str) -> Option<Dialog> {
 }
 
 pub fn claude_outcome(lines: &str, dialog: &Dialog) -> Option<Outcome> {
-    for row in rows(lines).filter(|row| row["type"] == "user") {
+    for row in rows_of(lines).filter(|row| row["type"] == "user") {
         for block in row["message"]["content"].as_array().into_iter().flatten() {
             if block["type"] != "tool_result" || block["tool_use_id"].as_str() != Some(dialog.call.as_str()) {
                 continue;
@@ -151,7 +151,7 @@ fn unquoted(text: &str) -> &str {
 
 pub fn codex(lines: &str) -> Option<Dialog> {
     let mut pending: Option<Dialog> = None;
-    for row in rows(lines).filter(|row| row["type"] == "response_item") {
+    for row in rows_of(lines).filter(|row| row["type"] == "response_item") {
         let payload = &row["payload"];
         match payload["type"].as_str() {
             Some("function_call") if payload["name"] == CODEX_TOOL => {
@@ -167,7 +167,7 @@ pub fn codex(lines: &str) -> Option<Dialog> {
 }
 
 pub fn codex_outcome(lines: &str, dialog: &Dialog) -> Option<Outcome> {
-    let output = rows(lines).filter(|row| row["type"] == "response_item").map(|row| row["payload"].clone()).find(|p| p["type"] == "function_call_output" && p["call_id"].as_str() == Some(dialog.call.as_str()))?;
+    let output = rows_of(lines).filter(|row| row["type"] == "response_item").map(|row| row["payload"].clone()).find(|p| p["type"] == "function_call_output" && p["call_id"].as_str() == Some(dialog.call.as_str()))?;
     let Some(answers) = output["output"].as_str().and_then(|o| serde_json::from_str::<Value>(o).ok()).filter(|o| o["answers"].is_object()) else { return Some(Outcome::Declined) };
     Some(Outcome::Answered(
         dialog
@@ -176,6 +176,22 @@ pub fn codex_outcome(lines: &str, dialog: &Dialog) -> Option<Outcome> {
             .map(|q| answers["answers"][&q.id]["answers"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|a| if a == CODEX_OTHER { None } else { Some(a.strip_prefix(CODEX_NOTE).unwrap_or(a).to_string()) }).collect())
             .collect(),
     ))
+}
+
+fn speaks(agent: Agent, row: &Value) -> bool {
+    match agent {
+        Agent::Claude => row["isSidechain"] != true && row["type"] == "assistant",
+        Agent::Codex => row["type"] == "response_item" && row["payload"]["type"] == "message" && row["payload"]["role"] == "assistant",
+    }
+}
+
+pub fn unanswered(agent: Agent, lines: &str) -> Option<Dialog> {
+    let rows: Vec<&str> = lines.lines().collect();
+    let last = rows.iter().rposition(|line| serde_json::from_str::<Value>(line).is_ok_and(|row| pending(agent, &row.to_string()).is_some()))?;
+    let dialog = pending(agent, rows[last])?;
+    let after = rows[last + 1..].join("\n");
+    let moved_on = rows_of(&after).any(|row| speaks(agent, &row));
+    (!moved_on && !matches!(outcome(&after, &dialog), Some(Outcome::Answered(_)))).then_some(dialog)
 }
 
 pub fn pending(agent: Agent, lines: &str) -> Option<Dialog> {
@@ -195,7 +211,8 @@ pub fn outcome(lines: &str, dialog: &Dialog) -> Option<Outcome> {
 impl Answer {
     pub fn of(value: &Value) -> Answer {
         let choices = value["choices"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-        Answer { choices, text: value["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from) }
+        let text = value["text"].as_str().unwrap_or_default().split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        Answer { choices, text: (!text.is_empty()).then_some(text) }
     }
 
     pub fn shown(&self) -> Vec<String> {
@@ -220,6 +237,9 @@ pub fn keys(dialog: &Dialog, answers: &[Answer]) -> Result<Vec<Step>, String> {
         let n = question.options.len();
         let index = |label: &String| question.options.iter().position(|o| &o.label == label).ok_or_else(|| format!("\"{label}\" isn't a choice of \"{}\"", question.question));
         let picked = answer.choices.iter().map(index).collect::<Result<Vec<usize>, String>>()?;
+        if picked.iter().enumerate().any(|(at, pick)| picked[..at].contains(pick)) {
+            return Err(format!("a choice of \"{}\" is there twice", question.question));
+        }
         if n + 1 > 9 {
             return Err(format!("\"{}\" has more choices than digits", question.question));
         }
@@ -335,6 +355,25 @@ mod tests {
         let dialog = Dialog { agent: Agent::Codex, call: "c".into(), questions: claude(&jsonl(&[asked()])).unwrap().questions.into_iter().map(|q| Question { multi: false, ..q }).collect() };
         let steps = keys(&dialog, &[answer(&["Web"], None), answer(&[], Some("Gift cards"))]).unwrap();
         assert_eq!(names(&steps), ["2", "down", "down", "down", "tab", "[Gift cards]", "enter"]);
+    }
+
+    #[test]
+    fn a_dialog_that_was_declined_is_unanswered_until_the_agent_goes_on() {
+        let declined = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "q1", "is_error": true }] } });
+        let answered = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "q1" }] }, "toolUseResult": { "answers": {} } });
+        let on = json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "Carrying on" }] } });
+        assert!(unanswered(Agent::Claude, &jsonl(&[asked()])).is_some());
+        assert!(unanswered(Agent::Claude, &jsonl(&[asked(), declined.clone()])).is_some());
+        assert!(unanswered(Agent::Claude, &jsonl(&[asked(), answered])).is_none());
+        assert!(unanswered(Agent::Claude, &jsonl(&[asked(), declined, on])).is_none());
+    }
+
+    #[test]
+    fn your_own_words_are_one_line_with_nothing_a_terminal_acts_on() {
+        assert_eq!(Answer::of(&json!({ "choices": [], "text": " both,\n\u{1b}[201~web  first\r" })).text.as_deref(), Some("both, [201~web first"));
+        assert_eq!(Answer::of(&json!({ "choices": ["A"], "text": " \n" })), answer(&["A"], None));
+        let dialog = claude(&jsonl(&[asked()])).unwrap();
+        assert!(keys(&dialog, &[answer(&["Web"], None), answer(&["Trials", "Trials"], None)]).is_err());
     }
 
     #[test]

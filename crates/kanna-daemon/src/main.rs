@@ -9,6 +9,7 @@ mod agent_stats;
 mod agents;
 mod app_link;
 mod builds;
+mod cloud;
 mod build_queue;
 mod cli;
 mod guests;
@@ -17,6 +18,7 @@ mod instance_move;
 mod ios_apps;
 mod tasks;
 mod db;
+mod exits;
 mod desk_news;
 mod host;
 mod keeper;
@@ -145,7 +147,7 @@ pub enum Event {
     Heads,
     Turn { token: u64 },
     Merged { task: String, merge: desk_news::Merge },
-    Diff { id: String, diff: Value },
+    Diff { id: String, diff: diffs::Loaded },
     DiffUpdating { id: String },
     Log { id: String, log: Value },
     File { id: String, read: files::Read },
@@ -156,8 +158,10 @@ pub enum Event {
     KeeperHeard,
     KeeperLost(String),
     SessionLeft(i32),
+    Exited(Vec<i32>),
     AppHello { conn: u64, hello: Value, out: Outbox, stream: UnixStream, remote: Option<String> },
     AppCaughtUp { conn: u64 },
+    AppDrained { conn: u64 },
     AppBehind { conn: u64, queued: usize },
     AppUsed { conn: u64, terminal: String },
     AppMessage { conn: u64, message: Value },
@@ -184,7 +188,7 @@ impl Event {
             Event::Status { .. } => "loop.status",
             Event::TooOld { .. } | Event::Moved { .. } => "loop.status",
             Event::Reported { .. } | Event::Unreported { .. } => "loop.reported",
-            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } => "loop.tasks",
+            Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } | Event::Exited(_) => "loop.tasks",
             Event::Diff { .. } | Event::DiffUpdating { .. } => "loop.diff",
             Event::Log { .. } => "loop.log",
             Event::File { .. } => "loop.file",
@@ -192,7 +196,7 @@ impl Event {
             Event::Sampled(_) => "loop.stats",
             Event::Covered(_) => "loop.coverage",
             Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) | Event::SessionLeft(_) => "loop.keeper",
-            Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
+            Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppDrained { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
             Event::AppMessage { .. } => "loop.app.message",
             Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
@@ -446,6 +450,10 @@ fn run() -> Result<(), String> {
         let stop: tasks::StopJob = Box::new(move || messages::stop_job(&command, &env, &job));
         Some((id, stop))
     }));
+    match exits::watch(events.clone()) {
+        Ok(exits) => *tasks.exits.borrow_mut() = Some(Box::new(exits)),
+        Err(error) => log!("kanna-daemon: can't watch processes exit, so a turn doesn't wait for its agent's background work: {error}"),
+    }
     let argvs = Rc::downgrade(&detector);
     *tasks.permissions.borrow_mut() = Some(Box::new(move |pane| messages::permissions(&argvs.upgrade()?.argv(&run_of(pane)?))));
     let projects = Rc::new(projects::Projects::new(db.clone(), std::env::var_os("HOME").map(std::path::PathBuf::from), Some(projects::repos())));
@@ -581,6 +589,20 @@ fn run() -> Result<(), String> {
                 None => done(Err("the daemon is stopping".into())),
             }
         }));
+    }
+    {
+        let build = kanna_build::Build::current();
+        let dev = build.channel == kanna_build::Channel::Dev;
+        let url: cloud::Located = Box::new(move || cloud::service_url(kanna_build::CLOUD, dev, &agents::home().join(".kanna-v4/config.json")));
+        let (asking, locating) = (machines.as_ref().map(Rc::downgrade), machines.as_ref().map(Rc::downgrade));
+        let call: cloud::Call = Box::new(move |url, method, path, body, done| match asking.as_ref().and_then(|m| m.upgrade()) {
+            Some(machines) => machines.ask_worker(url, method, path, body, done),
+            None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
+        });
+        let owner = machines.as_ref().map(Rc::downgrade);
+        let link = cloud::Link::new(url, call, Box::new(move || locating.as_ref().and_then(|m| m.upgrade()).and_then(|m| m.whereabouts())), owner, dev);
+        link.install(&core);
+        *tasks.cloud.borrow_mut() = Some(link);
     }
     tasks.join();
     let moving = Rc::downgrade(&tasks);
@@ -721,6 +743,14 @@ fn run() -> Result<(), String> {
         let file = asked_tasks.upgrade()?.session_file(pane, &program.agent, program.pid, cwd.as_deref())?;
         Some((program.agent.clone(), file))
     }));
+    let (asking_core, asking_detector) = (core.weak(), Rc::downgrade(&detector));
+    *phone.questions.asks_now.borrow_mut() = Some(Box::new(move |pane| {
+        let terminal = asking_core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.terminal);
+        terminal.zip(asking_detector.upgrade()).is_some_and(|(terminal, detector)| detector.asks(&terminal))
+    }));
+    let stopping = Rc::downgrade(&tasks);
+    *phone.questions.stopped.borrow_mut() = Some(Box::new(move |pane, thread| stopping.upgrade().is_some_and(|tasks| tasks.stopped_asking(pane, thread))));
+    phone.questions.recover();
     let (heeding, heed_core) = (wire.clone(), core.weak());
     *phone.questions.heed.borrow_mut() = Some(Box::new(move |pane| {
         if let Some(terminal) = heed_core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.terminal) {
@@ -786,9 +816,9 @@ fn run() -> Result<(), String> {
     *crashes.show.borrow_mut() = Some(Box::new(move |record| banner_link.upgrade().is_some_and(|app| app.toast(record))));
     crashes.scan();
     let diff_link = Rc::downgrade(&app);
-    *diffs.on_diff.borrow_mut() = Some(Box::new(move |views, payload| {
+    *diffs.on_diff.borrow_mut() = Some(Box::new(move |views, note| {
         if let Some(app) = diff_link.upgrade() {
-            app.diff(views, payload);
+            app.diff(views, note);
         }
     }));
     app.connect_runs(&runs);
@@ -1042,7 +1072,7 @@ fn run() -> Result<(), String> {
                     core.with_pane_mut(&pane, |p| p.status = status.map(String::from));
                     app.status(&pane, core.pane(&pane).and_then(|p| p.status().map(String::from)).as_deref());
                     tasks.status(&pane, status, ended);
-                    phone.agent_status(&pane, status, ended);
+                    phone.agent_status(&pane, status);
                     runs.status(&pane, ended);
                     tasks.worker_status(&pane, ended);
                 }
@@ -1108,6 +1138,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::SessionLeft(session) => terminals.session_left(session),
+            Event::Exited(pids) => tasks.background_exited(&pids),
             Event::KeeperLost(_) if matches!(shutdown, Some(Shutdown::Keeper(_))) => {
                 log!("kanna-daemon: the keeper stopped");
                 break;
@@ -1157,6 +1188,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::AppCaughtUp { conn } => app.caught_up(conn),
+            Event::AppDrained { conn } => app.pump(conn),
             Event::AppBehind { conn, queued } => {
                 if app.is_current(conn) {
                     app.fell_behind(conn, queued);

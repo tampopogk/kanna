@@ -256,10 +256,10 @@ struct StatsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            OfflineBanner(detail: "These are the numbers as they were at \(store.asOf).")
+            OfflineBanner(detail: "These are the numbers as they were at \(store.asOf).", connectingDetail: "These are the numbers as they were at \(store.asOf).")
             ScrollView {
                 VStack(spacing: 0) {
-                    if !store.offline, let status = store.statsPage?.status {
+                    if store.live, let status = store.statsPage?.status {
                         Text(status)
                             .font(.system(size: 12))
                             .foregroundStyle(K.muted)
@@ -269,7 +269,7 @@ struct StatsView: View {
                             .padding(.top, 10)
                     }
                     if store.statsPage?.sections.isEmpty != false {
-                        Text(store.offline ? "No numbers yet: Stats reads from \(store.repo.plannerMachine)." : "Asking \(store.repo.plannerMachine)…").font(.system(size: 14)).foregroundStyle(K.muted).padding(.top, 40)
+                        Text(store.offline ? "No numbers yet: Stats reads from \(store.repo.plannerMachine)." : store.live ? "Asking \(store.repo.plannerMachine)…" : "Connecting to \(store.repo.plannerMachine)…").font(.system(size: 14)).foregroundStyle(K.muted).padding(.top, 40)
                     }
                     ForEach(store.statsPage?.sections ?? []) { section in
                         head(section)

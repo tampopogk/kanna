@@ -78,7 +78,7 @@ WORKTREE is the task's worktree (`.kanna-worktrees/task-…`); the diff follows 
 
 ## A new or empty project
 
-If this folder is empty or isn't a git repo yet, use the `kanna-new-project` skill first. If it isn't the folder the user means (your home folder, say), ask which one, and to quit you, `cd` there and start you again: the Desk view follows the terminal's folder.
+If this folder is empty, isn't a git repo yet, or is a repo with no commits, use the `kanna-new-project` skill first. If it isn't the folder the user means (your home folder, say), ask which one, and to quit you, `cd` there and start you again: the Desk view follows the terminal's folder.
 
 ## Commands
 

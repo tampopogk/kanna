@@ -132,6 +132,15 @@ pub fn permissions(argv: &[Vec<String>]) -> Option<&'static str> {
     (!argv.is_empty()).then(|| if argv.iter().any(unprompted) { BYPASS } else { PROMPTING })
 }
 
+pub fn held(theirs: Option<&str>, stated: Option<&str>) -> Option<String> {
+    let why = match (theirs?, stated) {
+        (theirs, Some(stated)) if stated != theirs => format!("its sender runs {stated} and this Claude runs {theirs}"),
+        (BYPASS, None) => "its sender's permission mode isn't known and this Claude bypasses prompts".to_string(),
+        _ => return None,
+    };
+    Some(format!("Claude holds it for your approval in its terminal: {why}"))
+}
+
 pub fn envelope(text: &str, mode: Option<&str>) -> String {
     let Some(mode) = mode else { return text.to_string() };
     let tagged = |rest: &str| {
@@ -493,6 +502,17 @@ mod tests {
         ready.see(Some(Status::Idle), at(5000));
         ready.sent(at(5100));
         assert_eq!(ready.at(), Some(at(8100)), "after a try, again 3s later if still idle");
+    }
+
+    #[test]
+    fn claude_holds_a_message_whose_sender_it_cant_match() {
+        assert_eq!(held(Some(BYPASS), Some(BYPASS)), None);
+        assert_eq!(held(Some(PROMPTING), Some(PROMPTING)), None);
+        assert_eq!(held(Some(PROMPTING), None), None, "a prompting Claude takes a message that states no mode");
+        assert_eq!(held(None, Some(PROMPTING)), None, "a Claude whose permissions Kanna doesn't know may take it");
+        assert_eq!(held(Some(BYPASS), None).as_deref(), Some("Claude holds it for your approval in its terminal: its sender's permission mode isn't known and this Claude bypasses prompts"));
+        assert_eq!(held(Some(BYPASS), Some(PROMPTING)).as_deref(), Some("Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"));
+        assert!(held(Some(PROMPTING), Some(BYPASS)).is_some());
     }
 
     #[test]

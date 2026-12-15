@@ -1,6 +1,5 @@
 [package]
 name = "kanna-layout"
-version.workspace = true
 edition.workspace = true
 license = "FSL-1.1-MIT"
 description = "kanna-mux's layout helpers for Kanna.app, behind a small C interface: split sizes shown as kmux shows them."

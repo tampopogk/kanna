@@ -34,7 +34,7 @@ public struct DiffDocument: Sendable, Equatable {
 
     public var rows: [DiffRow] { columns[0] }
 
-    public init(result: DiffResult?, view: DiffView, closed: Set<String> = []) {
+    public init(result: DiffResult?, view: DiffView, closed: Set<String> = [], only picked: Set<String>? = nil) {
         var left: [DiffRow] = []
         var right: [DiffRow] = []
         func both(_ row: DiffRow) {
@@ -42,15 +42,16 @@ public struct DiffDocument: Sendable, Equatable {
             right.append(row)
         }
         for (index, file) in (result?.files ?? []).enumerated() {
+            if let picked, file.hunks.isEmpty, !picked.contains(file.path) { continue }
             let header = DiffRow(kind: .header, file: index, text: file.path)
             both(header)
             if closed.contains(file.path) { continue }
-            if file.fold != nil {
-                both(DiffRow(kind: .note, file: index, text: (file.note ?? "Not shown.") + " Show the diff"))
+            if file.binary == true {
+                both(DiffRow(kind: .note, file: index, text: file.sizeText.map { "Binary file changed, \($0)." } ?? "Binary file changed."))
                 continue
             }
-            if file.binary == true {
-                both(DiffRow(kind: .note, file: index, text: "Binary file changed."))
+            if let fold = file.fold {
+                both(DiffRow(kind: .note, file: index, text: (file.note ?? "Not shown.") + (fold == "size" ? "" : " Show the diff")))
                 continue
             }
             if file.hunks.isEmpty {

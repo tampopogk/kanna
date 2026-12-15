@@ -350,6 +350,16 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
     insert into transfers_wider select id, task, role, peer, state, doc, at from transfers;
     drop table transfers;
     alter table transfers_wider rename to transfers;
+"), Step::Sql("
+    create table cloud_vms (
+        task text primary key,
+        vm text not null,
+        state text not null,
+        doc text not null default '{}' check (json_valid(doc)),
+        at real not null
+    );
+"), Step::Sql("
+    alter table messages add column held text;
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -466,6 +476,7 @@ pub struct Message {
     pub text: String,
     pub mode: Option<String>,
     pub comment: Option<Comment>,
+    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1045,11 +1056,11 @@ impl Db {
             "insert into messages (recipient, repo, sender, at, text, mode, comment) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![recipient, repo, sender, at, text, mode, comment.map(Comment::json)],
         )?;
-        Ok(Message { id: self.conn.last_insert_rowid(), recipient: recipient.into(), repo: repo.into(), sender: sender.into(), at, delivered: None, text: text.into(), mode: mode.map(String::from), comment: comment.cloned() })
+        Ok(Message { id: self.conn.last_insert_rowid(), recipient: recipient.into(), repo: repo.into(), sender: sender.into(), at, delivered: None, text: text.into(), mode: mode.map(String::from), comment: comment.cloned(), held: None })
     }
 
     pub fn waiting_messages(&self) -> rusqlite::Result<Vec<Message>> {
-        self.select_messages(&format!("select {MESSAGE} from messages where delivered is null order by at, id"), [])
+        self.select_messages(&format!("select {MESSAGE} from messages where delivered is null and held is null order by at, id"), [])
     }
 
     pub fn messages(&self, recipient: Option<&str>) -> rusqlite::Result<Vec<Message>> {
@@ -1104,6 +1115,16 @@ impl Db {
         rows.collect()
     }
 
+    pub fn phone_dialogs(&self) -> rusqlite::Result<Vec<(String, PhoneItem)>> {
+        let mut statement = self.conn.prepare("select seq, at, kind, client, message, doc, repo from phone_chat where kind = 'dialog' and json_extract(doc, '$.state') in ('open', 'touched', 'sending', 'failed') order by at")?;
+        let rows = statement.query_map([], |r| Ok((r.get(6)?, Self::phone_item_row(r)?)))?;
+        rows.collect()
+    }
+
+    pub fn phone_dialog(&self, thread: &str) -> rusqlite::Result<Option<PhoneItem>> {
+        self.conn.query_row("select seq, at, kind, client, message, doc from phone_chat where repo = ?1 and kind = 'dialog' order by seq desc limit 1", [thread], Self::phone_item_row).optional()
+    }
+
     pub fn phone_asked(&self, thread: &str) -> rusqlite::Result<Option<f64>> {
         self.conn.query_row("select at from phone_chat where repo = ?1 and seq = (select max(seq) from phone_chat where repo = ?1) and kind = 'ask' and json_extract(doc, '$.chosen') is null", [thread], |r| r.get(0)).optional()
     }
@@ -1127,7 +1148,7 @@ impl Db {
     }
 
     pub fn phone_waiting(&self, repo: &str) -> rusqlite::Result<bool> {
-        self.conn.query_row("select exists (select 1 from phone_chat p join messages m on m.id = p.message where p.repo = ?1 and m.delivered is null)", [repo], |r| r.get(0))
+        self.conn.query_row("select exists (select 1 from phone_chat p join messages m on m.id = p.message where p.repo = ?1 and m.delivered is null and m.held is null)", [repo], |r| r.get(0))
     }
 
     pub fn set_phone_read(&self, repo: &str, seq: i64) -> rusqlite::Result<()> {
@@ -1143,13 +1164,21 @@ impl Db {
         tx.commit()
     }
 
+    pub fn held(&self, ids: &[i64], why: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            tx.execute("update messages set held = ?2 where id = ?1 and delivered is null", params![id, why])?;
+        }
+        tx.commit()
+    }
+
     pub fn withdraw_message(&self, id: i64) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("delete from messages where id = ?1 and delivered is null", params![id])? > 0)
     }
 
     fn select_messages<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<Vec<Message>> {
         let mut statement = self.conn.prepare(sql)?;
-        let rows = statement.query_map(params, |r| Ok(Message { id: r.get(0)?, recipient: r.get(1)?, repo: r.get(2)?, sender: r.get(3)?, at: r.get(4)?, delivered: r.get(5)?, text: r.get(6)?, mode: r.get(7)?, comment: Comment::parse(r.get(8)?) }))?;
+        let rows = statement.query_map(params, |r| Ok(Message { id: r.get(0)?, recipient: r.get(1)?, repo: r.get(2)?, sender: r.get(3)?, at: r.get(4)?, delivered: r.get(5)?, text: r.get(6)?, mode: r.get(7)?, comment: Comment::parse(r.get(8)?), held: r.get(9)? }))?;
         rows.collect()
     }
 
@@ -1422,7 +1451,7 @@ impl Db {
     }
 }
 
-const MESSAGE: &str = "id, recipient, repo, sender, at, delivered, text, mode, comment";
+const MESSAGE: &str = "id, recipient, repo, sender, at, delivered, text, mode, comment, held";
 
 impl Db {
     pub fn add_schedule(&self, schedule: &Schedule) -> rusqlite::Result<i64> {

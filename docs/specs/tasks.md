@@ -94,7 +94,7 @@ A session Kanna named may have no conversation yet: claude writes its transcript
 
 | Agent | Started with | Resumed with | A task Kanna didn't start |
 |---|---|---|---|
-| claude | `claude --session-id UUID 'FIRST'` | `claude --resume UUID \|\| claude --session-id UUID 'FIRST'` | started fresh with a new `--session-id`, or resumed by the ID it said as it quit |
+| claude | `claude --disallowedTools=SendMessage --session-id UUID 'FIRST'` ([why](agent-messaging.md#claudes-session-names)) | `claude --disallowedTools=SendMessage --resume UUID \|\| claude … --session-id UUID 'FIRST'` | started fresh with a new `--session-id`, or resumed by the ID it said as it quit |
 | codex | `codex 'FIRST'` (it takes no ID), through [its app-server](codex-app-server.md) | `codex resume UUID`: the newest rollout in `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (`~/.codex` by default) whose first line, its `session_meta`, has the folder as `cwd`, looking only at days since the worktree was made, or the one it said as it quit; started fresh until one is known | the same |
 | opencode | `opencode --prompt 'FIRST'` (it takes no ID) | `opencode --session ID`, the latest top-level session in `~/.local/share/opencode/opencode.db` whose `directory` is the folder (`--continue` is the repo's, shared by its worktrees) | the same |
 | antigravity | `agy -i 'FIRST'` (it takes no ID) | `agy --conversation ID`, the one it said as it quit; started fresh until it has said one | the same |

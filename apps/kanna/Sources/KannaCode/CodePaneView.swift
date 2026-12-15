@@ -30,6 +30,7 @@ public final class CodePaneView: NSView {
     private var settingObserver: NSObjectProtocol?
     private let layoutManager = NSLayoutManager()
     private var fontSize = CodeTheme.fontSize
+    private var widest: CGFloat?
     private var scrollObserver: NSObjectProtocol?
     private var pendingLine: Int?
     public private(set) var comment: CodeComment?
@@ -254,12 +255,13 @@ public final class CodePaneView: NSView {
             return
         }
         guard failure != nil || text != file.text else { return }
-        let top = scrollView.contentView.bounds.origin
+        let clip = scrollView.contentView
+        let top = NSPoint(x: clip.bounds.minX + clip.contentInsets.left, y: clip.bounds.minY)
         let old = file
         load(CodeFile(text: text), failure: nil)
         textView.changed = file.changedLines(from: old)
-        scrollView.contentView.scroll(to: top)
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        clip.scroll(to: NSPoint(x: top.x - clip.contentInsets.left, y: top.y))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     public func show(failure message: String) {
@@ -374,18 +376,31 @@ public final class CodePaneView: NSView {
 
     private func sizeText() {
         guard let container = textView.textContainer else { return }
+        sizeGutter()
         layoutManager.ensureLayout(for: container)
         let used = layoutManager.usedRect(for: container)
         let visible = scrollView.contentSize
         let lineHeight = layoutManager.defaultLineHeight(for: CodeTheme.font(size: fontSize))
         let height = max(visible.height, used.height + textView.textContainerInset.height * 2 + max(0, visible.height - lineHeight * 3))
         textView.height = height
-        textView.setFrameSize(NSSize(width: max(visible.width, used.width + 24), height: height))
-        let thickness = gutter.thickness(font: CodeTheme.font(size: fontSize))
-        if gutter.ruleThickness != thickness {
-            gutter.ruleThickness = thickness
-            scrollView.tile()
+        textView.setFrameSize(NSSize(width: max(visible.width, textWidth + 24), height: height))
+    }
+
+    private var textWidth: CGFloat {
+        if let widest { return widest }
+        var width: CGFloat = 0
+        layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) { _, used, _, _, _ in
+            width = max(width, used.maxX)
         }
+        widest = width
+        return width
+    }
+
+    private func sizeGutter() {
+        let thickness = gutter.thickness(font: CodeTheme.font(size: fontSize))
+        guard gutter.ruleThickness != thickness else { return }
+        gutter.ruleThickness = thickness
+        scrollView.tile()
     }
 
     var lineHeight: CGFloat { layoutManager.defaultLineHeight(for: CodeTheme.font(size: fontSize)) }
@@ -424,6 +439,14 @@ public final class CodePaneView: NSView {
             return CodeStickyView.Row(line: line, text: text, marks: marks, selection: textView.spans(marks.selection, inLine: line), matches: textView.spans(marks.matches, inLine: line))
         }
         sticky.needsDisplay = true
+    }
+
+    public func scrollAcross(to offset: CGFloat) {
+        let clip = scrollView.contentView
+        var bounds = clip.bounds
+        bounds.origin.x = offset - clip.contentInsets.left
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scrollView.reflectScrolledClipView(clip)
     }
 
     public func reveal(line: Int, toTop: Bool) {
@@ -495,7 +518,7 @@ public final class CodePaneView: NSView {
     public var debugNumbers: [String: Double] {
         let clip = scrollView.contentView
         return ["clip_top": Double(convert(clip.frame, from: scrollView).maxY), "height": Double(bounds.height), "sticky_top": Double(sticky.frame.maxY), "find_bar_height": Double(scrollView.findBarView?.frame.height ?? -1), "find_bar_y": Double(scrollView.findBarView.map { convert($0.frame, from: $0.superview).minY } ?? -1), "find_bar": scrollView.isFindBarVisible ? 1 : 0, "find_matches": Double(textView.matches.count), "selection_line": Double(file.line(at: textView.selectedRange().location)), "selection_length": Double(textView.selectedRange().length), "zoom": Double(zoom), "font_size": Double(fontSize), "spans": Double(highlights.spans.count), "scopes": Double(highlights.scopes.count), "lines": Double(file.lineCount), "top": Double(topLine), "current": Double(currentLine), "gutter": Double(gutter.ruleThickness),
-                "clip_x": Double(clip.frame.minX), "clip_width": Double(clip.frame.width), "scroll_x": Double(clip.bounds.minX),
+                "clip_x": Double(clip.frame.minX), "clip_width": Double(clip.frame.width), "scroll_x": Double(clip.bounds.minX), "offset_x": Double(clip.bounds.minX + clip.contentInsets.left), "inset_left": Double(clip.contentInsets.left),
                 "scroll_y": Double(clip.bounds.minY), "changed": Double(textView.changed.min() ?? 0), "pinned": Double(pinned.count), "indent_unit": Double(textView.indentUnit), "text_x": Double(textView.frame.minX), "text_width": Double(textView.frame.width), "text_height": Double(textView.frame.height),
                 "comment_first": Double(textView.comment?.first ?? 0), "comment_last": Double(textView.comment?.last ?? 0), "comment_gap": Double(textView.gap),
                 "comment_box_height": Double(box?.frame.height ?? 0), "comment_box_top": Double(box?.frame.minY ?? -1), "comment_box_bottom": Double(box?.frame.maxY ?? -1),
@@ -553,7 +576,13 @@ final class CodeScrollView: NSScrollView {
     var onTile: (() -> Void)?
 
     override func tile() {
+        let offset = max(0, contentView.bounds.minX + contentView.contentInsets.left)
         super.tile()
+        let x = offset - contentView.contentInsets.left
+        if contentView.bounds.minX != x {
+            contentView.scroll(to: NSPoint(x: x, y: contentView.bounds.minY))
+            reflectScrolledClipView(contentView)
+        }
         onTile?()
     }
 }
@@ -828,6 +857,7 @@ final class CodeGutter: NSRulerView {
 extension CodePaneView: NSLayoutManagerDelegate {
     public nonisolated func layoutManager(_ manager: NSLayoutManager, didCompleteLayoutFor textContainer: NSTextContainer?, atEnd layoutFinishedFlag: Bool) {
         MainActor.assumeIsolated {
+            widest = nil
             guard let comment = textView.comment, self.layoutManager.firstUnlaidCharacterIndex() > file.start(ofLine: comment.first) else { return }
             placeBox()
         }

@@ -1,6 +1,5 @@
 [package]
 name = "kanna-ios-ffi"
-version.workspace = true
 edition.workspace = true
 license = "FSL-1.1-MIT"
 description = "The iPhone app's Rust, as one static library: its iroh endpoint and the phone stream (kanna-net), code highlighting (kanna-syntax), and laying out a quiz's drawings (kanna-merman)."

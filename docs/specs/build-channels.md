@@ -15,6 +15,8 @@ Channels and instances are for developing and testing Kanna, not a user feature:
 | `scripts/build.sh` in the main checkout | Kanna Dev | `dev.kanna.app.dev` | `default` | `kanna-dev` | `open -a <checkout>/target/Kanna.app` |
 | `scripts/build.sh` in `.kanna-worktrees/task-3f9a1c2e` | Kanna Dev task-3f9a1c2e | `dev.kanna.app.dev.task-3f9a1c2e` | `task-3f9a1c2e` | `kanna-dev-task-3f9a1c2e` | `open -a <worktree>/target/Kanna.app` |
 
+The iPhone app has the same three channels as three apps, *Kanna*, *Kanna Staging* and *Kanna Dev* ([iPhone release §1](ios-release.md#1-decisions)).
+
 The dev build in the main checkout is the Kanna that came before channels: same bundle ID, same `kanna-dev` folder, same terminals and layout.
 
 What each one is for (decided with the user, 2026-11-08):
@@ -53,6 +55,7 @@ flowchart LR
 ```
 
 - **One source of truth:** `crates/kanna-build` derives everything from the channel and the worktree's folder name (kept to letters, digits, `-` and `_`, 32 at most; the bundle ID lowercases it). `KANNA_CHANNEL` defaults to `dev`; a plain `cargo build` in a worktree makes that worktree's dev CLI.
+- **Crates carry no version:** no `Cargo.toml` has a `version` field, so Cargo takes them as `0.0.0` and won't publish them, and nothing reads `CARGO_PKG_VERSION`. Kanna's version comes from the git tag through `crates/kanna-build`. A made-up `0.1.0` in the build output read like Kanna's version, and following the release version would rebuild every crate on each release.
 - **The app** reads `KannaChannel`, `KannaInstance`, `KannaCommit` and `KannaVersion` from its Info.plist; staging and dev builds put a STAGING or DEV band on their Dock icon, the Kanna menu's About and Quit items are named after the app, and the About panel reads `Version VERSION (COMMIT)` in production and `Version VERSION (CHANNEL COMMIT)` otherwise, `VERSION` in full, so a staging release shows `X.Y.Z-staging.N`.
 
 ## 3. Which Kanna a command reaches

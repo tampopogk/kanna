@@ -1,4 +1,5 @@
-use crate::log::PeerLog;
+use crate::cloud::{Account, Keys};
+use crate::log::{PeerLog, View};
 use crate::pair::{hello_a, hello_b, pake_bytes, pake_hex, Offer, Party, Role};
 use crate::{bonjour, phone, protocol};
 use crate::{is_key, relay_mode, relay_url, Refused, Relay, ALPN, KINDS};
@@ -7,8 +8,10 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -78,6 +81,7 @@ pub trait Host: Send + Sync + 'static {
     fn job(&self, _from: String, _stream: std::os::unix::net::UnixStream) {}
     fn bundle(&self, _from: String, _path: String, _stream: std::os::unix::net::UnixStream) {}
     fn phone(&self, _from: String, _key: String, _stream: std::os::unix::net::UnixStream) {}
+    fn nudged(&self) {}
 }
 
 pub struct Config {
@@ -117,6 +121,56 @@ pub(crate) struct State {
     nearby: BTreeMap<String, Nearby>,
     conns: HashMap<String, Connection>,
     pub(crate) releases: HashMap<String, Value>,
+    me: String,
+    account: Option<Account>,
+    cloud_keys: Keys,
+    cloud_relay: Option<iroh::RelayUrl>,
+}
+
+fn account_name(device: &crate::cloud::Device, taken: &BTreeMap<String, BTreeSet<String>>) -> String {
+    if device.phone {
+        return phone::name_of(&device.key);
+    }
+    let mut base: String = device.name.to_lowercase().chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { '-' }).collect();
+    base = base.trim_matches('-').chars().take(27).collect();
+    if valid_name(&base) && !taken.contains_key(&base) {
+        return base;
+    }
+    let base = if base.is_empty() { "machine".to_string() } else { base };
+    format!("{base}-{}", &device.key[..4])
+}
+
+impl State {
+    pub(crate) fn view(&self) -> Option<View> {
+        let mut view = match (&self.log, &self.account) {
+            (None, None) => return None,
+            (Some(log), _) => log.view(),
+            (None, Some(_)) => View { names: BTreeMap::new(), revoked: Default::default(), descriptors: BTreeMap::new(), account: Default::default() },
+        };
+        let Some(account) = &self.account else { return Some(view) };
+        if !view.descriptors.contains_key(&self.me) {
+            view.names.entry(self.name.clone()).or_default().insert(self.me.clone());
+            view.descriptors.insert(self.me.clone(), json!({ "name": self.name, "key": self.me }));
+        }
+        view.account.insert(self.me.clone());
+        for device in &account.devices {
+            if view.revoked.contains(&device.key) || device.key == self.me {
+                continue;
+            }
+            view.account.insert(device.key.clone());
+            if view.descriptors.contains_key(&device.key) {
+                continue;
+            }
+            let name = account_name(device, &view.names);
+            view.names.entry(name.clone()).or_default().insert(device.key.clone());
+            let mut descriptor = json!({ "name": name, "key": device.key, "addrs": device.addrs, "relay": device.relay });
+            if device.phone {
+                descriptor["role"] = json!("phone");
+            }
+            view.descriptors.insert(device.key.clone(), descriptor);
+        }
+        Some(view)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -167,7 +221,14 @@ impl Node {
         if let Some(relay) = &relay {
             endpoint.insert_relay(relay.url.clone(), relay.config()).await;
         }
-        let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), releases: HashMap::new() };
+        let account = saved.get("account").and_then(Account::from_json);
+        let cloud_keys = Keys::from_json(&saved["cloud_keys"]);
+        let cloud_relay = saved["cloud_relay"].as_str().and_then(|r| relay_url(r).ok());
+        if let (None, Some(url)) = (&relay, &cloud_relay) {
+            endpoint.insert_relay(url.clone(), Arc::new(url.clone().into())).await;
+        }
+        let me = config.secret.public().to_string();
+        let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), releases: HashMap::new(), me, account, cloud_keys, cloud_relay };
         let node = Node(Arc::new(Inner { endpoint, secret: config.secret, host, capabilities: config.capabilities, release: config.release, state: Mutex::new(state), outcome: watch::channel(None).0, revoked: watch::channel(0).0, bonjour: Mutex::new(None) }));
         if config.mdns {
             node.discover();
@@ -237,6 +298,15 @@ impl Node {
             saved["anchor"] = log.anchor().clone();
             saved["entries"] = json!(log.entries());
         }
+        if let Some(account) = &state.account {
+            saved["account"] = account.to_json();
+        }
+        if state.cloud_keys != Keys::default() {
+            saved["cloud_keys"] = state.cloud_keys.to_json();
+        }
+        if let Some(url) = &state.cloud_relay {
+            saved["cloud_relay"] = json!(url.to_string());
+        }
         saved
     }
 
@@ -250,7 +320,7 @@ impl Node {
     fn descriptor(&self) -> Value {
         let addrs: Vec<String> = self.0.endpoint.addr().ip_addrs().map(|a| a.to_string()).collect();
         let state = self.state();
-        json!({ "name": state.name, "key": self.key(), "capabilities": self.0.capabilities, "relay": state.relay.as_ref().map(|r| r.url.to_string()), "addrs": addrs })
+        json!({ "name": state.name, "key": self.key(), "capabilities": self.0.capabilities, "relay": state.relay.as_ref().map(|r| r.url.clone()).or_else(|| state.cloud_relay.clone()).map(|r| r.to_string()), "addrs": addrs })
     }
 
     pub(crate) fn usable(&self) -> Result<(), Failure> {
@@ -264,8 +334,8 @@ impl Node {
         let state = self.state();
         let me = self.key();
         let mut peers = vec![];
-        if let Some(log) = &state.log {
-            let view = log.view();
+        let log_view = state.log.as_ref().map(PeerLog::view);
+        if let Some(view) = state.view() {
             for (name, keys) in &view.names {
                 for key in keys.iter().filter(|key| !view.is_phone(key)) {
                     let conn = state.conns.get(key).filter(|c| c.close_reason().is_none());
@@ -283,6 +353,8 @@ impl Node {
                         "me": *key == me,
                         "capabilities": view.descriptors.get(key).map(|d| d["capabilities"].clone()).unwrap_or(Value::Null),
                         "trusted": view.trusted().contains(key),
+                        "account": view.account.contains(key),
+                        "paired": log_view.as_ref().is_some_and(|l| l.descriptors.contains_key(key)),
                         "revoked": view.revoked.contains(key),
                         "conflict": keys.len() > 1,
                         "path": path,
@@ -295,13 +367,15 @@ impl Node {
                 }
             }
         }
-        let phones: Vec<Value> = state.log.as_ref().map(|log| {
-            let view = log.view();
-            view.descriptors.iter().filter(|(key, _)| view.is_phone(key)).map(|(key, d)| json!({ "name": d["name"], "key": key, "revoked": view.revoked.contains(key) })).collect()
+        let phones: Vec<Value> = state.view().map(|view| {
+            view.descriptors.iter().filter(|(key, _)| view.is_phone(key)).map(|(key, d)| json!({ "name": d["name"], "key": key, "revoked": view.revoked.contains(key), "account": view.account.contains(key), "paired": log_view.as_ref().is_some_and(|l| l.descriptors.contains_key(key)) })).collect()
         }).unwrap_or_default();
         let nearby: Vec<Value> = state.nearby.iter().map(|(key, n)| json!({ "key": key, "addrs": n.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(), "pairing": n.pairing })).collect();
         let offer = state.offer.as_ref().filter(|o| !o.used && Instant::now() < o.expires).map(|o| json!({ "code": o.code, "expires_in": o.expires.saturating_duration_since(Instant::now()).as_secs() }));
         let addrs: Vec<String> = self.0.endpoint.addr().ip_addrs().map(|a| a.to_string()).collect();
+        let homes = iroh::Watcher::get(&mut self.0.endpoint.home_relay_status());
+        let relay_connected = homes.iter().any(|home| home.is_connected());
+        let relay_denied = homes.iter().find_map(|home| home.auth_denied_reason().map(String::from));
         json!({
             "name": state.name,
             "key": me,
@@ -311,8 +385,12 @@ impl Node {
             "relay": state.relay.as_ref().map(|r| r.url.to_string()),
             "relay_token": state.relay.as_ref().is_some_and(|r| r.token.is_some()),
             "home_relay": self.0.endpoint.addr().relay_urls().next().map(|r| r.to_string()),
+            "relay_connected": relay_connected,
+            "relay_denied": relay_denied,
             "paired": state.log.is_some(),
             "log": state.log.as_ref().map(|l| l.id().to_string()),
+            "account": state.account.as_ref().map(|a| a.id.clone()),
+            "cloud_relay": state.cloud_relay.as_ref().map(|r| r.to_string()),
             "broken": state.broken,
             "peers": peers,
             "phones": phones,
@@ -337,8 +415,129 @@ impl Node {
         Ok(json!({ "name": name }))
     }
 
+    pub fn worker(&self, url: &str) -> Result<crate::worker::Service, Failure> {
+        crate::worker::Service::new(url, self.0.secret.clone())
+    }
+
     pub fn log(&self) -> Option<Value> {
         self.state().log.as_ref().map(PeerLog::export)
+    }
+
+    pub fn account(&self) -> Option<Account> {
+        self.state().account.clone()
+    }
+
+    pub fn cloud_keys(&self) -> Keys {
+        self.state().cloud_keys.clone()
+    }
+
+    pub fn trusted_by_log(&self) -> std::collections::BTreeSet<String> {
+        self.state().log.as_ref().map(|l| l.view().trusted()).unwrap_or_default()
+    }
+
+    pub fn set_cloud_keys(&self, keys: Keys) {
+        self.state().cloud_keys = keys;
+        self.save();
+    }
+
+    pub fn set_account(&self, account: Option<Account>) -> Vec<String> {
+        let before: std::collections::BTreeSet<String> = self.state().view().map(|v| v.account).unwrap_or_default();
+        let changed = {
+            let mut state = self.state();
+            let changed = state.account != account;
+            state.account = account;
+            changed
+        };
+        if !changed {
+            return vec![];
+        }
+        self.save();
+        self.drop_revoked();
+        let after = self.state().view().map(|v| v.machines()).unwrap_or_default();
+        after.into_iter().filter(|k| !before.contains(k) && *k != self.key()).collect()
+    }
+
+    pub async fn take_account(&self, reply: &Value, service: &str, test: bool) -> Result<(Account, Vec<String>), Failure> {
+        let before = self.cloud_keys();
+        let keys = crate::cloud::refresh_keys(before.clone(), reply, service, test).await?;
+        if keys != before {
+            self.set_cloud_keys(keys.clone());
+        }
+        let mut reply = reply.clone();
+        reply["service"] = Value::String(service.to_string());
+        let mut removals = reply["removals"].as_array().cloned().unwrap_or_default();
+        for kept in self.account().map(|a| a.removals).unwrap_or_default() {
+            if !removals.contains(&kept) {
+                removals.push(kept);
+            }
+        }
+        reply["removals"] = Value::Array(removals);
+        let account = Account::from_reply(&self.key(), &reply, &keys, &self.trusted_by_log())?;
+        let fresh = self.set_account(Some(account.clone()));
+        if account.relay.is_some() {
+            let _ = self.set_cloud_relay(account.relay.as_deref()).await;
+        }
+        Ok((account, fresh))
+    }
+
+    pub fn account_machines(&self) -> Vec<String> {
+        let state = self.state();
+        let view = state.view();
+        state.account.as_ref().map(|a| a.devices.iter().filter(|d| !d.phone && view.as_ref().is_some_and(|v| v.account.contains(&d.key))).map(|d| d.key.clone()).collect()).unwrap_or_default()
+    }
+
+    pub fn cloud_remove(&self, host: &str) -> Result<(String, String, Value), Failure> {
+        let key = self.resolve(host)?;
+        let name = self.name_of(&key);
+        let mut state = self.state();
+        let account = state.account.as_mut().ok_or_else(|| Failure::new("signed_out", "this machine isn't signed in to Kanna Cloud"))?;
+        if key == account.me {
+            return Err(Failure::new("bad_request", "that's this machine: kanna cloud leave takes it off the account"));
+        }
+        let device = account.device(&key).ok_or_else(|| Failure::new("not_found", format!("{host} isn't a device on your Kanna Cloud account")))?;
+        let removal = crate::cloud::removal(&self.0.secret, &key, device.iat);
+        account.remove(removal.clone());
+        drop(state);
+        self.save();
+        self.drop_revoked();
+        Ok((key, name, removal))
+    }
+
+    pub async fn nudge(&self, key: &str) -> Result<(), Failure> {
+        let addr = self.endpoint_addr(key)?;
+        let conn = match tokio::time::timeout(DIAL, self.0.endpoint.connect(addr, ALPN)).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(e)) => return Err(Failure::new("unreachable", e.to_string())),
+            Err(_) => return Err(Failure::new("unreachable", "no answer")),
+        };
+        let (mut send, recv) = conn.open_bi().await.map_err(|e| Failure::new("unreachable", e.to_string()))?;
+        let mut recv = BufReader::new(recv);
+        write_line(&mut send, &json!({ "kind": "nudge", "protocol": self.protocol() })).await.map_err(|e| Failure::new("unreachable", e))?;
+        let _ = read_line(&mut recv, MAX_HEADER).await;
+        let _ = send.finish();
+        conn.close(0u32.into(), b"nudged");
+        Ok(())
+    }
+
+    pub async fn set_cloud_relay(&self, url: Option<&str>) -> Result<(), Failure> {
+        let url = url.map(relay_url).transpose()?;
+        let (old, own) = {
+            let mut state = self.state();
+            if state.cloud_relay == url {
+                return Ok(());
+            }
+            (std::mem::replace(&mut state.cloud_relay, url.clone()), state.relay.is_some())
+        };
+        if !own {
+            if let Some(old) = old {
+                self.0.endpoint.remove_relay(&old).await;
+            }
+            if let Some(url) = url {
+                self.0.endpoint.insert_relay(url.clone(), Arc::new(url.into())).await;
+            }
+        }
+        self.save();
+        Ok(())
     }
 
     pub fn relay_token(&self) -> Option<String> {
@@ -436,7 +635,7 @@ impl Node {
             return Ok(host.to_string());
         }
         let state = self.state();
-        let view = state.log.as_ref().map(|l| l.view());
+        let view = state.view();
         match view.as_ref().and_then(|v| v.names.get(host)) {
             Some(keys) if keys.len() == 1 => Ok(keys.iter().next().cloned().unwrap_or_default()),
             Some(_) => Err(Refused::new("identity_mismatch").into()),
@@ -449,20 +648,24 @@ impl Node {
     }
 
     pub(crate) fn name_of(&self, key: &str) -> String {
-        self.state().log.as_ref().and_then(|l| l.view().name_of(key)).unwrap_or_else(|| key.chars().take(10).collect())
+        let state = self.state();
+        state.view().and_then(|v| v.name_of(key)).unwrap_or_else(|| key.chars().take(10).collect())
     }
 
     fn admit(&self, key: &str, cert: Option<&Value>) -> Result<String, Failure> {
         let state = self.state();
         let unpaired = || Failure::new("unpaired", "it doesn't know this machine's key (pair the two with kanna machine pair)");
-        let Some(log) = &state.log else { return Err(unpaired()) };
-        let view = log.view();
+        let Some(view) = state.view() else { return Err(unpaired()) };
         let device = cert.and_then(|c| c["body"]["device"].as_str()).unwrap_or(key);
         if view.revoked.contains(key) || view.revoked.contains(device) {
             return Err(Failure::new("revoked", "this machine's key is revoked from your machines"));
         }
-        if log.accept_endpoint(key, cert).is_err() {
-            return Err(unpaired());
+        let machines = view.machines();
+        if !machines.contains(key) {
+            let certified = cert.ok_or_else(unpaired).and_then(|c| crate::log::certified(key, c).map_err(|_| unpaired()))?;
+            if !machines.contains(&certified) {
+                return Err(unpaired());
+            }
         }
         Ok(view.name_of(device).unwrap_or_default())
     }
@@ -472,8 +675,8 @@ impl Node {
         if !is_key(app_key) {
             return Err(Failure::new("bad_request", format!("{app_key} isn't an endpoint key")));
         }
-        if self.state().log.is_none() {
-            return Err(Failure::new("unpaired", "this machine isn't paired"));
+        if self.state().view().is_none() {
+            return Err(Failure::new("unpaired", "this machine isn't paired or signed in"));
         }
         Ok(crate::log::certificate(&self.0.secret, app_key))
     }
@@ -483,13 +686,20 @@ impl Node {
             let node = self.clone();
             tokio::spawn(async move {
                 let Ok(conn) = incoming.await else { return };
-                let remote = conn.remote_id().to_string();
-                while let Ok((send, recv)) = conn.accept_bi().await {
-                    let (node, remote) = (node.clone(), remote.clone());
-                    tokio::spawn(async move { node.serve(remote, send, recv).await });
-                }
+                node.streams(conn).await;
             });
         }
+    }
+
+    fn streams(&self, conn: Connection) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let node = self.clone();
+        Box::pin(async move {
+            let remote = conn.remote_id().to_string();
+            while let Ok((send, recv)) = conn.accept_bi().await {
+                let (node, remote) = (node.clone(), remote.clone());
+                tokio::spawn(async move { node.serve(remote, send, recv).await });
+            }
+        })
     }
 
     async fn serve(&self, remote: String, mut send: SendStream, recv: RecvStream) {
@@ -498,6 +708,12 @@ impl Node {
         let kind = header["kind"].as_str().unwrap_or_default().to_string();
         if kind == "phone" {
             return self.serve_phone(remote, header, send, recv).await;
+        }
+        if kind == "nudge" {
+            self.0.host.nudged();
+            let _ = write_line(&mut send, &json!({ "ok": true, "kind": "nudge", "protocol": self.protocol() })).await;
+            let _ = send.finish();
+            return;
         }
         if kind == "pair" {
             match header["joining"] == true {
@@ -630,6 +846,13 @@ impl Node {
                     }
                     continue;
                 }
+                if replica && request["args"]["action"] == "transfer" {
+                    let id = request.get("id").cloned().unwrap_or(Value::Null);
+                    if write_line(&mut send, &json!({ "id": id, "ok": false, "error": { "code": "bad_request", "message": "a transfer comes over a transfer stream" } })).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 if let Some(args) = request.get_mut("args").and_then(Value::as_object_mut) {
                     if kind == "sync" {
                         args.insert(PEER.into(), json!(remote));
@@ -648,8 +871,7 @@ impl Node {
 
     fn admit_phone(&self, key: &str) -> Result<String, Failure> {
         let state = self.state();
-        let Some(log) = &state.log else { return Err(Refused::new("unpaired").into()) };
-        let view = log.view();
+        let Some(view) = state.view() else { return Err(Refused::new("unpaired").into()) };
         if view.revoked.contains(key) {
             return Err(Refused::new("revoked").into());
         }
@@ -923,8 +1145,8 @@ impl Node {
     fn drop_revoked(&self) {
         self.0.revoked.send_modify(|n| *n += 1);
         let mut state = self.state();
-        let revoked = state.log.as_ref().map(|l| l.view().revoked).unwrap_or_default();
-        let gone: Vec<String> = state.conns.keys().filter(|k| revoked.contains(*k)).cloned().collect();
+        let trusted = state.view().map(|v| v.trusted()).unwrap_or_default();
+        let gone: Vec<String> = state.conns.keys().filter(|k| !trusted.contains(*k)).cloned().collect();
         for key in gone {
             if let Some(conn) = state.conns.remove(&key) {
                 conn.close(1u32.into(), b"revoked");
@@ -935,13 +1157,14 @@ impl Node {
     fn endpoint_addr(&self, key: &str) -> Result<EndpointAddr, Failure> {
         let id: EndpointId = key.parse().map_err(|_| Failure::new("bad_request", format!("{key} isn't a machine's key")))?;
         let state = self.state();
-        let mut addrs: Vec<String> = state.log.as_ref().and_then(|l| l.view().descriptors.get(key).map(|d| strings(&d["addrs"]))).unwrap_or_default();
+        let view = state.view();
+        let mut addrs: Vec<String> = view.as_ref().and_then(|v| v.descriptors.get(key).map(|d| strings(&d["addrs"]))).unwrap_or_default();
         addrs.extend(state.addrs.get(key).cloned().unwrap_or_default());
         let mut direct: Vec<SocketAddr> = addrs.iter().filter_map(|a| a.parse().ok()).collect();
         direct.extend(state.nearby.get(key).map(|n| n.addrs.clone()).unwrap_or_default());
         let mut addr = EndpointAddr::new(id);
-        let theirs = state.log.as_ref().and_then(|l| l.view().descriptors.get(key).and_then(|d| d["relay"].as_str().and_then(|r| relay_url(r).ok())));
-        for relay in state.relay.iter().map(|r| &r.url).chain(theirs.iter()) {
+        let theirs = view.as_ref().and_then(|v| v.descriptors.get(key).and_then(|d| d["relay"].as_str().and_then(|r| relay_url(r).ok())));
+        for relay in state.relay.iter().map(|r| &r.url).chain(state.cloud_relay.iter()).chain(theirs.iter()) {
             addr = addr.with_relay_url(relay.clone());
         }
         for socket in direct {
@@ -962,7 +1185,7 @@ impl Node {
     }
 
     async fn connect(&self, key: &str) -> Result<(Connection, bool), Failure> {
-        if self.state().log.as_ref().is_some_and(|l| l.view().revoked.contains(key)) {
+        if self.state().view().is_some_and(|v| v.revoked.contains(key)) {
             return Err(Failure::new("revoked", format!("{} is revoked from your machines", self.name_of(key))));
         }
         if let Some(conn) = self.state().conns.get(key).filter(|c| c.close_reason().is_none()).cloned() {
@@ -979,6 +1202,10 @@ impl Node {
             Err(_) => return Err(Failure::new("unreachable", format!("can't reach {name} within {}s (is its daemon running, and on this LAN? kanna machine addr {name} HOST gives an address)", DIAL.as_secs()))),
         };
         self.state().conns.insert(key.to_string(), conn.clone());
+        let paired = self.state().log.as_ref().is_some_and(|l| l.view().descriptors.contains_key(key));
+        if !paired {
+            return Ok((conn, true));
+        }
         if let Ok((mut send, mut recv, _)) = self.open(&conn, "control", &name).await {
             let _ = self.sync_over(&mut send, &mut recv).await;
             let _ = send.finish();

@@ -555,7 +555,7 @@ function waitHtml(t) {
 
 function replyRow(t) {
   const open = t.state === "open";
-  return `<div class="reply"><textarea rows="1" data-id="${esc(t.id)}" placeholder="Reply"></textarea><div class="row"><button class="send">⌘↵</button><button class="act" title="${open ? "Resolve" : "Reopen"}">${open ? "✓" : "↺"}</button></div></div>`;
+  return `<div class="reply"><textarea rows="1" data-id="${esc(t.id)}" placeholder="Reply"></textarea><div class="row"><button class="send">↵</button><button class="act" title="${open ? "Resolve" : "Reopen"}">${open ? "✓" : "↺"}</button></div></div>`;
 }
 
 function closePop() {
@@ -592,7 +592,7 @@ function openPop(id) {
   box.querySelector(".send").onclick = send;
   ta.onkeydown = e => {
     if (e.key === "Escape") { closePop(); return; }
-    if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   };
   box.querySelector(".act").onclick = async () => { closePop(); await api(open ? "/api/resolve" : "/api/reopen", { id }); poll(); };
 }
@@ -644,7 +644,7 @@ function renderThreads() {
       await poll();
     };
     card.querySelector(".send").onclick = send;
-    ta.onkeydown = e => { if (e.key === "Enter" && e.metaKey) { e.preventDefault(); send(); } };
+    ta.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
     panel.appendChild(card);
     grows(ta);
     if (focusId === t.id) { ta.focus(); ta.selectionStart = ta.selectionEnd = ta.value.length; }
@@ -746,7 +746,7 @@ function showComposer(left, bottom) {
   const reader = document.getElementById("reader");
   const box = document.createElement("div");
   box.className = "composer";
-  box.innerHTML = `<textarea placeholder="Comment"></textarea><div class="row"><span>⌘↵ posts · Esc cancels</span><button class="primary">Post</button></div>`;
+  box.innerHTML = `<textarea placeholder="Comment"></textarea><div class="row"><span>⇧↵ new line</span><button class="primary">Post</button></div>`;
   reader.appendChild(box);
   box.style.left = Math.max(8, Math.min(left, reader.scrollLeft + reader.clientWidth - box.offsetWidth - 8)) + "px";
   box.style.top = (bottom + 6) + "px";
@@ -767,7 +767,7 @@ function showComposer(left, bottom) {
     await poll();
   };
   ta.onkeydown = e => {
-    if (e.key === "Enter" && e.metaKey) { e.preventDefault(); post(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); post(); }
     if (e.key === "Escape") { closeComposer(); anchorAll(); }
   };
   box.querySelector("button").onclick = post;

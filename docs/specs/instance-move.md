@@ -176,3 +176,4 @@ Each daemon is updated by Sparkle with its app: open Kanna Staging on the Studio
 - A keeper from before moves can't move: it's restarted first, which ends its terminals (§2).
 - Agent accounts don't move (§3).
 - The moved terminals keep the old build's `kanna` on their `PATH` and the old folder's `shell/` until they end; new terminals get the new build's.
+- Projects' folders don't change, so Claude's trust in them and the agents' conversations stay as they are. The agents run on as they were started: one started before Kanna disallowed Claude's `SendMessage` keeps it until it next starts, and its Claude session name still changes then ([agent messaging](agent-messaging.md#claudes-session-names)). Tasks and the planner reach each other with `kanna task send` before and after the move.

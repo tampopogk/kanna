@@ -527,6 +527,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 _ if t["merged"] == true => "merged".to_string(),
                 _ if t["merge"] == "stale" => "stale".to_string(),
                 _ if t["merge"] == "conflicts" => "conflicts".to_string(),
+                _ if t["merge"] == "untested" => "no tests".to_string(),
                 _ if t["merge"] == "ready" => "ready".to_string(),
                 _ if t["replied"] == true => "replied".to_string(),
                 (Some(false), _) if !ids(&t["waits"]).is_empty() || t["conflict"].is_string() => "blocked".to_string(),
@@ -627,6 +628,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
             let said = match task["merge"].as_str() {
                 Some("ready") => format!("{id} is ready at {at}"),
                 Some("conflicts") => format!("{id} is claimed at {at}, but it conflicts with main in {}: it shows conflicts until you merge main and claim again", files.join(", ")),
+                Some("untested") => format!("{id} is claimed at {at}, but main merged with it has no tests for the merge queue, so `kanna task merge` refuses it: commit merge.test in .kanna/config.json or a .kanna/pipelines/merge-queue.kojo"),
                 Some("after") => format!("{id} is claimed at {at}: it merges after {}", names(&task["bases"])),
                 _ => format!("{id} is claimed at {at}: it shows ready once Kanna has checked it merges into main cleanly"),
             };
@@ -650,6 +652,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
         ),
         Some("done") if reply["after_turn"] == Value::Bool(true) => format!("{} is done when this turn ends: end your turn now, and its agent quits then", reply["task"].as_str().unwrap_or("?")),
         Some("done") if reply["teardown"] == Value::Bool(true) => format!("{}'s teardown runs in {}: it's done when that succeeds, and kanna task list says if it fails", reply["task"].as_str().unwrap_or("?"), reply["pane"].as_str().unwrap_or("?")),
+        Some("done") if reply["branch"].is_string() => format!("{} is done: its branch {} came home, and its VM is being released", reply["task"].as_str().or(reply["task"]["id"].as_str()).unwrap_or("?"), reply["branch"].as_str().unwrap_or("?")),
         Some("done") if reply.get("closed").is_none() => format!("took {} off the Shelf{}", reply["task"]["id"].as_str().unwrap_or("?"), freed_lines(reply)),
         Some("desk") => format!("{} {} on {}", if reply["new"] == Value::Bool(false) { "brought forward" } else { "opened" }, reply["desk"].as_str().unwrap_or("the Desk"), tilde(reply["project"].as_str().unwrap_or("?"))),
         Some("shelve") => format!(
@@ -662,6 +665,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
         Some("send") => {
             let to = reply["to"]["id"].as_str().or(reply["to"].as_str()).unwrap_or("?");
             let warning = reply["warning"].as_str().map_or(String::new(), |why| format!("\nwarning: it waits: {why}"));
+            let warning = warning + &reply["held"].as_str().map_or(String::new(), |why| format!("\nwarning: {why}"));
             let said: String = match (to, reply["state"].as_str().unwrap_or("")) {
                 (to, _) if reply["soon"] == json!(true) => format!("queued for {to}: it reads it at the next step of its turn"),
                 ("planner", "no-planner") => "queued for this repo's planner: none is open, so it gets it when one is".into(),
@@ -718,7 +722,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 .map(|m| {
                     let text: String = m["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
                     let text = if text.chars().count() > 60 { format!("{}…", text.chars().take(59).collect::<String>()) } else { text };
-                    let state = match (m["delivered"].is_null(), m["warning"].is_string()) {
+                    let state = match (m["delivered"].is_null(), m["held"].is_string() || m["warning"].is_string()) {
                         (false, _) => "delivered",
                         (true, true) => "held",
                         (true, false) => "waiting",

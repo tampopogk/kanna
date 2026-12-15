@@ -336,7 +336,7 @@ impl Tasks {
         self.send_transfer(saved, Some(responder));
     }
 
-    fn send_transfer(&self, saved: Saved, responder: Option<Responder>) {
+    pub(super) fn send_transfer(&self, saved: Saved, responder: Option<Responder>) {
         let path = transfer::outbox(&self.state).join(format!("{}.bin", saved.id));
         let epoch = Replica::authority(&self.db, &saved.task, saved.text("birth").unwrap_or_default()).ok().flatten().map_or(0, |a| a.epoch);
         let mut args = saved.doc.clone();
@@ -357,11 +357,12 @@ impl Tasks {
     }
 
     pub(super) fn resend_transfers(&self) {
-        let sending: HashSet<String> = self.asked.borrow().values().filter_map(|a| if let Asked::Transfer(s) = a { Some(s.id.clone()) } else { None }).collect();
+        let sending: HashSet<String> = self.asked.borrow().values().filter_map(|a| match a { Asked::Transfer(s) => Some(s.id.clone()), _ => None }).collect();
         let machines = self.machines();
         let now = Instant::now();
         for saved in transfer::under_way(&self.db, OUT) {
-            if !sending.contains(&saved.id) && machines.peers.iter().any(|p| p.key == saved.peer) && !self.is_away(&saved.peer, now) {
+            let reachable = machines.peers.iter().any(|p| p.key == saved.peer);
+            if !sending.contains(&saved.id) && reachable && !self.is_away(&saved.peer, now) {
                 self.send_transfer(saved, None);
             }
         }
@@ -496,13 +497,13 @@ impl Tasks {
             return responder.reply(Err(KmuxError::new("there", format!("{task} is on this machine already"))));
         }
         let agent = agent_name(string(args, "agent").unwrap_or_default());
-        let (Some(_), Some(branch), Some(packed)) = (agent, string(args, "branch").map(String::from), Saved { doc: args.clone(), ..Default::default() }.packed()) else {
+        let (true, Some(branch), Some(packed)) = (agent.is_some(), string(args, "branch").map(String::from), Saved { doc: args.clone(), ..Default::default() }.packed()) else {
             return responder.reply(Err(bad("a transfer needs the task's agent, branch and commits")));
         };
-        let Some(_) = handed_over(args) else {
+        if handed_over(args).is_none() {
             return responder.reply(Err(bad("a transfer needs its agent's handoff")));
-        };
-        if !valid_branch(Path::new(&repo), &branch) {
+        }
+        if !valid_branch(&self.state, &branch) {
             return responder.reply(Err(bad(format!("\"{branch}\" isn't a branch name"))));
         }
         let name = self.machines().name_of(&peer);
@@ -585,7 +586,10 @@ impl Tasks {
                 return responder.reply(Ok(Self::taken_out(&saved, Some(&pane))));
             }
         }
-        let Some(first) = handed_over(&doc) else { return responder.reply(Err(bad("a transfer needs its agent's handoff"))) };
+        let first = handed_over(&doc);
+        if first.is_none() {
+            return responder.reply(Err(bad("a transfer needs its agent's handoff")));
+        }
         let entry = Entry {
             id: saved.task.clone(),
             name: text("name"),
@@ -626,7 +630,7 @@ impl Tasks {
             let _ = this.db.atomically(|conn| transfer::save(conn, &saved));
             responder.reply(Ok(Self::taken_out(&saved, pane.as_deref())))
         }));
-        if let Some(folder) = &entry.folder {
+        if let Some(folder) = entry.folder.as_ref() {
             let scratch = Path::new(folder).join(SCRATCH);
             let linked = [Path::new(folder).join(".kanna"), scratch.clone(), scratch.join("handoff.md")].iter().any(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
             if linked {
@@ -639,13 +643,13 @@ impl Tasks {
         self.start_handed_over(entry, first, then);
     }
 
-    fn start_handed_over(self: &Rc<Self>, entry: Entry, first: String, then: Answer) {
+    fn start_handed_over(self: &Rc<Self>, entry: Entry, first: Option<String>, then: Answer) {
         let folder = entry.folder.clone().unwrap_or_default();
         let message = entry.message.clone();
         let id = entry.id.clone();
         let this = Rc::downgrade(self);
         let starting = Starting {
-            entry: Entry { folder: None, session: None, message: Some(first), ..entry },
+            entry: Entry { folder: None, session: None, message: first, ..entry },
             app: None,
             by: Some("daemon".into()),
             responder: Answer::Then(Box::new(move |result| {

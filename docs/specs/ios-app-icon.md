@@ -18,9 +18,14 @@ The iPhone app uses the Mac icon's art, redrawn as a full-bleed square that iOS 
 
 `apps/kanna-ios/Kanna/Assets.xcassets/AppIcon.appiconset` holds one 1024 px opaque PNG per version, and `project.yml` names it with `ASSETCATALOG_COMPILER_APPICON_NAME`. iOS 26 scales them to every size.
 
+*Kanna Staging* ([iPhone release §1](ios-release.md#1-decisions)) has `AppIconStaging.appiconset`: the same art under a STAGING band in the Mac's staging purple, which the builder draws when given a label.
+
+![Kanna Staging's light icon](../../apps/kanna-ios/Kanna/Assets.xcassets/AppIconStaging.appiconset/light.png)
+
 After changing an SVG:
 
 ```sh
 swiftc -o "$TMPDIR/build-ios-icon" scripts/build-ios-icon.swift
 "$TMPDIR/build-ios-icon" assets/ios-icon apps/kanna-ios/Kanna/Assets.xcassets/AppIcon.appiconset
+"$TMPDIR/build-ios-icon" assets/ios-icon apps/kanna-ios/Kanna/Assets.xcassets/AppIconStaging.appiconset STAGING
 ```
