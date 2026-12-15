@@ -278,6 +278,7 @@ pub struct Doc {
     pub step: Option<Step>,
     pub parts: BTreeMap<String, Vec<Item>>,
     pub owner: Option<String>,
+    pub home: Option<String>,
     pub pausing: bool,
     pub held: bool,
     pub interventions: BTreeMap<String, u32>,
@@ -306,6 +307,7 @@ impl Doc {
             "step": self.step.as_ref().map_or(Value::Null, Step::to_value),
             "parts": self.parts.iter().map(|(k, v)| (k.clone(), Value::Array(v.iter().map(Item::to_value).collect()))).collect::<Map>(),
             "owner": opt(self.owner.as_deref()),
+            "home": opt(self.home.as_deref()),
             "pausing": self.pausing,
             "held": self.held,
             "interventions": self.interventions,
@@ -338,6 +340,7 @@ impl Doc {
             step: value.get("step").filter(|s| s.is_object()).map(Step::from_value),
             parts: value.get("parts").and_then(Value::as_object).map_or_else(BTreeMap::new, |m| m.iter().map(|(k, v)| (k.clone(), items_of(Some(v)))).collect()),
             owner: string(value, "owner").map(String::from),
+            home: string(value, "home").map(String::from),
             pausing: value.get("pausing").and_then(Value::as_bool).unwrap_or(false),
             held: value.get("held").and_then(Value::as_bool).unwrap_or(false),
             interventions: value.get("interventions").and_then(Value::as_object).map_or_else(BTreeMap::new, |m| m.iter().map(|(k, v)| (k.clone(), v.as_u64().unwrap_or(0) as u32)).collect()),
@@ -2377,7 +2380,7 @@ impl Runs {
 
     fn open_beside(self: &Rc<Self>, id: &str, n: u32, cwd: &str, command: &str, last: Option<(String, bool)>, opened: impl FnOnce(&Rc<Self>, &str, &str) + 'static) {
         let Some(core) = self.core.upgrade() else { return };
-        let task = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| l.row.task.clone()).unwrap_or_default();
+        let task = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| l.doc.home.clone().unwrap_or_else(|| l.row.task.clone())).unwrap_or_default();
         let workspace = self.tasks.upgrade().and_then(|tasks| tasks.entry(&task)).and_then(|entry| entry.workspace);
         let args = match (&last, workspace) {
             (Some((old, true)), Some(workspace)) if old.contains('@') => json!({ "type": "term", "workspace": workspace, "tab": true, "cwd": cwd, "cmd": command, "wait": false }),
@@ -3199,6 +3202,13 @@ impl Runs {
             let visit = l.visits.iter().find(|v| v.row.terminal.as_deref() == Some(pane) && matches!(v.work, Work::Agent { .. }))?;
             Some((l.row.id.clone(), visit.row.stage.clone(), visit.reported.is_some()))
         })
+    }
+
+    pub fn rehome(&self, run: &str, task: &str) {
+        self.update(run, |live| {
+            live.doc.home = Some(task.to_string());
+            None
+        });
     }
 
     pub fn settling(&self, run: &str) -> bool {

@@ -19,6 +19,8 @@ const ENTRIES_FILE: &str = ".kanna/tmp/merge-entries.tsv";
 
 const KEPT_TESTS: usize = 60;
 
+const GATHER: f64 = 3.0;
+
 const RECENT_BATCHES: i64 = 6;
 
 pub const IN: &str = "in";
@@ -147,6 +149,7 @@ pub struct Batch {
     pub size: u32,
     pub halves: bool,
     pub tests: bool,
+    pub most: Option<u32>,
     pub settle: Option<String>,
     pub each: Vec<String>,
     pub labels: Value,
@@ -177,7 +180,7 @@ impl Batch {
         });
         let doc = json!({
             "main": self.main, "now": self.now, "worker": self.worker, "branch": self.branch, "attempt": self.attempt, "starts": self.starts, "size": self.size,
-            "halves": self.halves, "tests": self.tests, "settle": opt(self.settle.as_deref()), "each": self.each, "labels": self.labels,
+            "halves": self.halves, "tests": self.tests, "most": self.most, "settle": opt(self.settle.as_deref()), "each": self.each, "labels": self.labels,
             "entries": self.members.iter().map(Member::to_value).collect::<Vec<_>>(),
             "candidates": self.candidates.iter().map(Candidate::to_value).collect::<Vec<_>>(),
             "choice": self.choice, "chains": self.chains, "landed": self.landed,
@@ -212,6 +215,7 @@ impl Batch {
             size: doc.get("size").and_then(Value::as_u64).unwrap_or(1) as u32,
             halves: flag("halves"),
             tests: flag("tests"),
+            most: doc.get("most").and_then(Value::as_u64).map(|n| n as u32),
             settle: string(doc, "settle").map(String::from),
             each: list_of(doc, "each"),
             labels: doc.get("labels").cloned().unwrap_or(Value::Null),
@@ -274,6 +278,10 @@ impl Batch {
             0 => "nothing".into(),
             n if n == every.len() => format!("all {n}"),
             1 => format!("the {}", ordinal(self.place(&entries[0]))),
+            n if every.len() - n <= 2 && every.iter().filter(|m| !entries.contains(&m.queue)).all(|m| m.live()) => {
+                let gone: Vec<String> = every.iter().filter(|m| !entries.contains(&m.queue)).map(|m| format!("the {}", ordinal(self.place(&m.queue)))).collect();
+                format!("{n}, without {}", gone.join(" and "))
+            }
             n => {
                 let places: Vec<usize> = entries.iter().map(|e| self.place(e)).collect();
                 let run = places.windows(2).all(|w| w[1] == w[0] + 1);
@@ -364,7 +372,7 @@ impl Queue {
         let mut taken: Vec<QueueRow> = vec![];
         for row in waiting {
             if row.doc.get("settled") != Some(&Value::Bool(true)) {
-                break;
+                return;
             }
             let solo = row.doc.get("solo") == Some(&Value::Bool(true));
             if solo && !taken.is_empty() {
@@ -377,6 +385,12 @@ impl Queue {
         }
         if taken.is_empty() {
             return;
+        }
+        let alone = taken.iter().any(|row| row.doc.get("solo") == Some(&Value::Bool(true)));
+        let newest = taken.iter().map(|row| row.queued_at).fold(0.0, f64::max);
+        let left = GATHER - (now() - newest);
+        if !alone && (taken.len() as u32) < size && left > 0.0 {
+            return self.retry.set(Some(Instant::now() + Duration::from_secs_f64(left)));
         }
         let id = match self.db.new_batch_id() {
             Ok(id) => id,
@@ -411,6 +425,7 @@ impl Queue {
             batch.settle = parsed.settle().map(|s| s.name.clone());
             batch.halves = parsed.settle().is_some_and(|s| matches!(s.kind, kanna_pipe::Kind::Settle { halves: true }));
             batch.each = parsed.stages.iter().filter(|s| s.each_entry).map(|s| s.name.clone()).collect();
+            batch.most = batch.settle.as_ref().and_then(|settle| parsed.arrows.iter().find(|a| a.from == *settle && a.when == Some(kanna_pipe::Verdict::Fail))).and_then(|a| a.max).map(|n| n + 1);
             batch.tests = parsed.stages.iter().any(|s| !s.each_entry && matches!(s.kind, kanna_pipe::Kind::Run { .. } | kanna_pipe::Kind::Agent(_)));
         }
         batch.labels = labels(&pipeline);
@@ -919,6 +934,9 @@ impl Queue {
                 self.write_entries(&batch);
                 self.save_batch(&batch);
                 self.sync_rows(&batch);
+                if let Some(home) = batch.members.iter().find(|m| m.state == IN) {
+                    runs.rehome(&run, &home.task);
+                }
                 runs.settled(&run, false, &note);
             }
             Outcome::Settled { back, solo, line } => {
@@ -1252,7 +1270,7 @@ impl Queue {
         let terminal = batch.run.as_deref().filter(|_| batch.state == "open").and_then(|run| self.runs.upgrade().and_then(|r| r.terminal_of(run)));
         json!({
             "id": batch.id, "repo": batch.repo, "base": batch.base, "now": batch.now, "main": batch.main, "run": opt(batch.run.as_deref()), "state": batch.state,
-            "startedAt": num(batch.started_at), "endedAt": batch.ended_at.map_or(Value::Null, num), "size": batch.size, "halves": batch.halves, "settles": batch.settle.is_some(),
+            "startedAt": num(batch.started_at), "most": batch.most, "endedAt": batch.ended_at.map_or(Value::Null, num), "size": batch.size, "halves": batch.halves, "settles": batch.settle.is_some(),
             "stage": opt(batch.stage.as_deref()), "label": opt(batch.label.as_deref()), "needs": opt(batch.needs.as_deref()), "told": opt(batch.told.as_deref()), "waits": opt(batch.waits.as_deref()),
             "doing": batch.doing(), "entries": entries, "candidates": candidates, "suspects": suspects, "chosen": batch.choice, "terminal": opt(terminal.as_deref()),
             "mainTests": self.tests_value(&batch.repo, &batch.now), "kept": batch.kept.get("kept").cloned().unwrap_or(Value::Null), "sections": batch.kept.get("sections").cloned().unwrap_or(Value::Null),

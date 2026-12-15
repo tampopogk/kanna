@@ -1281,6 +1281,18 @@ UNIT
   echo one >"$repo/shared.txt"
   echo one >"$repo/clash.txt"
   echo one >"$repo/clash2.txt"
+  mkdir -p "$repo/.kanna/pipelines" && cat >"$repo/.kanna/pipelines/merge-queue.kojo" <<'KOJO'
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
+resolve = agent prompt merge-resolve verdict label "resolving conflicts"
+test    = run sh -c "$KANNA_MERGE_TEST" label "testing"
+judge   = agent prompt merge-judge verdict label "judging a failure"
+merge   -[pass]-> test
+merge   -[fail]-> resolve
+resolve -[pass]-> test
+test    -[pass]-> done
+test    -[fail]-> judge
+judge   -[pass]-> done
+KOJO
   git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "merge_queue line $LINENO"; return 1; }
   in_repo() { (cd "$repo" && kanna "$@"); }
   local n; for n in A B C D E F G H; do in_repo task new "$n" "say hi" --agent "$fake/claude" >/dev/null || { echo "merge_queue line $LINENO"; return 1; }; done
@@ -1458,6 +1470,166 @@ r = json.load(sys.stdin); print(r.get("split"), " ".join(flat(r)))'; }
   check test -z "$(git -C "$repo/.kanna-worktrees/merge-queue" diff --name-only --diff-filter=U)" || { echo "merge_queue: H's half-done merge was left in the queue's worktree"; return 1; }
   machine_runners 3
   check wait_for 30 eval 'shows "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select terminal from tasks where id = '"'$c'"'")" "message from queue-"' || { echo "merge_queue: C's agent didn't get the queue's message"; local ct; ct="$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select terminal from tasks where id = '$c'")"; echo "terminal $ct"; kanna read "$ct"; in_repo task list; in_repo task messages "$c"; cat "$KANNA_AGENTS_HOME/.kanna-v4/config.json"; return 1; }
+}
+
+scenario merge_queue_batches M4 900
+merge_queue_batches() {
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/batches" fake="$KANNA_STATE_DIR/agents" me=merge_queue_batches
+  mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  python3 -c 'import json, sys; p = sys.argv[1]; c = json.load(open(p)); c["pipelines"] = {"agents": {"claude": sys.argv[2]}}; json.dump(c, open(p, "w"))' "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$fake/claude" || { echo "$me line $LINENO"; return 1; }
+  start_daemon && start_app || { echo "$me line $LINENO"; return 1; }
+  mkdir -p "$repo/.kanna/prompts" "$repo/.kanna/pipelines" "$repo/.kanna/tmp" && git -C "$repo" init -q -b main || { echo "$me line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
+  cat >"$repo/.kanna/pipelines/merge-queue.kojo" <<'KOJO'
+batch   = 4
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
+resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
+test    = run sh test.sh label "testing"
+judge   = agent prompt merge-judge verdict label "judging a failure"
+settle  = settle by halves label "narrowing"
+merge   -[pass]-> test
+merge   -[fail]-> resolve
+resolve -[pass]-> test
+test    -[pass]-> settle
+test    -[fail]-> judge
+judge   -> settle
+settle  -[fail, max 5]-> merge
+settle  -> done
+KOJO
+  cat >"$repo/test.sh" <<'TEST'
+mkdir -p .kanna/tmp
+git rev-parse HEAD >>.kanna/tmp/tested
+if [ -e slow ] && [ ! -e .kanna/tmp/slept ]; then touch .kanna/tmp/slept; sleep 10; fi
+if [ -e slow-again ] && [ ! -e broken-11 ] && [ ! -e .kanna/tmp/slept-again ]; then touch .kanna/tmp/slept-again; sleep 8; fi
+failed=0
+echo "running tests"
+echo "test steady ... ok"
+for f in known-broken broken-*; do [ -e "$f" ] && { echo "test $f ... FAILED"; failed=1; }; done
+if [ "$failed" = 1 ]; then echo "test result: FAILED."; exit 101; fi
+echo "test result: ok."
+TEST
+  cat >"$repo/judge.sh" <<'JUDGE'
+mode="$(cat ../../.kanna/tmp/judge-mode 2>/dev/null || echo none)"
+report="$("$KANNA_CLI" queue batch 2>&1)"
+printf '%s\n' "$report" >.kanna/tmp/batch-report
+if printf '%s\n' "$report" | grep -q 'New: 0\.'; then printf 'tests fail, none of them the batch'"'"'s: they fail on main too\n' >"$KANNA_ANSWER"; exec "$KANNA_CLI" run done pass; fi
+tab="$(printf '\t')"
+case "$mode" in
+  right)
+    while IFS="$tab" read -r task branch head merge state; do
+      [ "$state" = candidate ] && [ "$merge" != - ] || continue
+      if git diff --name-only "$merge^1" "$merge" | grep -q '^broken'; then "$KANNA_CLI" queue putback "$task" "broken fails: $branch added it" >>.kanna/tmp/judge-said 2>&1; fi
+    done <"$KANNA_MERGE_ENTRIES" ;;
+  wrong)
+    if [ ! -e .kanna/tmp/guessed ]; then touch .kanna/tmp/guessed; "$KANNA_CLI" queue putback 1 "a guess" >>.kanna/tmp/judge-said 2>&1; fi ;;
+esac
+printf 'broken fails: an entry of the batch added it\nIt passes on main.\n' >"$KANNA_ANSWER"
+"$KANNA_CLI" run done fail
+"$KANNA_CLI" queue putback 1 "too late" >>.kanna/tmp/judge-late 2>&1
+exit 0
+JUDGE
+  printf 'Judge the batch.\nmock: run sh judge.sh\n' >"$repo/.kanna/prompts/merge-judge.md"
+  printf 'Resolve the merge.\nmock: run sh resolve.sh\n' >"$repo/.kanna/prompts/merge-resolve.md"
+  printf 'printf "cannot resolve\\n" >"$KANNA_ANSWER"\nexec "$KANNA_CLI" run done fail\n' >"$repo/resolve.sh"
+  printf 'target/\n.kanna/tmp/\n' >"$repo/.gitignore"
+  printf '{"version": 1, "tasks": {"timeout": 5}}\n' >"$repo/.kanna/config.json"
+  git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "$me line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  local n count=20
+  for n in $(seq $count); do in_repo task new "T$n" "say hi" --agent "$fake/claude" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
+  for n in $(seq $count); do kanna task start "$(tid "$n")" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
+  local ids=(""); for n in $(seq $count); do ids+=("$(tid "$n")"); done
+  wt() { echo "$repo/.kanna-worktrees/${ids[$1]}"; }
+  check wait_for 60 eval '[[ -d "$(wt 1)" && -d "$(wt 10)" && -d "$(wt '"$count"')" ]]' || { echo "$me: the tasks didn't start"; return 1; }
+  work() { local w; w="$(wt "$1")"; shift; (cd "$w" && "$@" && git add -A && git commit -qm "work"); }
+  db() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "$1"; }
+  qstate() { db "select state from merge_queue where task = '${ids[$1]}' order by queued_at desc limit 1"; }
+  merge() { local said; said="$(in_repo task merge "${ids[$1]}" -m "t$1: add it" 2>&1)" || { echo "$me: T$1 didn't go into the queue: $said"; return 1; }; }
+  states() { local n out=""; for n in "$@"; do out="$out$(qstate "$n") "; done; echo "${out% }"; }
+  dump() { tail -40 "$out/daemon.log"; db "select id, state, doc from merge_batches order by started_at"; db "select task, state, json_extract(doc, '$.why') from merge_queue"; db "select run, stage, instance, kind, verdict from run_stages order by id" | tail -40; }
+  local tested="$repo/.kanna-worktrees/merge-queue/.kanna/tmp/tested"
+  tests() { wc -l <"$tested" | tr -d ' '; }
+  batches() { db "select count(*) from merge_batches"; }
+  batch_of() { db "select coalesce(json_extract(doc, '$.batch'), json_extract(doc, '$.was')) from merge_queue where task = '${ids[$1]}' order by queued_at desc limit 1"; }
+  for n in $(seq $count); do work "$n" sh -c "echo $n >t$n.txt" || { echo "$me line $LINENO"; return 1; }; done
+  local base0; base0="$(git -C "$repo" rev-parse main)"
+
+  local opened dw; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "$me line $LINENO: $opened"; return 1; }
+  dw="${BASH_REMATCH[1]}"
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$dw\"}}" | field "$1"; }
+  raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$dw\",\"size\":[1300,900]}}" >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"page\":\"Merge queue\",\"window\":\"$dw\"}}" | grep -q '"ok":true' || { echo "$me: no Merge queue tab to click"; return 1; }
+  work 1 touch slow || { echo "$me line $LINENO"; return 1; }
+  merge 1 && merge 2 && merge 3 && merge 4 || return 1
+  check wait_for 60 test -e "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/slept" || { echo "$me: the first batch's test didn't start"; dump; return 1; }
+  check test "$(states 1 2 3 4)" == "testing testing testing testing" || { echo "$me: the 4 aren't one batch under test: $(states 1 2 3 4)"; dump; return 1; }
+  merge 5 || return 1
+  local said
+  said="$(in_repo queue putback 1 "not the judge" 2>&1)" && { echo "$me: putback was taken from outside the batch's run: $said"; return 1; }
+  [[ "$said" == *"only an agent stage of the batch's run"* ]] || { echo "$me: the refusal of putback said: $said"; return 1; }
+  local listed; listed="$(in_repo queue list)"
+  grep -qE "^batch-[0-9a-f]+  4 tasks on main ${base0:0:8} " <<<"$listed" && grep -qE "in the batch · 3rd of 4" <<<"$listed" || { echo "$me: kanna queue list doesn't show the batch:"; echo "$listed"; return 1; }
+  in_repo --json queue list | python3 -c 'import json, sys
+b = json.load(sys.stdin)["batches"][0]
+assert b["state"] == "open" and len(b["entries"]) == 4 and [e["in"] for e in b["entries"]] == ["candidate"] * 4, b
+assert b["candidates"][0]["places"] == [1, 2, 3, 4] and b["candidates"][0]["tip"], b["candidates"]' || { echo "$me: kanna queue list --json has no batch with its candidate"; in_repo --json queue list; return 1; }
+  check wait_for 10 eval '[[ "$(desk queueBatch.chain)" == '"'"'["candidate", "candidate", "candidate", "candidate"]'"'"' && "$(desk queueBatch.tally)" == "test 1 of at most 6" && "$(desk queueBatch.candidates.0.shown)" == "all 4" ]]' || { echo "$me: the Merge queue tab doesn't show the batch: $(desk queueBatch)"; return 1; }
+  local tester; tester="$(db "select terminal from run_stages where stage = 'test' order by id desc limit 1")"
+  check wait_for 10 eval '[[ -n "$tester" && "$(desk queueTerminal)" == "$tester" ]]' || { echo "$me: the tab doesn't show the batch's test terminal $tester: $(desk queueTerminal)"; return 1; }
+  snap "$dw" merge-queue-batch >/dev/null
+  check wait_for 90 eval '[[ "$(states 1 2 3 4)" == "landed landed landed landed" ]]' || { echo "$me: the batch of 4 didn't land: $(states 1 2 3 4)"; dump; return 1; }
+  check test "$(git -C "$repo" log --first-parent --format=%s "$base0..main" | tail -4 | tr '\n' '|')" == "Merge branch '${ids[4]}': t4: add it|Merge branch '${ids[3]}': t3: add it|Merge branch '${ids[2]}': t2: add it|Merge branch '${ids[1]}': t1: add it|" || { echo "$me: main doesn't hold the 4 merge commits:"; git -C "$repo" log --first-parent --format=%s main; return 1; }
+  check wait_for 90 eval '[[ "$(qstate 5)" == landed ]]' || { echo "$me: T5, which joined during the test, didn't land in the next batch: $(qstate 5)"; dump; return 1; }
+  check test "$(batches) $(tests)" == "2 2" || { echo "$me: 5 entries took $(batches) batches and $(tests) tests, not 2 and 2"; dump; return 1; }
+  [[ "$(batch_of 5)" != "$(batch_of 1)" && "$(batch_of 1)" == "$(batch_of 4)" ]] || { echo "$me: T5 was in the first batch"; dump; return 1; }
+
+  touch "$repo/known-broken" && git -C "$repo" add -A && git -C "$repo" commit -qm "main breaks a test" || { echo "$me line $LINENO"; return 1; }
+  local broken_main; broken_main="$(git -C "$repo" rev-parse main)"
+  merge 6 && merge 7 || return 1
+  check wait_for 120 eval '[[ "$(states 6 7)" == "landed landed" ]]' || { echo "$me: with a test broken on main, the batch the judge passed didn't land: $(states 6 7)"; dump; return 1; }
+  check test "$(grep -c "^$broken_main$" "$tested")" == 1 || { echo "$me: main was tested $(grep -c "^$broken_main$" "$tested") times, not once"; cat "$tested"; return 1; }
+  check test "$(db "select count(*) from run_stages where instance = 'main' and stage = 'test' and verdict = 'fail'")" == 1 || { echo "$me: no testing main visit"; dump; return 1; }
+  check test "$(db "select count(*) from queue_tests where tested = '$broken_main' and verdict = 'fail'")" == 1 || { echo "$me: main's failure isn't on record by commit"; db "select * from queue_tests"; return 1; }
+  local before; before="$(tests)"
+  merge 8 || return 1
+  check wait_for 120 eval '[[ "$(qstate 8)" == landed ]]' || { echo "$me: T8 didn't land on a main whose failure is on record: $(qstate 8)"; dump; return 1; }
+  check test "$(($(tests) - before))" == 1 || { echo "$me: T8's batch ran $(($(tests) - before)) tests, not 1 (main is on record)"; cat "$tested"; dump; return 1; }
+  git -C "$repo" rm -q known-broken && git -C "$repo" commit -qm "main is fixed" || { echo "$me line $LINENO"; return 1; }
+
+  echo right >"$repo/.kanna/tmp/judge-mode"
+  work 11 touch broken-11 || { echo "$me line $LINENO"; return 1; }
+  work 9 touch slow-again || { echo "$me line $LINENO"; return 1; }
+  before="$(tests)"
+  merge 9 && merge 10 && merge 11 && merge 12 || return 1
+  check wait_for 60 eval '[[ "$(desk queueBatch.chain)" == '"'"'["candidate", "candidate", "putback", "candidate"]'"'"' && "$(desk queueBatch.note)" == "the judge put the 3rd back" ]]' || { echo "$me: the tab doesn't show the judge's putback: $(desk queueBatch)"; dump; return 1; }
+  snap "$dw" merge-queue-putback >/dev/null
+  check wait_for 150 eval '[[ "$(states 9 10 11 12)" == "landed landed failed landed" ]]' || { echo "$me: the judge's putback didn't land 3 and hand the 3rd back: $(states 9 10 11 12)"; dump; return 1; }
+  local fixed_main; fixed_main="$(git -C "$repo" rev-parse "main^{/main is fixed}")"
+  check test "$(($(tests) - before)) $(grep -c "^$fixed_main$" "$tested")" == "3 1" || { echo "$me: the putback batch ran $(($(tests) - before)) tests, not 2 and one of main, which had no record"; cat "$tested"; dump; return 1; }
+  ! git -C "$repo" merge-base --is-ancestor "$(git -C "$(wt 11)" rev-parse HEAD)" main || { echo "$me: T11, which breaks the tests, landed"; return 1; }
+  grep -qE " T11 +merge-failed +(claude +)?broken fails: task-[0-9a-f]+ added it" <<<"$(in_repo task list)" || { echo "$me: T11 isn't merge-failed with the judge's reason:"; in_repo task list; return 1; }
+  check test "$(db "select count(*) from messages where recipient = '${ids[11]}' and sender like 'queue-%' and text like '%broken fails: task-% added it%It was the 3rd of 4 in a batch.%The tests failed on all 4%and passed on %without it%which landed.%'")" == 1 || { echo "$me: T11's message doesn't tell of the batch:"; db "select text from messages where recipient = '${ids[11]}'"; return 1; }
+  grep -q "only an agent stage of the batch's run" "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/judge-late" || { echo "$me: a putback after the judge reported wasn't refused:"; cat "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/judge-late"; return 1; }
+
+  echo none >"$repo/.kanna/tmp/judge-mode"
+  work 15 touch broken-15 || { echo "$me line $LINENO"; return 1; }
+  before="$(tests)"
+  merge 13 && merge 14 && merge 15 && merge 16 || return 1
+  check wait_for 200 eval '[[ "$(states 13 14 15 16)" == "landed landed failed landed" ]]' || { echo "$me: halving didn't find the 3rd: $(states 13 14 15 16)"; dump; return 1; }
+  check test "$(($(tests) - before))" == 4 || { echo "$me: halving and the 4th's own batch ran $(($(tests) - before)) tests, not 3 and 1"; cat "$tested"; dump; return 1; }
+  [[ "$(batch_of 16)" != "$(batch_of 13)" ]] || { echo "$me: T16 landed in the batch that was narrowed"; dump; return 1; }
+  check test "$(db "select group_concat(json_extract(c.value, '$.by') || ':' || json_extract(c.value, '$.verdict'), ' ') from merge_batches b, json_each(b.doc, '$.candidates') c where b.id = '$(batch_of 13)'")" == "start:fail halves:pass halves:fail" || { echo "$me: the narrowed batch's candidates"; dump; return 1; }
+
+  echo wrong >"$repo/.kanna/tmp/judge-mode"
+  work 19 touch broken-19 || { echo "$me line $LINENO"; return 1; }
+  merge 17 && merge 18 && merge 19 && merge 20 || return 1
+  check wait_for 240 eval '[[ "$(states 17 18 19 20)" == "landed landed failed landed" ]]' || { echo "$me: a wrong putback didn't end with the 3rd handed back and the rest landed: $(states 17 18 19 20)"; dump; return 1; }
+  check test "$(db "select group_concat(json_extract(c.value, '$.by') || ':' || json_array_length(c.value, '$.entries') || ':' || json_extract(c.value, '$.verdict'), ' ') from merge_batches b, json_each(b.doc, '$.candidates') c where b.id = '$(batch_of 19)'")" == "start:4:fail judge:3:fail halves:1:pass halves:1:fail" || { echo "$me: the wrongly put back batch's candidates"; dump; return 1; }
+  [[ "$(batch_of 17)" != "$(batch_of 19)" && "$(batch_of 17)" == "$(batch_of 20)" ]] || { echo "$me: the wrongly put back T17 and T20 didn't land together in the next batch"; dump; return 1; }
+  check test "$(db "select count(*) from messages where recipient = '${ids[17]}' and sender like 'queue-%'")" == 0 || { echo "$me: T17, wrongly put back, was blamed"; return 1; }
+  check test "$(sort "$tested" | uniq -d | grep -vc "^$broken_main$")" == 0 || { echo "$me: a commit was tested twice:"; sort "$tested" | uniq -c; return 1; }
 }
 
 scenario task_scripts M4
