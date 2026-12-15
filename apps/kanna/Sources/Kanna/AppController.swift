@@ -27,6 +27,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var cloudSignIn: CloudSignIn?
     var cloudPasskeys: PasskeyAuthenticator?
     var cloudService: String?
+    var cloudLinking: (code: String, page: URL)?
+    var cloudLinkTimer: Timer?
     var cloudKnown: Set<String>?
     var cloudJoined: String?
     var cloudTimer: Timer?
@@ -772,6 +774,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.machinesPage.remove = { [weak self, weak controller] device in self?.removeFromCloud(device, over: controller?.window) }
         controller.machinesPage.dismiss = { [weak self] in self?.dismissCloudNotice() }
         controller.machinesPage.addPasskey = { [weak self, weak controller] in self?.addCloudPasskey(over: controller?.window) }
+        controller.machinesPage.cancelLink = { [weak self] in self?.cancelCloudLink() }
+        controller.machinesPage.openLink = { [weak self] in self?.openCloudPage() }
         controller.machinesPage.passkey = { [weak self, weak controller] in self?.signInWithPasskey(over: controller?.window) }
         controller.machinesPage.newAccount = { [weak self, weak controller] in self?.newAccountWithPasskey(over: controller?.window) }
         controller.onFrameChange = { [weak self] in

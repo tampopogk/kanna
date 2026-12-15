@@ -32,6 +32,8 @@ final class MachinesPage: NSView {
     var signOut: (() -> Void)?
     var addPasskey: (() -> Void)?
     var passkey: (() -> Void)?
+    var cancelLink: (() -> Void)?
+    var openLink: (() -> Void)?
     var newAccount: (() -> Void)?
     var remove: ((CloudDevice) -> Void)?
     var dismiss: (() -> Void)?
@@ -81,6 +83,10 @@ final class MachinesPage: NSView {
     @objc private func addPasskeyPressed() { addPasskey?() }
 
     @objc private func passkeyPressed() { passkey?() }
+
+    @objc private func cancelLinkPressed() { cancelLink?() }
+
+    @objc private func openLinkPressed() { openLink?() }
 
     @objc private func newAccountPressed() { newAccount?() }
 
@@ -186,6 +192,10 @@ final class MachinesPage: NSView {
             button = NSButton(title: "Sign In…", target: self, action: #selector(signInPressed))
         case let .working(what):
             text = what
+        case let .linking(code, _):
+            text = "Code \(code): confirm it in your browser."
+            button = NSButton(title: "Cancel", target: self, action: #selector(cancelLinkPressed))
+            second = NSButton(title: "Open Again", target: self, action: #selector(openLinkPressed))
         }
         cloudShown = (text, button?.title, second?.title, third?.title)
         cloudControls = ["button": button, "second": second, "third": third].compactMapValues { $0 }

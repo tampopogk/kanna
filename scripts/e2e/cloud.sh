@@ -119,6 +119,21 @@ cloud_app() {
   page Machines
   check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == "Sign In…" ]]' || { echo "cloud_app: the Machines page doesn't offer signing in: $(desk cloud "$d")"; return 1; }
 
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"cloud\":\"button\",\"window\":\"$d\"}}" >/dev/null
+  check wait_for 15 eval '[[ "$(desk cloud.text "$d")" == "Code "*": confirm it in your browser." ]]' || { echo "cloud_app: Sign In shows no code: $(desk cloud "$d")"; return 1; }
+  local code; code="$(desk cloud.text "$d" | grep -o '[B-Z]\{4\}-[B-Z]\{4\}')"
+  [[ "$(desk cloud.page "$d")" == "$worker/link?code=$code" && "$(desk cloud.button "$d")" == Cancel ]] || { echo "cloud_app: while signing in, the page shows: $(desk cloud "$d")"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"cloud\":\"button\",\"window\":\"$d\"}}" >/dev/null
+  check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == "Sign In…" ]]' || { echo "cloud_app: Cancel left: $(desk cloud "$d")"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"cloud\":\"button\",\"window\":\"$d\"}}" >/dev/null
+  check wait_for 15 eval '[[ "$(desk cloud.button "$d")" == Cancel ]]' || { echo "cloud_app: signing in again shows: $(desk cloud "$d")"; return 1; }
+  code="$(desk cloud.text "$d" | grep -o '[B-Z]\{4\}-[B-Z]\{4\}')"
+  sleep 0.5; snap "$d" cloud_app_code >/dev/null
+  check cloud_browser me "$code" jerome || return 1
+  check wait_for 20 eval '[[ "$(desk cloud.button "$d")" == "Sign Out…" ]]' || { echo "cloud_app: confirming in the browser didn't sign the app in: $(desk cloud "$d")"; return 1; }
+  [[ "$(desk cloud.text "$d")" == "Signed in with test:jerome · "*" (this Mac)" ]] || { echo "cloud_app: $(desk cloud.text "$d")"; return 1; }
+  kanna cloud leave >/dev/null || { echo "cloud_app line $LINENO"; return 1; }
+
   local started start proof finished
   started="$(raw '{"id":1,"cmd":"cloud","args":{"action":"join","app":true}}')"
   [[ "$(echo "$started" | field callback)" == kanna-cloud ]] || { echo "cloud_app: join for an app with no associated domains: $started"; return 1; }

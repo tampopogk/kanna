@@ -22,6 +22,7 @@ enum CloudSummary: Equatable {
     case signedIn(providers: String, devices: [CloudDevice], joined: String?)
     case unreachable(String)
     case working(String)
+    case linking(code: String, page: String)
 
     static func from(_ reply: JSON) -> CloudSummary {
         if reply["ok"]?.bool != true {
@@ -149,7 +150,11 @@ extension AppController {
             if let before, case .signedIn = summary, let fresh = summary.keys.subtracting(before).first {
                 cloudJoined = fresh
             }
-            cloudSummary = summary.noticing(cloudJoined)
+            if let linking = cloudLinking, summary == .signedOut {
+                cloudSummary = .linking(code: linking.code, page: linking.page.absoluteString)
+            } else {
+                cloudSummary = summary.noticing(cloudJoined)
+            }
             refresh()
             scheduleCloud()
         }
@@ -187,38 +192,55 @@ extension AppController {
     }
 
     func signInToCloud(over window: NSWindow?) {
-        guard cloudSignIn == nil, cloudPasskeys == nil else { return }
-        cloudSummary = .working("Opening Kanna Cloud's sign-in…")
+        guard cloudSignIn == nil, cloudPasskeys == nil, cloudLinking == nil else { return }
+        cloudSummary = .working("Asking Kanna Cloud for a code…")
         refresh()
-        var join: [String: JSON] = ["action": "join", "app": true]
-        if !CloudSignIn.webCredentials.isEmpty { join["callback"] = "https" }
-        request("cloud", join) { [weak self] reply in
+        request("cloud", ["action": "join"]) { [weak self] reply in
             guard let self else { return }
-            guard reply["ok"]?.bool == true, let start = reply["start"]?.string, let url = URL(string: start) else {
+            guard reply["ok"]?.bool == true, let code = reply["code"]?.string, let url = reply["url"]?.string,
+                  var page = URLComponents(string: url) else {
                 if reply["error"]?["code"]?.string != "joined" {
-                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a page to sign in on.", over: window)
+                    cloudProblem(reply["error"]?["message"]?.string ?? "Kanna Cloud didn't give this Mac a code to sign in with.", over: window)
                 }
                 return loadCloud()
             }
-            let callback: ASWebAuthenticationSession.Callback
-            do throws(CloudSignIn.Refused) {
-                callback = try CloudSignIn.callback(reply["callback"]?.string)
-            } catch {
-                cloudProblem(error.message, over: window)
-                return loadCloud()
-            }
-            cloudSummary = .working("Sign in on Kanna Cloud's page.")
+            page.queryItems = [URLQueryItem(name: "code", value: code)]
+            guard let page = page.url else { return loadCloud() }
+            cloudLinking = (code, page)
+            cloudSummary = .linking(code: code, page: page.absoluteString)
             refresh()
-            let signIn = CloudSignIn(window: window, finishWith: { [weak self] given, answer in
-                self?.request("cloud", ["action": "finish", "proof": .string(given["proof"] ?? "")]) { answer($0) }
-            }, done: { [weak self] problem in
-                guard let self else { return }
-                cloudSignIn = nil
-                if let problem { cloudProblem(problem, over: window) }
-                loadCloud()
-            })
-            cloudSignIn = signIn
-            signIn.start(page: url, callback: callback)
+            openCloudPage()
+            pollCloudLink()
+        }
+    }
+
+    func openCloudPage() {
+        guard let page = cloudLinking?.page, !background else { return }
+        NSWorkspace.shared.open(page)
+    }
+
+    func cancelCloudLink() {
+        cloudLinkTimer?.invalidate()
+        cloudLinkTimer = nil
+        cloudLinking = nil
+        cloudSummary = .unknown
+        loadCloud()
+    }
+
+    private func pollCloudLink() {
+        cloudLinkTimer?.invalidate()
+        cloudLinkTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.cloudLinking != nil else { return }
+                self.request("cloud", ["action": "poll"]) { [weak self] reply in
+                    guard let self, self.cloudLinking != nil else { return }
+                    if reply["ok"]?.bool == true, reply["status"]?.string != "joined" { return self.pollCloudLink() }
+                    if reply["ok"]?.bool != true {
+                        self.cloudProblem(reply["error"]?["code"]?.string == "expired" ? "That took too long. Try again." : reply["error"]?["message"]?.string ?? "Kanna Cloud didn't answer.", over: NSApp.keyWindow)
+                    }
+                    self.cancelCloudLink()
+                }
+            }
         }
     }
 
