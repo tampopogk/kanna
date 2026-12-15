@@ -28,14 +28,14 @@ final class PasskeySheet: NSObject, ASAuthorizationControllerDelegate, ASAuthori
     }
 
     nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
-        MainActor.assumeIsolated {
+        Task { @MainActor in
             continuation?.resume(returning: authorization)
             continuation = nil
         }
     }
 
     nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        MainActor.assumeIsolated {
+        Task { @MainActor in
             continuation?.resume(throwing: error)
             continuation = nil
         }

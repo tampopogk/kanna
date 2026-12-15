@@ -1,5 +1,6 @@
 import AppKit
 import AuthenticationServices
+import KannaSignIn
 import Security
 
 struct CloudDevice: Equatable {
@@ -58,23 +59,18 @@ enum CloudSummary: Equatable {
 }
 
 @MainActor
-final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private let window: NSWindow?
+final class CloudSignIn {
     private let finishWith: ([String: String], @escaping (JSON) -> Void) -> Void
     private let needs: String
     private let done: (String?) -> Void
-    private var session: ASWebAuthenticationSession?
+    private var web: WebSignIn?
     private var finished = false
 
     init(window: NSWindow?, needs: String = "proof", finishWith: @escaping ([String: String], @escaping (JSON) -> Void) -> Void, done: @escaping (String?) -> Void) {
-        self.window = window
         self.needs = needs
         self.finishWith = finishWith
         self.done = done
-    }
-
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { window ?? NSApp.keyWindow ?? ASPresentationAnchor() }
+        web = WebSignIn(window: window) { [weak self] outcome in self?.back(outcome) }
     }
 
     static let webCredentials: Set<String> = {
@@ -100,21 +96,16 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
     }
 
     func start(page: URL, callback: ASWebAuthenticationSession.Callback) {
-        let session = ASWebAuthenticationSession(url: page, callback: callback) { [weak self] url, error in
-            Task { @MainActor in self?.back(url, error) }
-        }
-        session.presentationContextProvider = self
-        session.prefersEphemeralWebBrowserSession = true
-        self.session = session
-        guard session.start() else { return finish("Kanna couldn't open Kanna Cloud's page.") }
+        guard web?.start(page: page, callback: callback) == true else { return finish("Kanna couldn't open Kanna Cloud's page.") }
     }
 
-    private func back(_ url: URL?, _ error: Error?) {
-        session = nil
-        if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin { return finish(nil) }
-        if let error { return finish(error.localizedDescription) }
-        let items = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
-        let given = Dictionary(items.compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { first, _ in first })
+    private func back(_ outcome: WebSignIn.Outcome) {
+        let given: [String: String]
+        switch outcome {
+        case .canceled: return finish(nil)
+        case let .failed(why): return finish(why)
+        case let .back(items): given = items
+        }
         guard given[needs] != nil else {
             return finish("Kanna Cloud's page didn't say it finished.")
         }
@@ -132,8 +123,8 @@ final class CloudSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
     func finish(_ problem: String?) {
         guard !finished else { return }
         finished = true
-        session?.cancel()
-        session = nil
+        web?.cancel()
+        web = nil
         done(problem)
     }
 }
