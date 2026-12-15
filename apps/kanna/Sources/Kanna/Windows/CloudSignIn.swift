@@ -143,6 +143,7 @@ extension AppController {
         request("cloud", ["action": "status"]) { [weak self] reply in
             guard let self else { return }
             let summary = CloudSummary.from(reply)
+            cloudService = reply["service"]?.string
             let before = cloudKnown
             cloudKnown = summary.keys
             if let before, case .signedIn = summary, let fresh = summary.keys.subtracting(before).first {
@@ -186,7 +187,7 @@ extension AppController {
     }
 
     func signInToCloud(over window: NSWindow?) {
-        guard cloudSignIn == nil else { return }
+        guard cloudSignIn == nil, cloudPasskeys == nil else { return }
         cloudSummary = .working("Opening Kanna Cloud's sign-in…")
         refresh()
         var join: [String: JSON] = ["action": "join", "app": true]
@@ -222,6 +223,7 @@ extension AppController {
     }
 
     func addCloudPasskey(over window: NSWindow?) {
+        if nativePasskeys { return addNativePasskey(over: window) }
         guard cloudSignIn == nil else { return }
         request("cloud", ["action": "status"]) { [weak self] status in
             guard let account = status["account"]?.string else {
@@ -288,7 +290,7 @@ extension AppController {
         }
     }
 
-    private func cloudProblem(_ message: String, over window: NSWindow?) {
+    func cloudProblem(_ message: String, over window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "Kanna Cloud"
         alert.informativeText = message

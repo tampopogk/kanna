@@ -343,3 +343,56 @@ sys.exit(0 if device.get("checked") == (sys.argv[2] == "yes") else 1)' "$1" "$2"
   local late; late="$(cloud_stand_in signin "$passkey" "$worker" late)"
   [[ "$(echo "$late" | field error)" == no_passkey ]] || { echo "cloud_passkey: a removed passkey still signs in: $late"; return 1; }
 }
+
+scenario cloud_app_passkey M4
+cloud_app_passkey() {
+  local worker repo opened d passkey="$KANNA_STATE_DIR/passkey.json" stand_in="$KANNA_STATE_DIR/passkey-stand-in"
+  repo="$(e2e_repo cloud)" || { echo "cloud_app_passkey line $LINENO"; return 1; }
+  start_daemon || return 1
+  cloud_worker || return 1
+  cat >"$stand_in" <<SH
+#!/bin/bash
+. "$repo_root/scripts/cloud/node.sh" && exec node "$repo_root/cloud/worker/test/stand-in.ts" authenticator "$passkey" "$worker" "\$1"
+SH
+  chmod +x "$stand_in"
+  export KANNA_PASSKEY_STAND_IN="$stand_in"
+  start_app || return 1
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$2\"}}" | field "$1"; }
+  page() { raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"page\":\"$1\",\"window\":\"$d\"}}" >/dev/null; }
+  press() { raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"cloud\":\"$1\",\"window\":\"$d\"}}" >/dev/null; }
+  passkeys() { kanna cloud --json | python3 -c 'import json, sys; print(len([p for p in json.load(sys.stdin).get("passkeys", []) if p.get("removed") is None]))'; }
+  opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "cloud_app_passkey line $LINENO: $opened"; return 1; }
+  d="${BASH_REMATCH[1]}"
+  page Machines
+  check wait_for 15 eval '[[ "$(desk cloud.second "$d")" == "Sign In with a Passkey…" ]]' || { echo "cloud_app_passkey: the Machines page doesn't offer a passkey: $(desk cloud "$d")"; return 1; }
+  [[ "$(desk cloud.button "$d")" == "Sign In with Apple…" && "$(desk cloud.third "$d")" == "No Kanna passkey yet?"* ]] || { echo "cloud_app_passkey: signed out, the page shows: $(desk cloud "$d")"; return 1; }
+
+  sleep 0.5; snap "$d" cloud_app_passkey_signed_out >/dev/null
+  press second
+  sleep 2
+  [[ "$(kanna cloud)" == "not on Kanna Cloud: kanna cloud join" && "$(desk cloud.second "$d")" == "Sign In with a Passkey…" ]] || { echo "cloud_app_passkey: with no passkey to sign with, the page shows: $(desk cloud "$d")"; return 1; }
+
+  press third
+  check wait_for 20 eval '[[ "$(desk cloud.button "$d")" == "Sign Out…" ]]' || { echo "cloud_app_passkey: a new account by passkey didn't sign this Mac in: $(desk cloud "$d") $(tail -3 "$out/app.log")"; return 1; }
+  [[ "$(desk cloud.text "$d")" == "Signed in with a passkey · "*" (this Mac)" ]] || { echo "cloud_app_passkey: $(desk cloud.text "$d")"; return 1; }
+  [[ "$(passkeys)" == 1 && "$(kanna cloud --json | field identities)" == "[]" ]] || { echo "cloud_app_passkey: the account: $(kanna cloud --json)"; return 1; }
+  local first; first="$(field credential <"$passkey")"
+
+  press second
+  check wait_for 20 eval '[[ "$(passkeys)" == 2 ]]' || { echo "cloud_app_passkey: Add a Passkey didn't add one: $(kanna cloud) $(tail -3 "$out/app.log")"; return 1; }
+  [[ "$(field credential <"$passkey")" != "$first" ]] || { echo "cloud_app_passkey: the second passkey is the first"; return 1; }
+  page Desk; page Machines
+  check wait_for 15 eval '[[ "$(desk cloud.text "$d")" == "Signed in with 2 passkeys · "* ]]' || { echo "cloud_app_passkey: $(desk cloud.text "$d")"; return 1; }
+
+  local was; was="$(kanna cloud --json | field account)"
+  kanna cloud leave >/dev/null || { echo "cloud_app_passkey line $LINENO"; return 1; }
+  page Desk; page Machines
+  check wait_for 15 eval '[[ "$(desk cloud.second "$d")" == "Sign In with a Passkey…" ]]' || { echo "cloud_app_passkey: signed out, the page shows: $(desk cloud "$d")"; return 1; }
+  press second
+  check wait_for 20 eval '[[ "$(desk cloud.button "$d")" == "Sign Out…" ]]' || { echo "cloud_app_passkey: the passkey didn't sign this Mac in: $(desk cloud "$d") $(tail -3 "$out/app.log")"; return 1; }
+  [[ "$(kanna cloud --json | field account)" == "$was" ]] || { echo "cloud_app_passkey: the passkey signed into another account: $(kanna cloud --json)"; return 1; }
+  kanna cloud --json | python3 -c 'import json, sys
+account = json.load(sys.stdin)
+sys.exit(0 if next(d for d in account["devices"] if d["key"] == account["me"]).get("checked") else 1)' || { echo "cloud_app_passkey: this Mac didn't check its own passkey sign-in: $(kanna cloud --json)"; return 1; }
+  sleep 0.5; snap "$d" cloud_app_passkey >/dev/null
+}

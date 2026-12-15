@@ -70,12 +70,12 @@ A daemon can only check a passkey it knows belongs to the account. The account's
 - **The relying party is the channel's Worker:** RP ID `cloud.kanna.build` for production, `cloud-staging.kanna.build` for staging, so a staging passkey is separate from a production one, as staging's accounts are. A local Worker (`localhost`) is its own RP ID, for tests.
 - **The phone, natively:** `ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier:)` with the channel's host, which iOS allows because the phone has `webcredentials:` for both Workers in its Associated Domains and the Worker serves `apple-app-site-association` naming each of the phone's apps (`build.kanna.app`, `build.kanna.app.staging`, `build.kanna.app.dev`). The phone builds the challenge from its own key, so this sign-in has the web page's weak spot ([the service §11 item 7](cloud-service.md#11-decisions-for-the-user)) closed. `ASAuthorizationSecurityKeyPublicKeyCredentialProvider` is offered in the same request, for a security key.
 - **The link page:** `navigator.credentials.get` with the challenge the page computed from the link's device key. Opened in `ASWebAuthenticationSession`, as the Mac app does, Safari's passkey sheet works as in Safari. The weak spot stays here, as for Apple on the page: a Worker under someone else's control could serve a page whose challenge holds its own key.
-- **The Mac app** signs in on the link page, as it does for Apple: native passkeys need Associated Domains, which needs an App ID and provisioning profile it doesn't have ([the service §3](cloud-service.md#3-accounts-and-devices)). When it gets one, it signs natively as the phone does.
+- **The Mac app, natively,** when it's signed with Associated Domains for the Worker, its daemon building the challenge ([signing in on the Mac](cloud-mac-sign-in.md)); a dev build signs on the link page.
 - **Discoverable credentials:** passkeys are made resident with `userVerification: required`; signing in sends no `allowCredentials`, so you pick the passkey from the sheet with no name typed, and its `userHandle` (16 random bytes per account) names the account.
 
 ## 5. Adding a passkey, and recovery
 
-- **From a device on the account:** *Add a passkey* on the phone (natively), or *Add a Passkey…* on the Mac's Machines page (on the Worker's page, in a web sheet). It takes two touches of Face ID or Touch ID: one to make the passkey, one for the new passkey to sign the device's key.
+- **From a device on the account:** *Add a passkey* on the phone, or *Add a Passkey…* on the Mac's Machines page, both natively (a dev build of the Mac app uses the Worker's page, in a web sheet). It takes two touches of Face ID or Touch ID: one to make the passkey, one for the new passkey to sign the device's key.
 
 ```mermaid
 sequenceDiagram

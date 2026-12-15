@@ -25,6 +25,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var lastSeen: [String: Date] = [:]
     var cloudSummary = CloudSummary.none
     var cloudSignIn: CloudSignIn?
+    var cloudPasskeys: PasskeyAuthenticator?
+    var cloudService: String?
     var cloudKnown: Set<String>?
     var cloudJoined: String?
     var cloudTimer: Timer?
@@ -722,6 +724,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             controller.machines = rows
             controller.phones = phoneNames
             controller.cloud = cloudSummary
+            controller.cloudPasskeys = nativePasskeys
             controller.stale = staleText(docked ?? lead)
             controller.headerTip = (docked ?? lead).map(placeText)
             draw(controller, window)
@@ -769,6 +772,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.machinesPage.remove = { [weak self, weak controller] device in self?.removeFromCloud(device, over: controller?.window) }
         controller.machinesPage.dismiss = { [weak self] in self?.dismissCloudNotice() }
         controller.machinesPage.addPasskey = { [weak self, weak controller] in self?.addCloudPasskey(over: controller?.window) }
+        controller.machinesPage.passkey = { [weak self, weak controller] in self?.signInWithPasskey(over: controller?.window) }
+        controller.machinesPage.newAccount = { [weak self, weak controller] in self?.newAccountWithPasskey(over: controller?.window) }
         controller.onFrameChange = { [weak self] in
             self?.recordFrame(id)
         }

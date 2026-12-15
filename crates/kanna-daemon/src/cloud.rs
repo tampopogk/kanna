@@ -113,6 +113,17 @@ fn set(known: &Known, joined: Joined) {
     *known.lock().unwrap_or_else(|p| p.into_inner()) = joined;
 }
 
+fn challenged(mut begun: Value, key: &str) -> Result<Value, Failure> {
+    let bytes = |field: &str, text: Option<&str>| text.and_then(kanna_net::unhex).filter(|b| b.len() == 32).ok_or_else(|| Failure::new("bad_reply", format!("Kanna Cloud's passkey challenge has no {field}")));
+    let (k, r) = (bytes("key", Some(key))?, bytes("random value", begun["r"].as_str())?);
+    let at = begun["at"].as_u64().ok_or_else(|| Failure::new("bad_reply", "Kanna Cloud's passkey challenge has no time"))?;
+    if begun["phone"] == true {
+        return Err(Failure::new("bad_reply", "Kanna Cloud's passkey challenge is for a phone"));
+    }
+    begun["challenge"] = json!(kanna_net::cloud_proof::challenge(&k, &r, false, at));
+    Ok(begun)
+}
+
 fn kind() -> &'static str {
     if cfg!(target_os = "macos") { "mac" } else { "linux" }
 }
@@ -332,22 +343,58 @@ impl Link {
                     responder.reply(left.map(|()| Map::from_iter([("left".to_string(), json!(true))])));
                 }));
             }
+            "passkey_begin" => {
+                let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
+                let key = here["key"].as_str().unwrap_or_default().to_string();
+                let body = json!({ "key": key, "name": here["name"], "kind": kind() });
+                (self.call)(&url, "POST", "/v1/passkey/begin".into(), Some(body), Box::new(move |reply| responder.reply(reply.and_then(|begun| challenged(begun, &key)).map(object).map_err(error))));
+            }
+            "passkey_finish" => {
+                let fields = ["r", "credential", "clientDataJSON", "authenticatorData", "signature"];
+                if fields.iter().any(|field| string(&args, field).is_none()) {
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_finish needs the passkey's signature over this machine's key")));
+                }
+                let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
+                let mut body = json!({ "key": here["key"], "name": here["name"], "kind": kind(), "userHandle": string(&args, "userHandle").unwrap_or_default() });
+                for field in fields {
+                    body[field] = args[field].clone();
+                }
+                (self.call)(&url, "POST", "/v1/passkey/finish".into(), Some(body), Box::new(move |reply| {
+                    if reply.is_ok() {
+                        set(&known, Joined::Yes);
+                    }
+                    responder.reply(reply.map(object).map_err(error));
+                }));
+                self.reported.set(None);
+            }
             "passkey_new" => {
                 let Some(here) = (self.whereabouts)() else { return responder.reply(Err(KmuxError::new("unavailable", "this daemon has no endpoint"))) };
-                let mut body = json!({ "key": here["key"], "app": true });
-                if args["callback"] == "https" {
-                    body["callback"] = json!("https");
+                let key = here["key"].as_str().unwrap_or_default().to_string();
+                let native = args["native"] == true;
+                let mut body = json!({ "key": key, "kind": kind() });
+                if !native {
+                    body["app"] = json!(true);
+                    if args["callback"] == "https" {
+                        body["callback"] = json!("https");
+                    }
                 }
-                (self.call)(&url, "POST", "/v1/passkey/new".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+                (self.call)(&url, "POST", "/v1/passkey/new".into(), Some(body), Box::new(move |reply| {
+                    let reply = if native { reply.and_then(|begun| challenged(begun, &key)) } else { reply };
+                    responder.reply(reply.map(object).map_err(error));
+                }));
             }
             "passkey_add" => {
                 let (Some(r), Some(client), Some(attestation)) = (string(&args, "r"), string(&args, "clientDataJSON"), string(&args, "attestationObject")) else {
-                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the passkey the page made")));
+                    return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the passkey that was made")));
                 };
+                let name = string(&args, "name").unwrap_or("Passkey");
+                if args["made"] == true {
+                    let body = json!({ "r": r, "clientDataJSON": client, "attestationObject": attestation, "name": name });
+                    return (self.call)(&url, "POST", "/v1/passkey/add".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
+                }
                 if !args["link"].is_object() {
                     return responder.reply(Err(KmuxError::new("bad_request", "passkey_add needs the new passkey's signature over this machine's key")));
                 }
-                let name = string(&args, "name").unwrap_or("Passkey");
                 let at = args["at"].as_u64().or_else(|| string(&args, "at").and_then(|a| a.parse().ok()));
                 let body = json!({ "r": r, "clientDataJSON": client, "attestationObject": attestation, "link": args["link"], "name": name });
                 let body = match self.vouched(&url, json!({ "at": at, "phone": false }), body) {
@@ -366,7 +413,7 @@ impl Link {
                 };
                 (self.call)(&url, "POST", "/v1/passkey/remove".into(), Some(body), Box::new(move |reply| responder.reply(reply.map(object).map_err(error))));
             }
-            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, app, remove, leave, passkey_new, passkey_add or passkey_remove)")))),
+            other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown cloud action \"{other}\" (status, join, poll, finish, app, remove, leave, passkey_begin, passkey_finish, passkey_new, passkey_add or passkey_remove)")))),
         }
     }
 }
@@ -432,6 +479,18 @@ mod tests {
         let (link, _) = link(&device, json!({ "devices": [], "apps_refused": refusal }));
         link.report();
         assert_eq!(json!(*link.refused.lock().unwrap()), refusal);
+    }
+
+    #[test]
+    fn a_passkey_challenge_is_built_here_from_this_machines_key() {
+        let device = secret(1).public().to_string();
+        let (r, at) = ("ab".repeat(32), 1_797_000_000u64);
+        let expected = kanna_net::cloud_proof::challenge(secret(1).public().as_bytes(), &kanna_net::unhex(&r).unwrap(), false, at);
+        let begun = challenged(json!({ "rpId": "cloud.example", "r": r, "at": at, "phone": false, "challenge": "the-workers-own" }), &device).unwrap();
+        assert_eq!(begun["challenge"], expected, "never the bytes the Worker sent");
+        assert_eq!(challenged(json!({ "r": r, "at": at, "phone": true }), &device).unwrap_err().code, "bad_reply");
+        assert_eq!(challenged(json!({ "r": "abcd", "at": at }), &device).unwrap_err().code, "bad_reply");
+        assert_eq!(challenged(json!({ "r": r }), &device).unwrap_err().code, "bad_reply");
     }
 
     #[test]
