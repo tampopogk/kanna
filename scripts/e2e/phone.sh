@@ -423,3 +423,47 @@ print(json.load(sys.stdin)["workspaces"][0]["where"]["planner"])')" == daemon ||
   check wait_for 40 eval '[[ "$(phone read repo | grep -c "\"text\":\"back from the keeper")" -gt $answered ]]' || { echo "phone_chat: no answer after the keeper died: $(phone read repo | tail -3 | cut -c1-400); $(kanna workspace list --all | tail -5)"; return 1; }
   check test "$(phone_place)" == daemon || { echo "phone_chat: the new planner isn't windowless: $(phone_place)"; return 1; }
 }
+
+scenario phone_questions M4
+phone_questions() {
+  phone_rig claude || { echo "phone_questions line $LINENO"; return 1; }
+  local me="$bin/kanna"
+  item() { phone read repo | python3 -c 'import json, sys
+i = [i for i in json.load(sys.stdin)["items"] if str(i["seq"]) == sys.argv[1] or i.get("client") == sys.argv[1]][0]
+v = i
+for k in sys.argv[2].split("."): v = v[int(k)] if k.isdigit() else v[k]
+print(json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else v)' "$1" "$2"; }
+  phone send repo m1 "mock: run $me phone say ready" >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  check phone wait repo say 30 >/dev/null || { echo "phone_questions: no windowless planner"; return 1; }
+  check phone status repo idle 10 >/dev/null || { echo "phone_questions: the planner didn't settle"; return 1; }
+  local planner; planner="$(phone_planner)"
+  kanna send "$planner" dialog >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  local asked; asked="$(phone wait repo dialog 15)" || { echo "phone_questions: the phone never saw the dialog"; kanna read "$planner"; grep -i question "$out/daemon.log" | tail -3; return 1; }
+  local seq; seq="$(field seq <<<"$asked")"
+  check test "$(field doc.state <<<"$asked")" == open && check test "$(field doc.questions.1.question <<<"$asked")" == "Which billing?" && check test "$(field doc.questions.1.multi <<<"$asked")" == True && check test "$(field doc.questions.1.options.2.description <<<"$asked")" == PDFs || { echo "phone_questions: the dialog read $asked"; return 1; }
+  check phone status repo asks 10 >/dev/null || { echo "phone_questions: an open dialog isn't Asks you: $(phone read repo 1000 | field status)"; return 1; }
+  phone send repo m2 "mock: run $me phone say after the question" >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  check test "$(item m2 waits)" == question || { echo "phone_questions: a message to an asking planner doesn't say it waits for the question: $(item m2 waits)"; return 1; }
+  ! shows "$planner" "after the question" || { echo "phone_questions: the message went in over the dialog"; return 1; }
+  local answers='[{"choices":["Web"]},{"choices":["Trials","Invoices"],"text":"Gift cards, too"},{"choices":["Teachers"]}]'
+  local sent; sent="$(phone answer repo a1 "$seq" "$answers")"
+  check test "$(field item.doc.state <<<"$sent")" == sending || { echo "phone_questions: the answer was $sent"; return 1; }
+  check wait_for 15 shows "$planner" 'DIALOG_ANSWERED' || { echo "phone_questions: the terminal didn't take the answers"; kanna read "$planner"; return 1; }
+  unwrapped "$planner" '"Which billing?": "Trials, Invoices, Gift cards, too"' && unwrapped "$planner" '"Which approach?": "Web"' && unwrapped "$planner" '"Who first?": "Teachers"' || { echo "phone_questions: the terminal recorded other answers"; kanna read "$planner"; return 1; }
+  check wait_for 15 eval '[[ "$(item "$seq" doc.state)" == answered ]]' || { echo "phone_questions: the card isn't answered: $(item "$seq" doc)"; return 1; }
+  check test "$(item "$seq" doc.by)" == phone && check test "$(item "$seq" doc.answers.1.2)" == "Gift cards, too" || { echo "phone_questions: answered as $(item "$seq" doc)"; return 1; }
+  check test "$(phone answer repo a1 "$seq" "$answers" | field item.doc.state)" == answered || { echo "phone_questions: a repeat of the answer wasn't the same item"; return 1; }
+  check wait_for 20 eval 'phone read repo | grep -q "\"text\":\"after the question"' || { echo "phone_questions: the waiting message wasn't delivered once answered"; kanna read "$planner"; return 1; }
+  check phone status repo idle 15 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  kanna send "$planner" "dialog one" >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  local again; again="$(phone wait repo dialog 15 "$seq")" || { echo "phone_questions: no second dialog"; return 1; }
+  local seq2; seq2="$(field seq <<<"$again")"
+  kanna send-key "$planner" 2 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  check wait_for 15 eval '[[ "$(item "$seq2" doc.state)" == answered ]]' || { echo "phone_questions: an answer at the Mac didn't fold the card: $(item "$seq2" doc)"; return 1; }
+  check test "$(item "$seq2" doc.by)" == mac && check test "$(item "$seq2" doc.answers.0.0)" == Web || { echo "phone_questions: answered at the Mac as $(item "$seq2" doc)"; return 1; }
+  [[ "$(phone answer repo a2 "$seq2" '[{"choices":["Native"]}]')" == *answered* ]] || { echo "phone_questions: a late answer wasn't refused"; return 1; }
+  kanna send "$planner" "dialog one" >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  local third; third="$(phone wait repo dialog 15 "$seq2")" || { echo "phone_questions: no third dialog"; return 1; }
+  kanna send-key "$planner" esc >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  check wait_for 15 eval '[[ "$(item "$(field seq <<<"$third")" doc.state)" == declined ]]' || { echo "phone_questions: a declined dialog reads $(item "$(field seq <<<"$third")" doc)"; return 1; }
+}

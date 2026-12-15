@@ -974,6 +974,12 @@ impl Db {
         Ok(doc.and_then(|doc| serde_json::from_str(&doc).ok()))
     }
 
+    pub fn planners(&self) -> rusqlite::Result<Vec<(String, Value)>> {
+        let mut statement = self.conn.prepare("select path, doc from planners")?;
+        let rows = statement.query_map([], |r| Ok((r.get(0)?, doc_of(r.get(1)?))))?;
+        rows.collect()
+    }
+
     pub fn put_planner(&self, path: &str, doc: &Value) -> rusqlite::Result<()> {
         self.conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
     }

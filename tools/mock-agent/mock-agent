@@ -181,6 +181,126 @@ def said(blocks):
         f.write(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": blocks}}) + "\n")
 
 
+DIALOG = [
+    {"header": "Approach", "question": "Which approach?", "multiSelect": False, "options": [{"label": "Native", "description": "SwiftUI"}, {"label": "Web", "description": "Safari"}]},
+    {"header": "Billing", "question": "Which billing?", "multiSelect": True, "options": [{"label": "Trials", "description": "Free days"}, {"label": "Coupons", "description": "Codes"}, {"label": "Invoices", "description": "PDFs"}]},
+    {"header": "Target", "question": "Who first?", "multiSelect": False, "options": [{"label": "Teachers", "description": "Classes"}, {"label": "Students", "description": "Homework"}]},
+]
+
+
+def wrote(row):
+    home = os.environ.get("KANNA_AGENTS_HOME")
+    if PROGRAM != "claude" or not home:
+        return
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", os.path.realpath(os.getcwd()))
+    path = os.path.join(home, ".claude", "projects", slug, f"{SESSION}.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def keys_of(data):
+    while data:
+        for seq, name in ((b"\x1b[A", "up"), (b"\x1bOA", "up"), (b"\x1b[B", "down"), (b"\x1bOB", "down"), (b"\x1b[200~", ""), (b"\x1b[201~", "")):
+            if data.startswith(seq):
+                if name:
+                    yield name
+                data = data[len(seq):]
+                break
+        else:
+            c = data[:1].decode("utf8", "replace")
+            data = data[1:]
+            yield {"\r": "enter", "\n": "enter", "\t": "tab", "\x1b": "esc", "\x03": "esc"}.get(c, c)
+
+
+def dialog(questions):
+    call = "toolu_" + uuid.uuid4().hex[:12]
+    said([{"type": "tool_use", "id": call, "name": "AskUserQuestion", "input": {"questions": questions}}])
+    reported("blocked:kind=question")
+    out("DIALOG_OPEN\r\n")
+    fd = sys.stdin.fileno()
+    picked = [[] for _ in questions]
+    texts = [""] * len(questions)
+    at, cursor = 0, 0
+
+    def show():
+        if at == len(questions):
+            out("\r\x1b[2KReview: " + " | ".join(", ".join(p + ([t] if t else [])) for p, t in zip(picked, texts)) + "\r\n")
+        else:
+            q = questions[at]
+            out(f"\r\x1b[2KQ{at + 1} {q['question']} cursor {cursor + 1} picked {', '.join(picked[at] + ([texts[at]] if texts[at] else [])) or '-'}\r\n")
+
+    def advance():
+        nonlocal at, cursor
+        at, cursor = at + 1, 0
+        if at == len(questions) and len(questions) == 1 and not questions[0]["multiSelect"]:
+            return True
+        show()
+        return False
+
+    show()
+    outcome = None
+    while outcome is None:
+        data = bytes(AHEAD) or os.read(fd, 1024)
+        AHEAD.clear()
+        if not data:
+            return
+        for key in keys_of(focus_reports(data)):
+            if outcome is not None:
+                break
+            if key == "esc":
+                outcome = "declined"
+                break
+            if at == len(questions):
+                if key == "1":
+                    outcome = "answered"
+                elif key == "2":
+                    outcome = "declined"
+                continue
+            q = questions[at]
+            n, multi = len(q["options"]), q["multiSelect"]
+            if key == "down":
+                cursor = min(cursor + 1, n + (1 if multi else 0))
+            elif key == "up":
+                cursor = max(cursor - 1, 0)
+            elif key == "tab" and multi:
+                cursor = min(cursor + 1, n + 1)
+            elif cursor == n and key not in ("enter", "tab"):
+                texts[at] += key
+            elif key.isdigit() and 1 <= int(key) <= n:
+                label = q["options"][int(key) - 1]["label"]
+                if multi:
+                    picked[at] = [o["label"] for o in q["options"] if (o["label"] == label) != (o["label"] in picked[at])]
+                else:
+                    picked[at], texts[at] = [label], ""
+                    if advance():
+                        outcome = "answered"
+                    continue
+            elif key.isdigit() and int(key) == n + 1:
+                cursor = n
+            elif key == " " and multi and cursor < n:
+                label = q["options"][cursor]["label"]
+                picked[at] = [o["label"] for o in q["options"] if (o["label"] == label) != (o["label"] in picked[at])]
+            elif key == "enter" and (cursor == n or (multi and cursor == n + 1)):
+                if not multi:
+                    picked[at] = []
+                if advance():
+                    outcome = "answered"
+                continue
+            else:
+                continue
+            show()
+    if outcome == "answered":
+        answers = {q["question"]: ", ".join(p + ([t] if t else [])) for q, p, t in zip(questions, picked, texts)}
+        shown_answers = ", ".join(f'"{k}"="{v}"' for k, v in answers.items())
+        wrote({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": f"The user answered: {shown_answers}."}]}, "toolUseResult": {"questions": questions, "answers": answers, "annotations": {}}})
+        out("DIALOG_ANSWERED " + json.dumps(answers) + "\r\n")
+    else:
+        wrote({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": "The user doesn't want to proceed with this tool use.", "is_error": True}]}, "toolUseResult": "User rejected tool use"})
+        out("DIALOG_DECLINED\r\n")
+    reported("working")
+
+
 def first(args):
     told = [a for a in args if "Your task: " in a]
     return told[-1].split("Your task: ", 1)[1] if told else None
@@ -232,7 +352,7 @@ def inbox(fields=None):
     server.bind(path)
     server.listen()
     atexit.register(lambda: [os.remove(p) for p in (path, entry) if os.path.exists(p)])
-    ENTRY.update({"pid": os.getpid(), "kind": "interactive", "peerProtocol": 1, "messagingSocketPath": path, "startedAt": int(time.time() * 1000)})
+    ENTRY.update({"pid": os.getpid(), "kind": "interactive", "peerProtocol": 1, "messagingSocketPath": path, "startedAt": int(time.time() * 1000), "sessionId": SESSION, "cwd": os.path.realpath(os.getcwd())})
     ENTRY.update(fields or {})
 
     delay = float(os.environ.get("KANNA_MOCK_INBOX_DELAY") or 0)
@@ -496,7 +616,7 @@ def main():
     if refusal:
         print(refusal)
         return 1
-    out("\x1b]0;mock-agent\x07mock-agent: type turn, work N, run COMMAND, background N [wake S], park [nojob|busy|waiting], unpark, job STATUS, ask, report STATUS, focus LOG or exit\r\n")
+    out("\x1b]0;mock-agent\x07mock-agent: type turn, work N, run COMMAND, background N [wake S], park [nojob|busy|waiting], unpark, job STATUS, ask, dialog [one], report STATUS, focus LOG or exit\r\n")
     if sys.argv[1:]:
         out("args: " + " ".join(sys.argv[1:]) + "\r\n")
     out(f"{'resumed' if resumed else 'session'} {id}\r\n")
@@ -691,6 +811,9 @@ def answering(line):
         reported("needs-you")
         out("ASKED\r\n")
         time.sleep(1)
+    elif words[:1] == ["dialog"]:
+        dialog(DIALOG[:1] if words[1:2] == ["one"] else DIALOG)
+        work(1)
     elif words[:1] == ["report"]:
         out(f"\x1b]7501;{words[1] if len(words) > 1 else ''}\x1b\\")
         out(f"reported: {words[1] if len(words) > 1 else ''}\r\n")

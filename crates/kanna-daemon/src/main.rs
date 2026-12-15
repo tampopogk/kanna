@@ -27,6 +27,7 @@ mod lifeline;
 mod perf;
 mod phone;
 mod pty;
+mod questions;
 mod codex_remote;
 mod messages;
 mod project_import;
@@ -712,6 +713,20 @@ fn run() -> Result<(), String> {
         }
     }));
     let phone = phone::Phone::install(&core, db.clone(), tasks.clone(), quiz.clone(), machines.as_ref().and_then(|m| m.caller()), app.clone());
+    let (asked_core, asked_tasks, asked_detector) = (core.weak(), Rc::downgrade(&tasks), Rc::downgrade(&detector));
+    *phone.questions.find.borrow_mut() = Some(Box::new(move |pane| {
+        let shown = asked_core.upgrade()?.pane(pane)?;
+        let program = asked_detector.upgrade()?.program(&shown.terminal?)?;
+        let cwd = shown.cwd.map(std::path::PathBuf::from);
+        let file = asked_tasks.upgrade()?.session_file(pane, &program.agent, program.pid, cwd.as_deref())?;
+        Some((program.agent.clone(), file))
+    }));
+    let (heeding, heed_core) = (wire.clone(), core.weak());
+    *phone.questions.heed.borrow_mut() = Some(Box::new(move |pane| {
+        if let Some(terminal) = heed_core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.terminal) {
+            heeding.heed(&terminal);
+        }
+    }));
     let (stats_link, stats_phone) = (Rc::downgrade(&app), Rc::downgrade(&phone));
     *stats.on_change.borrow_mut() = Some(Box::new(move |repo| {
         if let Some(app) = stats_link.upgrade() {
@@ -1014,6 +1029,7 @@ fn run() -> Result<(), String> {
             Event::Typed { terminal } => {
                 if let Some(pane) = terminals.pane_of(&terminal) {
                     runs.typed(&pane);
+                    phone.typed(&pane);
                 }
             }
             Event::Drained { terminal, serial } => {
@@ -1026,6 +1042,7 @@ fn run() -> Result<(), String> {
                     core.with_pane_mut(&pane, |p| p.status = status.map(String::from));
                     app.status(&pane, core.pane(&pane).and_then(|p| p.status().map(String::from)).as_deref());
                     tasks.status(&pane, status, ended);
+                    phone.agent_status(&pane, status, ended);
                     runs.status(&pane, ended);
                     tasks.worker_status(&pane, ended);
                 }
