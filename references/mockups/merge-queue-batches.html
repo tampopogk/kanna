@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Merge Queue Batches Mockup</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --warn: #f0b35a; --bad: #ef6b6b; --machine: #b48cff; --term: #16181c;
+  --page: #0d0e10; --shadow: 0 20px 50px rgba(0,0,0,.5);
+  --mono: "SF Mono", ui-monospace, Menlo, monospace; --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --panel: #f4f5f7; --panel2: #eaecf0; --line: #d8dce2; --text: #1d2026; --muted: #6b7280;
+  --accent: #2f63d8; --ok: #1f9d5c; --warn: #b7791f; --bad: #cf3f3f; --machine: #7c4dcc; --term: #fbfbfc;
+  --page: #dfe2e7; --shadow: 0 20px 50px rgba(0,0,0,.18);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1500px; margin: 0 auto; }
+body.picture main { padding: 0; max-width: none; }
+body.picture .intro { display: none; }
+.intro h1 { font-size: 15px; margin: 0 0 4px; }
+.intro p { color: var(--muted); margin: 0 0 12px; max-width: 980px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; align-items: center; }
+button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); }
+#said { color: var(--muted); font-size: 12px; margin-left: 8px; }
+
+.window { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid #000; box-shadow: var(--shadow); background: var(--bg); height: 900px; display: flex; flex-direction: column; }
+body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 100vh; }
+.bar { height: 36px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 12px; }
+.lights { display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--line); display: block; }
+.where { color: var(--muted); font-size: 12px; }
+.where b { color: var(--text); font-weight: 600; }
+.content { flex: 1; display: flex; min-height: 0; }
+.agent { flex: 0 0 30%; min-width: 0; display: flex; flex-direction: column; }
+.agent .head { flex: none; height: 34px; padding: 0 14px; display: flex; align-items: center; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
+.term { flex: 1; min-height: 0; background: var(--term); font: 12px/1.6 var(--mono); padding: 10px 14px; white-space: pre-wrap; overflow: hidden; }
+.term .p { color: var(--warn); } .term .g { color: var(--muted); } .term .m { color: var(--machine); }
+.term .ok { color: var(--ok); } .term .bad { color: var(--bad); } .term .c { color: var(--accent); }
+.docs { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+.dtabs { height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); }
+.dtab { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; color: var(--muted); white-space: nowrap; font-weight: 500; border-radius: 6px; }
+.dtab.on { color: var(--text); background: var(--panel); }
+.dtab .count { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; line-height: 14px; }
+.pane { position: relative; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.divider { flex: none; height: 1px; background: var(--line); }
+.qlist { flex: 1; min-height: 0; overflow: auto; padding: 18px 32px 6px; }
+.group { margin-bottom: 14px; }
+.gh { padding: 0 0 6px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 12px; }
+.gh b { color: var(--text); }
+.row { display: flex; align-items: center; gap: 10px; padding: 5px 10px; margin: 0 -10px; border-radius: 8px; cursor: default; }
+.row:hover { background: var(--panel); }
+.row.sel, .row.sel:hover { background: var(--panel2); }
+.row .t { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: baseline; white-space: nowrap; overflow: hidden; }
+.row .n { font-weight: 500; flex: none; }
+.row .s { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.row .go { color: var(--accent); font-size: 12px; white-space: nowrap; }
+.pos { color: var(--muted); font-variant-numeric: tabular-nums; width: 14px; text-align: right; flex: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot.in { background: var(--accent); } .dot.landed { background: var(--ok); } .dot.failed { background: var(--bad); }
+.dot.suspect { background: var(--warn); } .dot.queued { background: transparent; border: 1.5px solid var(--accent); width: 9px; height: 9px; }
+.s .bad { color: var(--bad); } .s .warn { color: var(--warn); } .s .ok { color: var(--ok); }
+
+.batch { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px 6px; background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.batch.sel { border-color: var(--accent); }
+.bh { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.bh .what b { font-weight: 600; }
+.bh .what span { color: var(--muted); }
+.bh .acts { color: var(--accent); font-size: 12px; white-space: nowrap; }
+.chain { display: flex; align-items: center; gap: 0; margin: 10px 0 4px; font: 11px var(--mono); }
+.chain .main { color: var(--muted); padding-right: 8px; white-space: nowrap; }
+.cell { position: relative; width: 34px; height: 24px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); margin-left: -1px; color: var(--muted); background: var(--bg); }
+.cell:first-of-type { border-radius: 5px 0 0 5px; } .cell:last-of-type { border-radius: 0 5px 5px 0; }
+.cell.landed { background: color-mix(in srgb, var(--ok) 22%, var(--bg)); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
+.cell.testing { background: color-mix(in srgb, var(--accent) 22%, var(--bg)); color: var(--accent); border-color: var(--accent); z-index: 1; }
+.cell.suspect { background: color-mix(in srgb, var(--warn) 16%, var(--bg)); color: var(--warn); }
+.cell.testing.suspect { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--warn); }
+.cell.bad { background: color-mix(in srgb, var(--bad) 25%, var(--bg)); color: var(--bad); border-color: var(--bad); z-index: 1; }
+.cell.back { border-style: dashed; }
+.chain .cap { color: var(--muted); padding-left: 12px; font-family: var(--sans); font-size: 12px; }
+.steps { color: var(--muted); font-size: 12px; margin: 2px 0 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.steps .ok { color: var(--ok); } .steps .bad { color: var(--bad); } .steps .now { color: var(--accent); }
+.legend { display: flex; gap: 14px; color: var(--muted); font-size: 11px; margin: 0 0 4px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+.shell { flex: 1; background: var(--term); font: 12.5px/1.65 var(--mono); padding: 22px 28px; white-space: pre-wrap; overflow: auto; }
+.shell .g { color: var(--muted); } .shell .ok { color: var(--ok); } .shell .bad { color: var(--bad); } .shell .c { color: var(--accent); } .shell .warn { color: var(--warn); } .shell .p { color: var(--warn); } .shell .m { color: var(--machine); }
+.phonewrap { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--page); }
+.phone { width: 390px; height: 800px; border-radius: 50px; background: #000; padding: 11px; box-shadow: 0 0 0 1px #3a3d44; }
+.screen { width: 100%; height: 100%; border-radius: 40px; background: var(--bg); overflow: hidden; display: flex; flex-direction: column; font-size: 15px; }
+.screen .top { padding: 54px 20px 8px; font-size: 26px; font-weight: 700; }
+.screen .sub { padding: 0 20px 10px; color: var(--muted); font-size: 13px; }
+.screen .gh { padding: 14px 20px 6px; font-size: 13px; }
+.prow { display: flex; gap: 12px; align-items: center; padding: 9px 20px; border-top: 1px solid var(--line); }
+.prow .t { min-width: 0; flex: 1; } .prow .n { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prow .s { color: var(--muted); font-size: 13px; }
+.stats { flex: 1; overflow: auto; padding: 30px 40px; }
+.stats h2 { font-size: 15px; margin: 0 0 4px; } .stats p { color: var(--muted); margin: 0 0 14px; max-width: 820px; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 12px; } th:first-child, td:first-child { text-align: left; padding-left: 0; }
+td .ok { color: var(--ok); }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>Merge queue batches: everything waiting is tested once, and a failure is searched for the one task that breaks</h1>
+    <p>The queue merges every waiting entry, in order, into one candidate on top of main, each with its own merge commit, and tests the tip once. If it passes, main moves to it and every task lands. If the judge says the batch broke something, the queue tests the first half of the chain: a half that passes lands at once, and the search goes on in the half that doesn't, down to the one task, which goes back to the Shelf with the reason. The entries behind it head the next batch. Step through a batch of 8 whose 6th entry breaks a test.</p>
+    <div class="controls">
+      <button id="theme">Light / dark</button>
+      <button data-scene="tab" class="on">Merge queue tab</button>
+      <button data-scene="list">kanna task list</button>
+      <button data-scene="culprit">The task that broke it</button>
+      <button data-scene="phone">Phone</button>
+      <button data-scene="stats">Stats</button>
+      <span style="width:12px"></span>
+      <button id="back">◂ Back</button>
+      <button id="step">Step ▸</button>
+      <button id="reset">Reset</button>
+      <span id="said"></span>
+    </div>
+  </div>
+  <div id="stage"></div>
+</main>
+<script>
+const E = [
+  { id: "task-1acf", name: "Stats: time to land is when main got the commit", branch: "stats-land-time", x: "71c0e5aa" },
+  { id: "task-39ff", name: "Merging a branch that predates the merge pipeline works", branch: "old-branch-merge", x: "0b93f1d2" },
+  { id: "task-3cc2", name: "Stats tab scrolls with the cursor over a table", branch: "stats-scroll", x: "9ad4c770" },
+  { id: "task-a40f", name: "Tab bar copes with more tabs than fit", branch: "tab-bar-overflow", x: "4e11b08c", resolved: "Stats tab scrolls…" },
+  { id: "task-94d9", name: "A local caller can't claim another sender's mode", branch: "sender-mode", x: "c2f7a913" },
+  { id: "task-2d6e", name: "Shelf rows say which machine", branch: "shelf-machine", x: "3be1f07a" },
+  { id: "task-54fe", name: "Cloud: a task's VM can't relay forged ops", branch: "cloud-vm-relay", x: "aa20d6e1" },
+  { id: "task-0a61", name: "Phone: a task in the merge queue says so", branch: "phone-merging", x: "e58c3b44" },
+];
+const LATER = [
+  { id: "task-be42", name: "A task that's open shows whether it's ready", branch: "open-task-ready", note: "conflicts with “Tab bar copes with more tabs than fit” in this batch: it merges once that has landed" },
+  { id: "task-c410", name: "Diff viewer folds moved blocks", branch: "diff-fold-moved" },
+  { id: "task-51aa", name: "Release notes for 0.9", branch: "release-notes" },
+];
+const WHY = "shelf_row_names_its_machine fails: the branch reads the machine before the replica writes it";
+const STEPS = [
+  { said: "1 · every entry is merged in order, and the tip is tested once", label: "testing all 8", t: "12m", test: 8, landed: 0, lo: 0, hi: 8, log: [] },
+  { said: "2 · the tests fail; the judge has main's failures at a3f2c1d9 and says one is the batch's", label: "judging a failure", t: "3m", test: 8, judging: true, landed: 0, lo: 0, hi: 8, log: [["all 8", "bad", "5 fail, 4 of them on main too"]] },
+  { said: "3 · the search starts: the first half of the chain", label: "testing the first 4", t: "9m", test: 4, landed: 0, lo: 0, hi: 8, log: [["all 8", "bad", "the judge: shelf_row_names_its_machine is the batch's"]] },
+  { said: "4 · the first 4 pass and land at once; the search goes on among 5 to 8", label: "testing the first 6", t: "4m", test: 6, landed: 4, lo: 4, hi: 8, log: [["all 8", "bad", ""], ["first 4", "ok", "landed"]] },
+  { said: "5 · the first 6 fail, so it is the 5th or the 6th", label: "testing the first 5", t: "17m", test: 5, landed: 4, lo: 4, hi: 6, log: [["all 8", "bad", ""], ["first 4", "ok", "landed"], ["first 6", "bad", ""]] },
+  { said: "6 · the first 5 pass: the 5th lands, the 6th is the one and goes back to the Shelf, and the 7th and 8th head the next batch", label: "testing all 5", t: "1m", next: true },
+];
+let s = { scene: "tab", step: 0, sel: "batch" };
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const st = () => STEPS[s.step];
+const ord = n => n + (["th", "st", "nd", "rd"][n > 3 ? 0 : n]);
+
+function tabs() {
+  const live = st().next ? 5 : 8 - st().landed + LATER.length;
+  return `<div class="dtabs">${["Desk", "Machines", "Builds", "Stats", "Schedules", "Merge queue"].map(t => `<div class="dtab${t === "Merge queue" ? " on" : ""}">${t}${t === "Merge queue" ? `<span class="count">${live}</span>` : ""}</div>`).join("")}</div>`;
+}
+
+function chain(c) {
+  const cells = E.map((e, i) => {
+    const n = i + 1;
+    const cls = c.next ? "" : n <= c.landed ? "landed" : [n <= c.test ? "testing" : "", c.hi < 8 || c.lo > 0 || c.landed || s.step >= 2 ? (n > c.lo && n <= c.hi ? "suspect" : n > c.hi ? "back" : "") : ""].join(" ");
+    return `<span class="cell ${cls}" title="${esc(e.name)}">${n}</span>`;
+  }).join("");
+  const cap = c.judging ? "the judge is deciding whether any failure is the batch's" : s.step === 0 ? "one test for 8 tasks" : `it is one of ${c.lo + 1} to ${c.hi}`;
+  return `<div class="chain"><span class="main">main ${c.landed ? E[c.landed - 1].x : "a3f2c1d9"} +</span>${cells}<span class="cap">${cap}</span></div>`;
+}
+
+function nextBatch() {
+  const five = [E[6], E[7], ...LATER];
+  return `<div class="batch${s.sel === "batch" ? " sel" : ""}" data-sel="batch"><div class="bh"><div class="what"><b>Batch of 5</b> <span>· testing all 5 on main c2f7a913 · 1m</span></div><div class="acts">usually 29m</div></div>
+    <div class="chain"><span class="main">main c2f7a913 +</span>${five.map((e, i) => `<span class="cell testing">${i + 1}</span>`).join("")}<span class="cap">one test for 5 tasks</span></div>
+    ${five.map((e, i) => `<div class="row" data-sel="${e.id}"><span class="pos">${i + 1}</span><span class="dot in"></span><div class="t"><span class="n">${esc(e.name)}</span><span class="s">${i < 2 ? "merged again, without “Shelf rows say which machine”" : i === 2 ? "its conflict with main resolved by the queue" : "merged"}</span></div><span class="go">Take out</span></div>`).join("")}</div>`;
+}
+
+function batch() {
+  const c = st();
+  if (c.next) return nextBatch();
+  const rows = E.map((e, i) => {
+    const n = i + 1;
+    if (n <= c.landed) return "";
+    const state = s.step < 2 ? ["in", e.resolved ? `merged as ${e.x} · its conflict with “${e.resolved}” resolved by the queue` : `merged as ${e.x}`]
+      : n > c.hi ? ["queued", "cleared: it merges again in the next batch"]
+      : ["suspect", `<span class="warn">one of ${c.hi - c.lo} it could be</span>${n <= c.test ? " · in the half under test" : ""}`];
+    return `<div class="row${s.sel === e.id ? " sel" : ""}" data-sel="${e.id}"><span class="pos">${n}</span><span class="dot ${state[0]}"></span><div class="t"><span class="n">${esc(e.name)}</span><span class="s">${state[1]}</span></div><span class="go">Take out</span></div>`;
+  }).join("");
+  const log = c.log.length ? `<div class="steps">${c.log.map(([what, v, note]) => `<span class="${v}">${v === "ok" ? "✓" : "✗"} ${what}${note ? ` <span style="color:var(--muted)">${note}</span>` : ""}</span>`).join("")}<span class="now">● ${c.judging ? "judging" : c.label.replace("testing ", "")}</span></div>` : "";
+  return `<div class="batch${s.sel === "batch" ? " sel" : ""}" data-sel="batch"><div class="bh"><div class="what"><b>Batch of 8</b> <span>· ${s.step >= 2 ? "finding the one that breaks: " : ""}${c.label} · ${c.t}</span></div><div class="acts">${s.step >= 2 ? `test ${c.log.length + 1} of at most 4` : "usually 29m"}</div></div>
+    ${chain(c)}${log}${rows}</div>`;
+}
+
+function recent() {
+  const c = st();
+  const rows = [];
+  if (c.next) {
+    rows.push(`<div class="row"><span class="dot failed"></span><div class="t"><span class="n">${esc(E[5].name)}</span><span class="s"><span class="bad">broke the batch of 8</span> · ${esc(WHY)} · now · back on the Shelf</span></div><span class="go">Log</span></div>`);
+    rows.push(`<div class="row"><span class="dot landed"></span><div class="t"><span class="n">${esc(E[4].name)}</span><span class="s">landed as ${E[4].x} · now · in the batch of 8, 5th</span></div></div>`);
+  }
+  const landed = c.next ? 4 : c.landed;
+  for (let i = landed - 1; i >= 0; i--) rows.push(`<div class="row"><span class="dot landed"></span><div class="t"><span class="n">${esc(E[i].name)}</span><span class="s">landed as ${E[i].x} · ${c.next ? "21m" : s.step === 4 ? "17m" : "4m"} ago · in the batch of 8, ${ord(i + 1)}${E[i].resolved ? " · conflicts resolved by the queue" : ""}</span></div></div>`);
+  rows.push(`<div class="row"><span class="dot landed"></span><div class="t"><span class="n">Toasts stack from the bottom</span><span class="s">landed as a3f2c1d9 · 2h ago · in a batch of 3, 3rd</span></div></div>`);
+  return rows.join("");
+}
+
+function lower() {
+  const c = st();
+  if (c.judging) return `<div class="term"><span class="p">&gt;</span> You judge a batch for main's merge queue: 8 branches merged in order onto main a3f2c1d9,
+  the tip e58c3b44. The queue ran scripts/merge-test.sh on the tip and it failed.
+  Failing here: 5. Failing on main a3f2c1d9 too (tested 2h ago, as the last batch): 4. New: 1.
+
+<span class="m">●</span> One failure is new: tasks::tests::shelf_row_names_its_machine. Running it alone.
+
+<span class="m">●</span> Bash(cargo test -p kanna-daemon shelf_row_names_its_machine)
+  <span class="g">⎿</span>  test tasks::tests::shelf_row_names_its_machine ... <span class="bad">FAILED</span>
+
+<span class="m">●</span> It fails alone, and passes on main. It's the batch's.
+
+<span class="m">●</span> Bash(kanna run done fail)
+<span class="g">  shelf_row_names_its_machine fails with the batch and passes on main</span></div>`;
+  const what = c.next ? "all 5 · main c2f7a913 + 5 branches, the tip 6d0a41f7" : c.test === 8 ? "all 8 · main a3f2c1d9 + 8 branches, the tip e58c3b44" : `the first ${c.test} · the chain at ${E[c.test - 1].x}, “${E[c.test - 1].name}”`;
+  return `<div class="term"><span class="g">Testing ${what}</span>
+Running: scripts/merge-test.sh
+
+<span class="ok">   Compiling</span> kanna-daemon v0.9.0
+<span class="ok">    Finished</span> \`test\` profile in 41.2s
+<span class="ok">     Running</span> unittests src/main.rs (target/debug/deps/kanna_daemon-1f2e3d4c)
+
+running 1214 tests
+test app_link::tests::a_link_reconnects ... <span class="ok">ok</span>
+test tasks::tests::a_shelved_task_keeps_its_tabs ... <span class="ok">ok</span>
+test tasks::tests::a_blocked_task_waits_for_tasks ... <span class="ok">ok</span>
+<span class="g">▌</span></div>`;
+}
+
+function planner() {
+  const c = st();
+  const news = [`<span class="g">[message from desk]</span> 8 tasks are in the merge queue's batch, 3 wait for the next`];
+  if (s.step >= 3 || c.next) news.push(`<span class="g">[message from desk]</span> 4 tasks merged into main as the first half of a batch of 8: Stats: time to land…, Merging a branch…, Stats tab scrolls…, Tab bar copes…`);
+  if (c.next) news.push(`<span class="g">[message from desk]</span> “A local caller can't claim another sender's mode” merged into main.\n“Shelf rows say which machine” didn't merge (it broke the batch of 8: shelf_row_names_its_machine fails): it's back on the Shelf, and its agent has the reason`);
+  return `<div class="agent"><div class="head">Planning · ~/work/kanna-v4 · main ${c.next ? "c2f7a913" : c.landed ? E[c.landed - 1].x : "a3f2c1d9"}</div><div class="term">${news.join("\n\n")}\n\n<span class="p">&gt;</span> <span class="g">▌</span></div></div>`;
+}
+
+function tabView() {
+  const c = st();
+  const waiting = c.next ? "" : `<div class="group"><div class="gh"><span><b>Next batch</b> · starts when this one has landed or handed back</span><span>${LATER.length} waiting</span></div>${LATER.map((e, i) => `<div class="row" data-sel="${e.id}"><span class="pos">${i + 1}</span><span class="dot queued"></span><div class="t"><span class="n">${esc(e.name)}</span><span class="s">${e.note ? esc(e.note) : "joined while the batch tests"}</span></div><span class="go">Take out</span></div>`).join("")}</div>`;
+  return `<div class="content">${planner()}<div class="docs">${tabs()}
+    <div class="pane" style="flex:0 0 58%"><div class="qlist">
+      <div class="group"><div class="gh"><span><b>Merging</b> into main ${c.next ? "c2f7a913" : c.landed ? E[c.landed - 1].x : "a3f2c1d9"}</span><span>${c.next ? "5 in a batch" : `${8 - c.landed} in a batch, ${LATER.length} waiting`}</span></div>${batch()}</div>
+      ${waiting}
+      <div class="group"><div class="gh"><span><b>Recent</b></span><span>landed or failed</span></div>${recent()}</div>
+    </div></div><div class="divider"></div><div class="pane" style="flex:1">${lower()}</div></div></div>`;
+}
+
+function listView() {
+  return `<div class="shell"><span class="g">~/work/kanna-v4 $</span> kanna task list
+<span class="c">Merging</span>   <span class="g">batch of 8 on main 4e11b08c · finding the one that breaks · testing the first 6 · 4m</span>
+task-94d9  A local caller can't claim another sender's mode   <span class="warn">in the batch</span>  5th · one of 4 it could be · under test
+task-2d6e  Shelf rows say which machine                       <span class="warn">in the batch</span>  6th · one of 4 it could be · under test
+task-54fe  Cloud: a task's VM can't relay forged ops          <span class="warn">in the batch</span>  7th · one of 4 it could be
+task-0a61  Phone: a task in the merge queue says so           <span class="warn">in the batch</span>  8th · one of 4 it could be
+task-be42  A task that's open shows whether it's ready        queued        next batch, 1st · conflicts with "Tab bar copes with more tabs than fit"
+task-c410  Diff viewer folds moved blocks                     queued        next batch, 2nd
+task-51aa  Release notes for 0.9                              queued        next batch, 3rd
+
+<span class="c">Shelf</span>
+task-7535  Ink 2: drawing in the doc panes                    stopped
+
+<span class="g">~/work/kanna-v4 $</span> kanna queue list
+<span class="c">batch-5d21</span>  8 tasks on main a3f2c1d9 · run-62d6fb46 · 1h 02m
+  <span class="bad">✗</span> all 8      e58c3b44  29m  judged: shelf_row_names_its_machine is the batch's
+  <span class="ok">✓</span> first 4    4e11b08c  27m  landed: task-1acf task-39ff task-3cc2 task-a40f
+  <span class="c">●</span> first 6    3be1f07a   4m  testing
+<span class="g">next batch</span>  3 waiting
+
+<span class="g">~/work/kanna-v4 $</span> ▌</div>`;
+}
+
+function culpritView() {
+  return `<div class="shell"><span class="p">&gt;</span> <span class="g">[message from queue-2d6e]</span> Your merge of shelf-machine into main failed.
+
+  It was tested in a batch of 8 on main a3f2c1d9, 6th of them. The batch's tests failed, so the queue
+  searched the batch: the 5 entries ahead of yours passed without it and have landed (main is now
+  c2f7a913), and with yours merged on top (3be1f07a) the tests fail. Nothing else in the batch is
+  held up by this.
+
+  It stopped at judging a failure:
+  shelf_row_names_its_machine fails with the batch and passes on main
+  - tasks::tests::shelf_row_names_its_machine: left "mbp", right "mini", tasks.rs:7120. It fails
+    alone too, and passes on main a3f2c1d9.
+  - 4 other failures fail on main a3f2c1d9 too.
+
+  The tests' log on your merge: .kanna/tmp/queue-2d6e/test.log
+  Merge main into your branch, fix it, rerun the test that failed, commit, then run
+  kanna task merge -m "Shelf rows say which machine" again.
+
+<span class="m">●</span> The queue found my branch breaks shelf_row_names_its_machine. Merging main and reading the log.
+
+<span class="m">●</span> Bash(git merge main)
+  <span class="g">⎿</span>  Merge made by the 'ort' strategy.
+
+<span class="g">✳ Reading .kanna/tmp/queue-2d6e/test.log…</span></div>`;
+}
+
+function phoneView() {
+  const rows = [[E[4], "suspect", "In a batch of 8 · one of 4 it could be"], [E[5], "suspect", "In a batch of 8 · one of 4 it could be"], [E[6], "suspect", "In a batch of 8 · one of 4 it could be"], [E[7], "suspect", "In a batch of 8 · one of 4 it could be"], [LATER[0], "queued", "Next batch, 1st"], [LATER[1], "queued", "Next batch, 2nd"], [LATER[2], "queued", "Next batch, 3rd"]];
+  return `<div class="phonewrap"><div class="phone"><div class="screen"><div class="top">kanna</div><div class="sub">gus-macbook-pro · connected</div>
+    <div class="gh"><span><b>Merging</b> · finding the one that breaks</span><span>testing the first 6 · 4m</span></div>
+    ${rows.map(([e, d, said]) => `<div class="prow"><span class="dot ${d}"></span><div class="t"><div class="n">${esc(e.name)}</div><div class="s">${said}</div></div></div>`).join("")}
+    <div class="gh"><span><b>Landed today</b></span><span>4 in this batch</span></div>
+    ${E.slice(0, 2).map(e => `<div class="prow"><span class="dot landed"></span><div class="t"><div class="n">${esc(e.name)}</div><div class="s">Landed 4m ago</div></div></div>`).join("")}
+  </div></div></div>`;
+}
+
+function statsView() {
+  return `<div class="stats"><h2>Pipelines · merge-queue</h2><p>A run is a batch. Its tasks, and each task's time from <code>kanna task merge</code> to main, are what compare across the revision that turned batches on.</p>
+  <table><tr><th>Revision</th><th>Runs</th><th>Tasks landed</th><th>Tasks a run</th><th>Handed back</th><th>Test runs a task</th><th>In the queue, a task (median)</th><th>Run's time to land</th><th>Sessions</th></tr>
+  <tr><td>r7 · batch = 8</td><td>6</td><td>31</td><td>5.5</td><td>1</td><td>0.29</td><td><span class="ok">41m</span></td><td>44m</td><td>7</td></tr>
+  <tr><td>r6 · one at a time</td><td>33</td><td>32</td><td>1</td><td>1</td><td>1.03</td><td>3h 51m</td><td>38m</td><td>37</td></tr></table>
+  <p style="margin-top:22px">Recent runs</p>
+  <table><tr><th>Run</th><th>Tasks</th><th>Outcome</th><th>Test runs</th><th>Time to land</th><th>Sessions</th></tr>
+  <tr><td>run-62d6fb46 · batch of 8</td><td>8</td><td>5 landed, 1 handed back, 2 to the next batch</td><td>4</td><td>1h 48m</td><td>1</td></tr>
+  <tr><td>run-2c369850 · batch of 3</td><td>3</td><td>3 landed</td><td>1</td><td>34m</td><td>1</td></tr>
+  <tr><td>run-91be07c3 · batch of 8</td><td>8</td><td>8 landed</td><td>1</td><td>31m</td><td>0</td></tr></table></div>`;
+}
+
+function render() {
+  document.querySelectorAll("[data-scene]").forEach(b => b.classList.toggle("on", b.dataset.scene === s.scene));
+  document.getElementById("said").textContent = s.scene === "tab" ? st().said : "";
+  const body = { tab: tabView, list: listView, culprit: culpritView, phone: phoneView, stats: statsView }[s.scene]();
+  const title = { list: "Terminal", culprit: "Shelf rows say which machine" }[s.scene] || "Desk";
+  document.getElementById("stage").innerHTML = `<div class="window"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>${title}</b></span></div><div style="flex:1;display:flex;flex-direction:column;min-height:0">${body}</div></div>`;
+}
+
+document.addEventListener("click", e => {
+  const scene = e.target.closest("[data-scene]");
+  if (scene) { s.scene = scene.dataset.scene; render(); return; }
+  const sel = e.target.closest("[data-sel]");
+  if (sel) { s.sel = sel.dataset.sel; render(); }
+});
+document.getElementById("step").onclick = () => { s.scene = "tab"; s.step = Math.min(STEPS.length - 1, s.step + 1); render(); };
+document.getElementById("back").onclick = () => { s.scene = "tab"; s.step = Math.max(0, s.step - 1); render(); };
+document.getElementById("reset").onclick = () => { s = { scene: "tab", step: 0, sel: "batch" }; render(); };
+document.getElementById("theme").onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "light" ? "" : "light"; };
+addEventListener("hashchange", () => location.reload());
+const hash = location.hash;
+if (hash.includes("picture")) document.body.classList.add("picture");
+if (hash.includes("light")) document.documentElement.dataset.theme = "light";
+for (const scene of ["list", "culprit", "phone", "stats"]) if (hash.includes(scene)) s.scene = scene;
+const at = hash.match(/step=(\d)/);
+if (at) s.step = Math.min(STEPS.length - 1, +at[1] - 1);
+render();
+</script>
+</body>
+</html>

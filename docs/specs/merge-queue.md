@@ -4,6 +4,8 @@ Status: built in the daemon, the CLI and the window's [Merge queue tab](merge-qu
 
 When you tell a ready task's agent to merge, it runs `kanna task merge`. The task leaves the Desk for its repo's merge queue, shown on the window's [Merge queue tab](merge-queue-tab.md), and its agent quits, so you don't wait. The queue takes one entry at a time per repo and runs the repo's merge-queue pipeline on it, in a worktree of its own, starting from main as it is now. If the pipeline ends on a commit that holds both main and the branch, main fast-forwards to it and the task is Done. If it fails, the task goes back to the Shelf and its agent gets the reason. The next entry starts from whatever landed. What the pipeline does (merge, resolve conflicts, test, judge a failure, ask you) is the repo's: `.kanna/pipelines/merge-queue.kojo`, or the [default pipeline](merge-queue-pipeline.md).
 
+Proposed: [merge queue batches](merge-queue-batches.md) tests every waiting entry as one candidate and searches a failure by halves, in place of one entry at a time.
+
 ![The Merge queue tab: one entry's tests running in their terminal and two entries waiting, then the entries that landed or failed lately](merge-queue.png)
 
 ## Contents
