@@ -373,6 +373,22 @@ fn a_phone_reads_and_steers_tasks_on_other_machines_through_its_planner_machine(
     within(15, "a note granted away to go with the first message", || studio.kanna(&["read", &pane]).ok().replace(['\n', '\r'], "").contains("[message from phone] and this"));
 }
 
+#[test]
+fn a_phone_hears_which_machine_has_tasks_working_in_each_project() {
+    let (studio, vm) = (quick("studio"), quick("vm"));
+    pair(&studio, &vm);
+    let (here, there) = (clone(&studio, 0), clone(&vm, 1));
+    let far = agent(&vm);
+    ask(&studio, "projects", json!({ "action": "touch", "folder": here }));
+    ask(&vm, "projects", json!({ "action": "touch", "folder": there }));
+    let repo = phone(&studio, "hello", json!({}))["projects"][0]["repo"].as_str().unwrap().to_string();
+    let rows = |busy: &Value| busy["projects"].as_array().unwrap().iter().filter(|p| p["repo"] == repo.as_str()).cloned().collect::<Vec<_>>();
+    assert_eq!(rows(&phone(&studio, "projects.busy", json!({}))), Vec::<Value>::new(), "nothing busy, nothing listed");
+
+    new_task(&vm, &there, &["Busy", "work 600", "--agent", &far]);
+    within(60, "vm's task to work", || rows(&phone(&studio, "projects.busy", json!({}))) == vec![json!({ "repo": repo, "machine": "vm", "working": 1, "needs": 0 })]);
+}
+
 fn list_in(daemon: &Daemon, repo: &Path, args: &[&str]) -> String {
     let mut all = vec!["task", "list"];
     all.extend(args);

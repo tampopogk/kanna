@@ -250,6 +250,14 @@ async function api(request: Request, url: URL): Promise<Response> {
 		}
 		return json({ status: "pending", expires: link.expires });
 	}
+	if (path === "/v1/link/cancel" && request.method === "POST") {
+		const who = await signed(request, false);
+		if (who instanceof Response) {
+			return who;
+		}
+		const cancelled = await links.cancel(env.DB, who.key);
+		return json({ status: cancelled && !who.account ? "cancelled" : "joined" });
+	}
 	if (path === "/v1/account" && request.method === "GET") {
 		const who = await signed(request, true);
 		if (who instanceof Response) {

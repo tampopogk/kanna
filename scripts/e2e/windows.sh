@@ -87,7 +87,7 @@ windows_tabs_ui() {
   local menus
   menus="$(raw '{"id":1,"cmd":"debug.menu"}')"
   for item in "Split Right" "Split Down" "New Web Pane Right" "New Markdown Pane Below…" "Open URL…" "Back" "Forward" "Home" "Next Pane" \
-              "Previous Pane" "Zoom" "Move Pane to New Window" "Reload" "Close Pane" "New Tab" "Next Tab" "Previous Tab" "Zoom In" "Zoom Out" \
+              "Previous Pane" "Zoom Pane" "Move Pane to New Window" "Reload" "Close Pane" "New Tab" "Next Tab" "Previous Tab" "Zoom In" "Zoom Out" \
               "Actual Size" "New Window" "Close Window" "Move Tab to New Window" "Next Window" "Previous Window" "Undo" "Cut" "Copy" "Paste" \
               "Select All" "New Desk" "Quit $(/usr/libexec/PlistBuddy -c "Print CFBundleName" "${app%/Contents/MacOS/Kanna}/Contents/Info.plist")"; do
     [[ "$menus" == *"\"item\":\"$item\""* ]] || { echo "no menu item \"$item\""; return 1; }
@@ -95,7 +95,7 @@ windows_tabs_ui() {
   [[ "$menus" == *'"item":"Split Right","menu":"Pane","shortcut":"⌘d"'* ]] || { echo "Split Right isn't ⌘D: $menus"; return 1; }
   [[ "$menus" == *'"item":"New Web Pane Right","menu":"New Pane"'* ]] || { echo "New Web Pane Right isn't under New Pane: $menus"; return 1; }
   [[ "$(field items <<<"$menus" | python3 -c 'import json, sys; print(",".join(i["item"] for i in json.load(sys.stdin) if i["menu"] == "Pane"))')" == \
-     "New Pane,Split Right,Split Down,Next Pane,Previous Pane,Zoom,Move Pane to New Window,Close Pane,Open URL…,Back,Forward,Reload,Comments,Home" ]] \
+     "New Pane,Split Right,Split Down,Next Pane,Previous Pane,Zoom Pane,Move Pane to New Window,Close Pane,Open URL…,Back,Forward,Reload,Comments,Home" ]] \
     || { echo "the Pane menu's order: $menus"; return 1; }
   [[ "$menus" == *'"item":"New Desk","menu":"File","shortcut":"⌘n"'* ]] || { echo "New Desk isn't File ⌘N: $menus"; return 1; }
   [[ "$menus" == *'"item":"New Window","menu":"Window","shortcut":""'* ]] || { echo "New Window has a shortcut: $menus"; return 1; }
@@ -301,6 +301,64 @@ tab_drag() {
 }
 tab_ids() { win "$1" tabs | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin)))'; }
 
+scenario tab_overflow M4
+tab_overflow() {
+  start_daemon && start_app || return 1
+  kanna open --window new --name of0 >/dev/null || return 1
+  active_tab() { win win-1 tabs | python3 -c 'import json, sys; print(next(t["id"] for t in json.load(sys.stdin) if t["active"]))'; }
+  bar() { raw "{\"id\":1,\"cmd\":\"debug.tabbar\",\"args\":{\"window\":\"win-1\"${1:-}}}"; }
+  shown() { bar "${1:-}" | python3 -c 'import json, sys
+b = json.load(sys.stdin); active = sys.argv[1]
+t = [t for t in b["tabs"] if t["id"] == active]
+assert b["active"] == active and t and t[0]["full"], (active, b["active"], b["offset"], t)
+assert b["inWindow"], "the + is off the window"' "$(active_tab)"; }
+  bar ',"size":[520,360]' >/dev/null
+  local i
+  for i in $(seq 1 29); do
+    kanna open --window win-1 --name "of$i" --tab >/dev/null || return 1
+    check wait_for 5 shown || { bar; return 1; }
+  done
+  check test "$(win win-1 tabs | count)" == 30 || return 1
+  check python3 -c 'import json, sys
+b = json.loads(sys.argv[1])
+assert b["overflow"] and b["listShown"] and b["fades"] == [True, False], b
+assert len(b["list"]) == 30 and all(t["label"] >= 40 for t in b["tabs"]), b' "$(bar)" || return 1
+  bar ',"wheel":400' >/dev/null
+  check test "$(bar | field offset)" == 0 || return 1
+  local seen="" step
+  for step in $(seq 1 80); do
+    seen="$seen $(bar | python3 -c 'import json, sys; print(" ".join(t["id"] for t in json.load(sys.stdin)["tabs"] if t["full"]))')"
+    [[ "$(bar | python3 -c 'import json, sys; b = json.load(sys.stdin); print(b["offset"] >= b["maxOffset"])')" == True ]] && break
+    bar ',"wheel":-6' >/dev/null
+  done
+  check python3 -c 'import sys; assert len(set(sys.argv[1].split())) == 30, sorted(set(sys.argv[1].split()))' "$seen" || return 1
+  check test "$(bar | field fades)" == '[true, false]' || return 1
+  bar ',"pick":0' >/dev/null
+  check wait_for 5 eval '[[ "$(active_tab)" == "$(win win-1 tabs.0.id)" ]]' || return 1
+  check wait_for 5 shown || { bar; return 1; }
+  check test "$(bar | field fades)" == '[false, true]' || return 1
+  key "cmd+shift+["
+  check wait_for 5 eval '[[ "$(active_tab)" == "$(win win-1 tabs.29.id)" ]]' || return 1
+  check wait_for 5 shown || { bar; return 1; }
+  key "cmd+shift+]"
+  check wait_for 5 shown || { bar; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"tab\":\"$(win win-1 tabs.17.id)\"}}" >/dev/null
+  check wait_for 5 eval '[[ "$(active_tab)" == "$(win win-1 tabs.17.id)" ]]' || return 1
+  check wait_for 5 shown || { bar; return 1; }
+  bar ',"size":[380,360]' >/dev/null
+  check wait_for 5 shown || { bar; return 1; }
+  bar ',"size":[4000,360]' >/dev/null
+  check wait_for 5 shown || { bar; return 1; }
+  check test "$(bar | field overflow)" == False || { bar; return 1; }
+  check test "$(bar | field offset)" == 0 || return 1
+  bar ',"size":[520,360]' >/dev/null
+  local first last
+  first="$(win win-1 tabs.0.id)" last="$(win win-1 tabs.29.id)"
+  drag "{\"tab\":\"$first\",\"to\":{\"tab\":\"$last\"}}"
+  check test "$(win win-1 tabs.29.id)" == "$first" || { echo "$last_drag"; return 1; }
+  check wait_for 5 shown || { bar; return 1; }
+}
+
 scenario chrome_and_drops M4
 chrome_and_drops() {
   start_daemon && start_app || return 1
@@ -486,4 +544,73 @@ about_panel() {
   [[ "$channel" == production ]] || label="$channel $label"
   raw "{\"id\":1,\"cmd\":\"debug.menu\",\"args\":{\"item\":\"About $name\"}}" | grep -q '"ok":true' || { echo "about_panel: About $name didn't run"; return 1; }
   check wait_for 5 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.about\"}" | field lines)" == *"Version $version ($label)"* ]]' || { echo "about_panel: $(raw '{"id":1,"cmd":"debug.about"}')"; return 1; }
+}
+
+scenario window_menu M4
+window_menu() {
+  start_daemon && start_app || return 1
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$1\"${2:-}}}" | field "${3:-minimized}"; }
+  menus="$(raw '{"id":1,"cmd":"debug.menu"}')"
+  order() { field items <<<"$menus" | python3 -c 'import json, sys; print(",".join(i["item"] + " " + i["shortcut"] for i in json.load(sys.stdin) if i["menu"] == sys.argv[1]))' "$1"; }
+  [[ "$(order Window)" == "Minimize ⌘m,Minimize All ⌥⌘m,Zoom ,New Window ,Close Window ⇧⌘w,Move Tab to New Window ,Assign Window to Task ,Free Window ,Next Window ⌘\`,Previous Window ⌘~,Bring All to Front "* ]] \
+    || { echo "window_menu: the Window menu: $(order Window)"; return 1; }
+  [[ "$(order Kanna)" == *"Services ,Hide "*" ⌘h,Hide Others ⌥⌘h,Show All ,Quit "*" ⌘q" ]] || { echo "window_menu: the app menu: $(order Kanna)"; return 1; }
+  [[ "$(order View)" == *"Enter Full Screen ⌃⌘f"* ]] || { echo "window_menu: the View menu: $(order View)"; return 1; }
+  [[ "$(order Edit)" == "Undo ⌘z,Redo ⇧⌘z,Cut ⌘x,Copy ⌘c,Paste ⌘v,Delete ,Select All ⌘a,"* ]] || { echo "window_menu: the Edit menu: $(order Edit)"; return 1; }
+  [[ "$(order Pane)" == *"Zoom Pane ⇧⌘↩"* ]] || { echo "window_menu: the Pane menu: $(order Pane)"; return 1; }
+
+  kanna open --window new --name mini --cmd "$(probe '\033[>1u' x 0)" >/dev/null || return 1
+  check wait_for 5 shows mini READY || return 1
+  raw '{"id":1,"cmd":"debug.key","args":{"pane":"mini","key":"cmd+m","real":true}}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk win-1)" == True ]]' || { echo "window_menu: ⌘M in a terminal didn't minimize its window"; return 1; }
+  shows mini "IN " && { echo "window_menu: ⌘M reached the terminal's program"; kanna read mini; return 1; }
+  raw '{"id":1,"cmd":"debug.reopen"}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk win-1)" == False ]]' || { echo "window_menu: reopening the app (its Dock tile) didn't bring the window back"; return 1; }
+  raw '{"id":1,"cmd":"debug.key","args":{"pane":"mini","key":"cmd+m","real":true}}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk win-1)" == True ]]' || return 1
+  local title; title="$(desk win-1 '' title)"
+  raw "{\"id\":1,\"cmd\":\"debug.menu\",\"args\":{\"item\":\"$title\"}}" | grep -q '"ok":true' || { echo "window_menu: no Window menu entry \"$title\""; return 1; }
+  check wait_for 5 eval '[[ "$(desk win-1)" == False ]]' || { echo "window_menu: the Window menu's entry didn't bring the window back"; return 1; }
+  raw '{"id":1,"cmd":"debug.key","args":{"pane":"mini","key":"x"}}' >/dev/null
+  check wait_for 5 shows mini "IN x" || { echo "window_menu: typing doesn't reach the probe"; kanna read mini; return 1; }
+  shows mini "109" && { echo "window_menu: ⌘M reached the terminal's program"; kanna read mini; return 1; }
+
+  click_tab "$(win win-1 tabs.0.id)" 2
+  for k in x y cmd+z cmd+shift+z cmd+z return; do key "$k"; done
+  check test "$(win win-1 tabs.0.title)" == mini || { echo "window_menu: ⌘Z in a tab's name field didn't undo the typing"; return 1; }
+
+  raw '{"id":1,"cmd":"debug.menu","args":{"item":"Zoom"}}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk win-1 "" windowZoomed)" == True ]]' || { echo "window_menu: Window → Zoom didn't zoom the window"; return 1; }
+  check test "$(win win-1 zoomed)" == None || { echo "window_menu: Window → Zoom zoomed a pane"; return 1; }
+  raw '{"id":1,"cmd":"debug.menu","args":{"item":"Zoom"}}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk win-1 "" windowZoomed)" == False ]]' || return 1
+
+  printf '<title>window_menu</title><p>window_menu WEB</p><script>addEventListener("keydown", e => { if (e.metaKey) { e.preventDefault(); document.title = "took " + e.key } })</script>\n' >"$KANNA_STATE_DIR/window_menu.html"
+  kanna open --window win-1 web --name page --split right "file://$KANNA_STATE_DIR/window_menu.html" >/dev/null || return 1
+  check wait_for 5 eval 'raw "{\"id\":1,\"cmd\":\"debug.web\",\"args\":{\"pane\":\"page\"}}" | grep -q "window_menu WEB"' || return 1
+  raw '{"id":1,"cmd":"debug.click","args":{"pane":"page","at":[4,200]}}' >/dev/null; sleep 0.3
+  check test "$(win win-1 focused)" == page || return 1
+  key cmd+m
+  check wait_for 5 eval '[[ "$(desk win-1)" == True ]]' || { echo "window_menu: ⌘M in a web page that takes ⌘ keys didn't minimize its window"; return 1; }
+  raw '{"id":1,"cmd":"debug.reopen"}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk win-1)" == False ]]' || return 1
+  kanna close page >/dev/null
+
+  raw '{"id":1,"cmd":"desk","args":{"action":"desk","new":true}}' | grep -q '"ok":true' || return 1
+  check wait_for 10 eval '[[ "$(desk d1 "" lead)" == term-* ]]' || { echo "window_menu: no Desk with a planner"; return 1; }
+  local planner; planner="$(desk d1 '' lead)"
+  check wait_for 5 eval '[[ "$(desk d1 "" visible)" == True ]]' || return 1
+  check wait_for 5 eval 'kanna focus "$planner" >/dev/null; [[ "$(dwin d1 key)" == True ]]' || { echo "window_menu: kanna focus didn't bring the Desk in front"; app_view; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"pane\":\"$planner\",\"key\":\"cmd+m\",\"real\":true}}" >/dev/null
+  check wait_for 5 eval '[[ "$(desk d1)" == True ]]' || { echo "window_menu: ⌘M on a Desk didn't minimize it"; return 1; }
+  check test "$(desk win-1)" == False || { echo "window_menu: ⌘M on the Desk minimized the free window"; return 1; }
+  real_key 'cmd+`'; check test "$(desk d1)" == True || { echo "window_menu: Next Window brought back the minimized Desk"; return 1; }
+  title="$(desk d1 '' title)"
+  raw "{\"id\":1,\"cmd\":\"debug.menu\",\"args\":{\"item\":\"$title\"}}" | grep -q '"ok":true' || { echo "window_menu: no Window menu entry \"$title\""; return 1; }
+  check wait_for 5 eval '[[ "$(desk d1)" == False ]]' || { echo "window_menu: the Window menu's entry didn't bring the Desk back"; return 1; }
+  raw '{"id":1,"cmd":"debug.menu","args":{"item":"Minimize All"}}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk d1)" == True && "$(desk win-1)" == True ]]' || { echo "window_menu: Minimize All left a window"; return 1; }
+  raw '{"id":1,"cmd":"debug.reopen"}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk d1)" == False || "$(desk win-1)" == False ]]' || { echo "window_menu: reopening the app brought no window back"; return 1; }
+  check test "$(app_view | field windows | count)" == 2 || { echo "window_menu: reopening the app opened a window"; return 1; }
 }

@@ -1,6 +1,6 @@
 # Pipeline metrics
 
-**Status:** built · **Tests:** `usage.rs`, `pipelines.rs`, `runs.rs`, `StatsFormatTests`, e2e `pipeline_stats` · **Mockup:** [`references/mockups/pipeline.html`](../../references/mockups/pipeline.html) (Runs compared; `#light`) · **Part of:** [software factory §5](software-factory.md#5-metrics) · **Builds on:** [Stats](stats.md), [code quality metrics](code-quality-metrics.md)
+**Status:** built · **Tests:** `usage.rs`, `pipelines.rs`, `runs.rs`, `queue.rs`, `stats.rs`, `StatsFormatTests`, e2e `pipeline_stats` · **Mockup:** [`references/mockups/pipeline.html`](../../references/mockups/pipeline.html) (Runs compared; `#light`) · **Part of:** [software factory §5](software-factory.md#5-metrics) · **Builds on:** [Stats](stats.md), [code quality metrics](code-quality-metrics.md)
 
 Every visit of a run keeps what it cost and what it changed. The Stats tab's **Pipelines** section and `kanna stats pipelines` compare runs by pipeline and revision, so a changed arrow or prompt shows as a new line.
 
@@ -62,7 +62,7 @@ flowchart LR
 
 | Number | Is |
 |---|---|
-| time to land | started to the merge that brought the run's last commit to main; none until it merges |
+| time to land | from the run's start to main moving to the merge that brought the run's last commit; none until it lands |
 | time to hand back | started to handed back |
 | active time | the sum of the visits, less what they waited |
 | sessions, turns, tools, tokens, cost, commits, files, lines | sums over the visits; a file changed by two visits counts twice |
@@ -71,7 +71,17 @@ flowchart LR
 | outcome | `landed`, `handed back`, `stopped` (why), `stuck` |
 
 - **Tokens** in a headline are in, written and out. Cache reads re-read the same context each turn and would swamp them, so they stay in the JSON.
-- **Landed:** a stats request's worker takes each handed-back run with commits and finds the first of main's first-parent commits holding its tip, then keeps it as `landing` and `landedAt` on the run. A run with no commits never lands.
+- **Landed:** `landing` is the first of main's first-parent commits holding the run's tip, and `landedAt` is when main moved to it, not when that commit was written. A merge-queue run's merge commit is written in its `merge` stage, seconds after the run starts, and main moves to it only after the tests, so the commit's date would give every such run a time to land of about 0. `landedBy` says where the time came from:
+
+  | `landedBy` | The time is | When |
+  |---|---|---|
+  | `queue` | the merge queue's `endedAt`, the moment it moved main | the queue writes it on its own run as it lands it; for any other run, a stats request's worker finds the landed queue row whose merge (`tested` or `landed`) is the run's landing |
+  | `reflog` | the first entry of main's reflog that holds the landing | the landing was merged by hand, with no queue row |
+  | `commit` | the landing's commit date | main's reflog doesn't reach back to it |
+
+  - **What git can't say:** a commit carries when it was written, never when a branch moved to it. Only the reflog has that, and it is local to one clone: it says when this machine's main moved, so a landing pulled from elsewhere is placed at the pull, and entries expire (90 days by default). A reflog whose first entry already holds the landing (a fresh clone) says nothing, so the commit's date stands.
+  - **A run with no commits never lands,** and one that hasn't landed is looked for again at each stats request. A run placed before `landedBy` existed is placed once more, which corrects the rows that took the commit's date.
+- **It starts at the run's start,** not the task's: the numbers compare pipelines, so each run is timed by itself (the user, 15 Dec 2026). For a feature run that is the build, the review, your own review and the merge queue. A merge-queue run starts when the queue takes the task, so its time to land is its merge and tests, not the work that came before or the wait in the queue. The summary's note and Recent runs say so.
 - **Why land, not hand back:** the mockup and the task compare time to land, and the join to quality needs the merge anyway. It does include how long you took to review, so `timeToHandBack` is kept beside it for the pipeline's own speed.
 
 ## 3. Quality columns
@@ -106,6 +116,7 @@ Runs started in the window group by pipeline and revision hash. A revision's num
 
 - `usage.rs`: `tests/fixtures/sessions/{claude,codex}.jsonl`, real sessions from `tools/agent-harness` against its mock, trimmed to the lines read: a message counted once, the agent's cost, Codex's cached out of in, only what came after `since`, a session found by ID, subagents added.
 - `pipelines.rs`: a run's sums, interventions and rework; revisions; the landing; the quality join with unknown kept apart from zero; grouping, medians and hues; the section's cells.
+- `queue.rs`: a queue run whose merge was written as it started lands 1500s later and shows 1500s, not 0. `stats.rs`: a hand merge is placed by main's reflog, a queue row's time wins over it, a row placed by its commit's date is placed again, and a clone's reflog places nothing.
 - `runs.rs`: findings and failing tests. `tasks.rs`: pricing. The CLI: `stats pipelines` and its printer. `StatsFormatTests`: a run's place in its window.
 - e2e `pipeline_stats` on a private instance: two runs each of two pipelines with the mock agent, whose session files the fixture writes. Three merge, and a `Fixes:` trailer names the first. `kanna stats pipelines --json`, its text and `kanna run show --json` against the expected numbers, then the app's table, charts, recent runs and machines, a pipeline hidden, Table view and 90 days, with snapshots in dark and light (`target/e2e-kanna/pipeline_stats-*.png`).
 

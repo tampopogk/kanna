@@ -64,6 +64,12 @@ extension AppController {
             if let title = args["item"]?.string { try choose(menuItem: title) }
             return ["items": .array(menuItems)]
         }
+        commands["debug.reopen"] = { _ in
+            let reopen = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+                                                targetDescriptor: .currentProcess(), returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            _ = try reopen.sendEvent(options: [.noReply], timeout: 5)
+            return [:]
+        }
         commands["debug.about"] = { _ in
             func lines(_ view: NSView) -> [String] { ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(lines) }
             let shown = NSApp.windows.filter(\.isVisible).compactMap { $0.contentView.map(lines) }
@@ -160,6 +166,28 @@ extension AppController {
             }
             return ["name": links.name.map { .string($0) } ?? .null, "links": .array(remotes)]
         }
+        commands["debug.tabbar"] = { [weak self] args in
+            guard let self else { return [:] }
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id] else { throw KannaError("not_found", "no window \"\(id)\"") }
+            if case .array(let size)? = args["size"], size.count == 2, let width = size[0].number, let height = size[1].number {
+                controller.window.setContentSize(NSSize(width: width, height: height))
+                controller.window.layoutIfNeeded()
+            }
+            let bar = controller.tabBar
+            if let lines = args["wheel"]?.number, let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 0, wheel2: Int32(lines), wheel3: 0).flatMap(NSEvent.init(cgEvent:)) {
+                bar.scrollWheel(with: event)
+            }
+            if let pick = args["pick"]?.number { bar.pickFromList(Int(pick)) }
+            let shape = bar.shape
+            let hidden = shape.hidden(at: bar.offset)
+            let frame = bar.convert(bar.bounds, to: nil)
+            return ["width": .number(Double(bar.bounds.width)), "offset": .number(Double(bar.offset)), "maxOffset": .number(Double(shape.maxOffset)), "overflow": .bool(shape.overflow),
+                    "viewport": [.number(Double(shape.start)), .number(Double(shape.start + shape.viewport))], "fades": [.bool(hidden.left), .bool(hidden.right)],
+                    "active": bar.activeTab.map { .string($0) } ?? .null, "list": .array(bar.listTitles.map { .string($0) }), "listShown": .bool(bar.listCenter != nil),
+                    "plus": [.number(Double(bar.plusCenter.x)), .number(Double(bar.plusCenter.y))], "inWindow": .bool(controller.window.contentView.map { $0.bounds.contains(NSPoint(x: frame.minX + bar.plusCenter.x, y: frame.minY + bar.plusCenter.y)) } ?? false),
+                    "tabs": .array(bar.visibleTabs.map { ["id": .string($0.id), "x": .number(Double($0.frame.minX)), "width": .number(Double($0.frame.width)), "label": .number(Double($0.label)), "full": .bool($0.full)] })]
+        }
         commands["debug.desk"] = { [weak self] args in
             guard let self else { return [:] }
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
@@ -188,6 +216,7 @@ extension AppController {
             return ["desk": .bool(controller.desk), "empty": .bool(controller.emptyDesk), "tasks": .array(tasks), "active": controller.active.map { .string($0) } ?? .null,
                     "strip": .bool(!controller.deskStrip.isHidden), "page": .bool(!controller.deskView.isHidden), "title": .string(controller.window.title),
                     "minimized": .bool(controller.window.isMiniaturized),
+                    "windowZoomed": .bool(controller.window.isZoomed), "visible": .bool(controller.window.isVisible),
                     "header": controller.agentHeader.isHidden ? .null : .string(controller.agentHeader.text),
                     "shelf": .array(controller.shelf.map { .string($0.id) }), "agents": .array(controller.shelf.map { $0.agent.map { .string($0) } ?? .null }), "running": .number(Double(controller.running)),
                     "waiting": .string(controller.deskStrip.waitingText), "stripLayout": controller.deskStrip.geometry, "note": .string(controller.note), "noteShown": .bool(controller.deskView.noteShown), "cheer": .string(controller.cheer),
@@ -214,7 +243,7 @@ extension AppController {
                          "open": .bool(controller.schedulesPage.isOpen(row.id)), "runs": .bool(controller.schedulesPage.enabled("\(row.id):run")),
                          "firings": .array(row.firings.map { ["at": .string($0.at), "state": .string($0.state), "shown": .string($0.stateText), "note": .string($0.note)] })]
                     }),
-                    "machinesPage": .bool(!controller.machinesPage.isHidden), "cloud": controller.machinesPage.cloudShown.map { ["text": .string($0.text), "button": $0.button.map { .string($0) } ?? .null, "second": $0.second.map { .string($0) } ?? .null, "devices": .array(controller.machinesPage.cloudListed.map { .string($0) }), "notice": controller.machinesPage.cloudNotice.map { .string($0) } ?? .null] } ?? .null, "machines": .array(controller.machinesPage.machines.map { ["name": .string($0.name), "detail": .string($0.detail), "path": .string($0.path), "note": .string($0.note), "tip": .string($0.explanation)] }),
+                    "machinesPage": .bool(!controller.machinesPage.isHidden), "cloud": controller.machinesPage.cloudShown.map { ["text": .string($0.text), "page": cloudLinking.map { .string($0.page.absoluteString) } ?? .null, "button": $0.button.map { .string($0) } ?? .null, "second": $0.second.map { .string($0) } ?? .null, "third": $0.third.map { .string($0) } ?? .null, "devices": .array(controller.machinesPage.cloudListed.map { .string($0) }), "notice": controller.machinesPage.cloudNotice.map { .string($0) } ?? .null] } ?? .null, "machines": .array(controller.machinesPage.machines.map { ["name": .string($0.name), "detail": .string($0.detail), "path": .string($0.path), "note": .string($0.note), "tip": .string($0.explanation)] }),
                     "headerTip": controller.agentHeader.toolTip.map { .string($0) } ?? .null, "places": .array(controller.deskTasks.map { $0.place.map { .string($0) } ?? .null }), "window": window(id) ?? .null, "scroll": scrolled, "search": search, "times": page.times, "rows": page.deskRows,
                     "responder": .string(controller.window.firstResponder.map { String(describing: type(of: $0)) } ?? ""),
                     "keyboard": Self.paneHolding(controller.window.firstResponder).map { .string($0) } ?? .null,
@@ -625,6 +654,11 @@ extension AppController {
             guard let controller = controllers[id], let spot = controller.deskView.shelfLogs.first(where: { $0.task == task }) else { throw KannaError("not_found", "\(task) has no Log on \(id)'s Shelf") }
             window = controller.window
             point = spot.center
+        } else if let control = args["cloud"]?.string {
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id], let spot = controller.machinesPage.center(ofCloud: control) else { throw KannaError("not_found", "no Kanna Cloud \(control) on \(id)'s Machines page") }
+            window = controller.window
+            point = spot
         } else if let page = args["page"]?.string {
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
             guard let controller = controllers[id], let spot = controller.tabBar.pageItems.first(where: { $0.title == page }) else { throw KannaError("not_found", "no \(page) tab on \(id)") }
@@ -645,7 +679,7 @@ extension AppController {
         } else {
             let id = args["tab"]?.string ?? ""
             guard let state = windowOf(tab: id), let controller = state["id"]?.string.flatMap({ controllers[$0] }),
-                  let center = controller.tabBar.center(of: id) else { throw KannaError("not_found", "no tab \"\(id)\" on screen") }
+                  let center = { controller.tabBar.reveal(id); return controller.tabBar.center(of: id) }() else { throw KannaError("not_found", "no tab \"\(id)\" on screen") }
             window = controller.window
             point = center
         }
@@ -707,10 +741,21 @@ extension AppController {
     }
 
     private func wheel(_ args: JSON) async throws -> [String: JSON] {
+        if let tile = args["statsTable"]?.string {
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id], let point = controller.statsPage.tableSpot(tile) else { throw KannaError("not_found", "no table \(tile) in \(id)'s Stats") }
+            let before = controller.statsPage.top
+            try await sendWheel(args, at: point, in: controller.window)
+            return ["before": .number(Double(before)), "scroll": .number(Double(controller.statsPage.top)), "side": .number(Double(controller.statsPage.tableLeft(tile) ?? 0))]
+        }
         let id = try resolve(args["pane"]?.string ?? focusedPane ?? "")
         guard let view = panes.keyView(id), let window = view.window else { throw KannaError("wrong_type", "pane is not on screen") }
         let area = view.visibleRect.intersection(view.bounds)
-        let point = view.convert(NSPoint(x: area.midX, y: area.midY), to: nil)
+        try await sendWheel(args, at: view.convert(NSPoint(x: area.midX, y: area.midY), to: nil), in: window)
+        return ["scroll": .number(Double(contents.markdown(id)?.scrollTop ?? 0))]
+    }
+
+    private func sendWheel(_ args: JSON, at point: NSPoint, in window: NSWindow) async throws {
         let height = NSScreen.screens.first?.frame.height ?? 0
         let across = Int32(args["delta_x"]?.number ?? 0)
         let delta = Int32(args["delta"]?.number ?? (across == 0 ? -40 : 0))
@@ -724,7 +769,6 @@ extension AppController {
             window.sendEvent(event)
             try await Task.sleep(for: .milliseconds(pause))
         }
-        return ["scroll": .number(Double(contents.markdown(id)?.scrollTop ?? 0))]
     }
 
     private func pinch(_ args: JSON) async throws -> [String: JSON] {

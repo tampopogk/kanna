@@ -46,7 +46,7 @@ pub type OnEnd = Box<dyn Fn(&str, Result<String, String>)>;
 
 pub type OnTell = Box<dyn Fn(&str, &str)>;
 
-pub type OnEntries = Box<dyn Fn(&str) -> Vec<Merging>>;
+pub type OnEntries = Box<dyn Fn(&str) -> Vec<Entered>>;
 
 pub type OnLeft = Box<dyn Fn(&str, &str, &str, &Ended)>;
 
@@ -62,7 +62,7 @@ pub struct Place {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Merging {
+pub struct Entered {
     pub id: String,
     pub name: String,
     pub head: String,
@@ -81,7 +81,7 @@ pub struct EntryAt {
 }
 
 impl EntryAt {
-    fn of(entry: &Merging, stage: &str, base: &str) -> EntryAt {
+    fn of(entry: &Entered, stage: &str, base: &str) -> EntryAt {
         EntryAt { id: entry.id.clone(), name: entry.name.clone(), text: entry.text.clone(), stage: stage.to_string(), base: base.to_string(), vars: entry.env.keys().cloned().collect() }
     }
 
@@ -3122,7 +3122,7 @@ impl Runs {
         self.pump(id);
     }
 
-    fn next_entry(&self, id: &str, worker: &Path) -> (Option<Merging>, bool) {
+    fn next_entry(&self, id: &str, worker: &Path) -> (Option<Entered>, bool) {
         let entries = self.on_entries.borrow().as_ref().map(|entries| entries(id)).unwrap_or_default();
         let empty = entries.is_empty();
         (entries.into_iter().find(|e| git(worker, &["merge-base", "--is-ancestor", &e.head, "HEAD"]).is_err()), empty)
@@ -3301,7 +3301,7 @@ impl Runs {
         let left: Vec<Item> = parts.iter().filter(|p| !joined.contains(&p.name)).cloned().collect();
         let (verdict, feedback, conflicts) = match &result {
             Ok(Joined { conflict: Some((part, files)), .. }) => {
-                let text = format!("Merging {from} · {part} into {} conflicts in:\n\n{}\n\nThe merge is left in progress in the run's worktree: resolve those files and commit the merge.", row.branch, files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"));
+                let text = format!("Entered {from} · {part} into {} conflicts in:\n\n{}\n\nThe merge is left in progress in the run's worktree: resolve those files and commit the merge.", row.branch, files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"));
                 (Verdict::Fail, text, files.clone())
             }
             Ok(_) => (Verdict::Pass, format!("joined {}", if joined.is_empty() { "nothing".to_string() } else { joined.join(", ") }), vec![]),

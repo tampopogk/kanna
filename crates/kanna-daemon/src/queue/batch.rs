@@ -1,7 +1,7 @@
 use super::settle::{self, Outcome, Tried};
 use super::*;
 use crate::db::{BatchRow, TestRow};
-use crate::runs::{Ended, Merging, BASE};
+use crate::runs::{Ended, Entered, BASE};
 
 pub const BASE_VAR: &str = "KANNA_MERGE_BASE";
 
@@ -304,12 +304,8 @@ pub fn line(row: &QueueRow) -> f64 {
     row.doc.get("line").and_then(Value::as_f64).unwrap_or(row.queued_at)
 }
 
-pub fn pipeline_at(repo: &Path, base: &str) -> Option<String> {
-    git(repo, &["show", &format!("{base}:.kanna/pipelines/{PIPELINE}.kojo")]).ok().or_else(|| test_command(repo).map(|_| DEFAULT_PIPELINE.to_string()))
-}
-
-pub fn batch_size(repo: &Path, base: &str) -> Option<u32> {
-    kanna_pipe::parse(&pipeline_at(repo, base)?).ok()?.batch.map(|b| b.size)
+pub fn batch_size(pipeline: &str) -> Option<u32> {
+    kanna_pipe::parse(pipeline).ok()?.batch.map(|b| b.size)
 }
 
 fn is_ancestor(repo: &Path, a: &str, b: &str) -> bool {
@@ -418,8 +414,16 @@ impl Queue {
         };
         let worktree = PathBuf::from(&worker);
         (batch.worker, batch.branch) = (worker.clone(), branch.clone());
-        let Some((pipeline, shown)) = pipeline_text(&worktree, &repo) else {
-            return self.fail_batch(batch, "this repo has no tests for the merge queue any more: set merge.test, or write .kanna/pipelines/merge-queue.kojo");
+        let Some(first) = batch.members.iter().find(|m| m.live()).cloned() else { return self.finish_batch(batch) };
+        let merging = match Merging::of(&repo, &batch.now, &first.head) {
+            Ok(merging) => merging,
+            Err(error) => {
+                let why = format!("can't merge its first entry into {} to read its pipeline: {error}", self.main_name(&batch));
+                return self.fail_batch(batch, &why);
+            }
+        };
+        let Some((pipeline, shown)) = merging.pipeline() else {
+            return self.fail_batch(batch, &format!("this repo has no tests for the merge queue any more: set merge.test, or write {PIPELINE_FILE}"));
         };
         if let Ok(parsed) = kanna_pipe::parse(&pipeline) {
             batch.settle = parsed.settle().map(|s| s.name.clone());
@@ -431,13 +435,13 @@ impl Queue {
         batch.labels = labels(&pipeline);
         (batch.settling, batch.pending, batch.done, batch.over, batch.recorded, batch.choice) = (false, false, false, None, 0, None);
         (batch.stage, batch.label, batch.needs, batch.told, batch.waits) = (None, None, None, None, None);
-        let mut prompts = prompts(&worktree);
+        let mut prompts = merging.prompts();
         prompts.entry(RESOLVE_PROMPT.to_string()).or_insert_with(|| fill_batch(BATCH_RESOLVE_TEXT, &batch.main, &batch.now, &branch));
         prompts.entry(PROMPT.to_string()).or_insert_with(|| fill_batch(BATCH_JUDGE_TEXT, &batch.main, &batch.now, &branch));
         let candidate = batch.candidate();
         self.set_up(&batch, &candidate);
         let mut env = BTreeMap::from([(BASE_VAR.to_string(), batch.now.clone()), (ENTRIES_VAR.to_string(), worktree.join(ENTRIES_FILE).to_string_lossy().into_owned()), (BATCH_VAR.to_string(), batch.id.clone())]);
-        if let Some(command) = test_command(&repo) {
+        if let Some(command) = merging.merge_test() {
             env.insert(TEST_VAR.to_string(), command);
         }
         self.write_entries(&batch);
@@ -534,7 +538,7 @@ impl Queue {
         }
     }
 
-    pub(super) fn batch_entries(&self, run: &str) -> Vec<Merging> {
+    pub(super) fn batch_entries(&self, run: &str) -> Vec<Entered> {
         let Some(batch) = self.batch_of_run(run) else { return vec![] };
         let candidate = batch.candidate();
         let count = batch.members.iter().filter(|m| m.state != OUT).count();
@@ -550,7 +554,7 @@ impl Queue {
                 };
                 let text = format!("The entry: \"{}\", branch `{}` at {} (in `$KANNA_MERGE_HEAD`), the {} of {count} in this batch. It merges onto {onto}; the worktree is there now. Its merge message is in `$KANNA_MERGE_MESSAGE`.", m.name, m.branch, short(&m.head), ordinal(batch.place(&m.queue)));
                 let env = BTreeMap::from([(HEAD_VAR.to_string(), m.head.clone()), (MESSAGE_VAR.to_string(), m.message.clone()), (TASK_VAR.to_string(), m.task.clone()), (BRANCH_VAR.to_string(), m.branch.clone()), (NAME_VAR.to_string(), m.name.clone())]);
-                Merging { id: m.queue.clone(), name: m.branch.clone(), head: m.head.clone(), text, env }
+                Entered { id: m.queue.clone(), name: m.branch.clone(), head: m.head.clone(), text, env }
             })
             .collect()
     }

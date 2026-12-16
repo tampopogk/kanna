@@ -17,6 +17,7 @@ final class FixtureBackend: Backend {
     private let emptyQuiz: Bool
     private let writerFails: Bool
     private var unseen: Set<String> = []
+    private var crowded = 0
     private let slowDial = UserDefaults.standard.bool(forKey: "slowDial")
     private let outdated = UserDefaults.standard.bool(forKey: "outdated")
     private var slowAnswer = UserDefaults.standard.bool(forKey: "slowAnswer")
@@ -36,6 +37,11 @@ final class FixtureBackend: Backend {
         busy = planner == "busy"
         statuses = ["kanna": planner == "busy" ? "elsewhere" : "idle", "kmux": "not_running"]
         let defaults = UserDefaults.standard
+        crowded = defaults.integer(forKey: "projects")
+        for project in Self.crowd {
+            planners[project.repo] = project.planner
+            statuses[project.repo] = project.status
+        }
         down = defaults.bool(forKey: "gone")
         writerSeconds = defaults.bool(forKey: "slowWriter") ? nil : defaults.bool(forKey: "writerFails") ? 8 : 3
         emptyQuiz = defaults.bool(forKey: "emptyQuiz")
@@ -57,14 +63,38 @@ final class FixtureBackend: Backend {
         return Self.machine
     }
 
+    private static let projectNames = Dictionary(uniqueKeysWithValues: crowd.map { ($0.repo, $0.name) })
+
     private static let names = ["studio", "mbp", "dev-1", "tests-1", "pi"]
 
     private static func reach(_ name: String) -> Reach { Reach(name: name, key: "key-\(name)", addrs: []) }
 
+    static let crowd: [(repo: String, name: String, planner: String, status: String)] = [
+        ("pencilword", "pencilword", "studio", "working"),
+        ("tabo", "tabo", "studio", "asks"),
+        ("tampopomyoko-stay", "tampopomyoko-stay", "mbp", "idle"),
+        ("kanji-kongbu", "kanji-kongbu", "studio", "idle"),
+        ("kanna-mbp", "kanna", "mbp", "idle"),
+        ("tampopomyoko-stay-booking-site-for-the-summer", "tampopomyoko-stay-booking-site-for-the-summer", "studio", "idle"),
+        ("dotfiles", "dotfiles", "mbp", "idle"),
+        ("homelab", "homelab", "studio", "idle"),
+        ("r720-ansible", "r720-ansible", "studio", "not_running"),
+        ("recipes", "recipes", "mbp", "idle"),
+        ("sumi", "sumi", "studio", "idle"),
+        ("notes", "notes", "mbp", "idle"),
+        ("blog", "blog", "studio", "not_running"),
+        ("photo-sort", "photo-sort", "studio", "idle"),
+        ("ledger", "ledger", "mbp", "idle"),
+        ("kmux-themes", "kmux-themes", "studio", "idle"),
+        ("garden-log", "garden-log", "mbp", "not_running"),
+        ("tiny-term", "tiny-term", "studio", "idle"),
+    ]
+
     private func helloNow() -> Hello {
-        let projects = ["kanna", "kmux"].map { repo -> Project in
+        let names = Self.projectNames
+        let projects = (["kanna", "kmux"] + Self.crowd.prefix(max(0, crowded - 2)).map(\.repo)).map { repo -> Project in
             let planner = planners[repo] ?? "studio"
-            return Project(repo: repo, name: repo, planner: planner, plannerKey: "key-\(planner)", status: planner == linked ? statuses[repo] ?? "idle" : nil, since: Date().timeIntervalSince1970)
+            return Project(repo: repo, name: names[repo] ?? repo, planner: planner, plannerKey: "key-\(planner)", status: planner == linked ? statuses[repo] ?? "idle" : nil, since: Date().timeIntervalSince1970)
         }
         return Hello(name: linked, key: "key-\(linked)", addrs: [], projects: projects, machines: Self.names.map(Self.reach))
     }
@@ -258,8 +288,8 @@ final class FixtureBackend: Backend {
         return item
     }
 
-    private static func task(_ name: String, _ status: String, desk: String? = nil, machine: String? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil) -> ShelfTask {
-        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message)
+    private static func task(_ name: String, _ status: String, desk: String? = nil, machine: String? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil, queue: QueueSpot? = nil, failed: String? = nil) -> ShelfTask {
+        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message, queue: queue, failed: failed)
     }
 
     private var shelf = ShelfPage(tasks: [
@@ -268,6 +298,9 @@ final class FixtureBackend: Backend {
         task("Restore task tabs", "idle", desk: "mbp", machine: "mbp", ago: 120, message: "Bring a task's tabs back in their order after a relaunch."),
         task("Fix the page_comments pinch", "idle", desk: "mbp", machine: "mbp", ago: 180, message: "A pinch over a comment shouldn't zoom the page's comments away."),
         task("Shelf trailing edge", "working", desk: "mbp", machine: "mbp", ago: 1, message: "The Shelf's last row is cut off at some widths."),
+        task("Stats in local time", "merging", machine: "studio", ago: 3, branch: "stats-timezone", message: "Show the Stats tab's days in the viewer's timezone.", queue: QueueSpot(stage: "testing", position: 1)),
+        task("Phone status bar", "merging", machine: "studio", ago: 1, branch: "phone-status-bar", message: "Tapping the status bar goes to the top of the chat.", queue: QueueSpot(stage: "queued", position: 2, after: "Stats in local time")),
+        task("Quiz score badge", "failed", machine: "dev-1", ago: 25, branch: "quiz-badge", message: "Show the round's score on the Quiz tab.", failed: "test failed: quiz_rounds"),
         task("Polish project search", "working", machine: "studio", ago: 4, branch: "project-search", message: "Rank a project's exact name above a fuzzy match."),
         task("Agent prompts setting", "idle", machine: "dev-1", after: "Task events", message: "Let a project set the prompts its agents start with."),
         task("Pane titles in tooltips", "stale", machine: "dev-1", after: "Restore task tabs", message: "Show a pane's whole title in its tab's tooltip."),
@@ -275,7 +308,7 @@ final class FixtureBackend: Backend {
         task("Native diff viewer", "waiting", message: "Show a task's branch diff in a tab, side by side, with comments like doc markup."),
         task("Check tab restoration", "blocked", agent: "codex", after: "Restore task tabs", message: "Reopen a project after a crash and check every tab comes back in its place, with its scroll and zoom."),
         task("Schedule history page", "waiting", message: "A page with every schedule's firings and replies, and an export of them."),
-    ], desks: [Desk(machine: "studio", open: true), Desk(machine: "mbp", open: false)], done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"])
+    ], desks: [Desk(machine: "studio", open: true), Desk(machine: "mbp", open: false)], done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"], landed: ["Schedules tab", "Task events"])
 
     private var threads: [String: [ThreadLine]] = [
         "Keep terminal output": [
@@ -292,6 +325,18 @@ final class FixtureBackend: Backend {
 
     private func speak(_ task: String, _ kind: String, _ doc: Doc) {
         spoken[task, default: []].append(Item(seq: (spoken[task]?.count ?? 0) + 1, at: Date().timeIntervalSince1970, kind: kind, doc: doc))
+    }
+
+    func busy() async throws -> BusyPage {
+        let known = Set(helloNow().projects.map(\.repo))
+        return BusyPage(projects: [
+            Busy(repo: "kanna", machine: "studio", working: 2, needs: 0),
+            Busy(repo: "kanna", machine: "mbp", working: 0, needs: 1),
+            Busy(repo: "pencilword", machine: "studio", working: 1, needs: 0),
+            Busy(repo: "tampopomyoko-stay", machine: "mbp", working: 0, needs: 1),
+            Busy(repo: "tampopomyoko-stay-booking-site-for-the-summer", machine: "studio", working: 1, needs: 0),
+            Busy(repo: "homelab", machine: "r720-1", working: 1, needs: 0),
+        ].filter { known.contains($0.repo) })
     }
 
     func tasks(repo: String) async throws -> ShelfPage {

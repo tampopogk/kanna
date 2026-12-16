@@ -49,6 +49,8 @@ final class Store {
     var repos: [Repo] = []
     var currentID = UserDefaults.standard.string(forKey: "repo") ?? ""
     var showRepos = false
+    var busy: [String: [Busy]] = [:]
+    var recent = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
     var showChipPop = false
     var wrapByDefault = true
     var fullLine: Int?
@@ -101,6 +103,7 @@ final class Store {
         self.fixture = fixture
         cloud = fixture ? nil : Cloud.configured.map { service in Cloud(service: service) { [weak backend] in backend?.phoneName ?? "iPhone" } }
         keep = Keep(memory: fixture)
+        if fixture { recent = [] }
         paired = backend.paired != nil
         backend.onNotice = { [weak self] in self?.notice($0) }
         backend.onLost = { [weak self] in self?.lost() }
@@ -586,6 +589,7 @@ final class Store {
         let shelf = shelves[id]
         repos[index].desks = shelf?.desks ?? []
         repos[index].done = shelf?.done ?? []
+        repos[index].landed = shelf?.landed ?? []
         repos[index].tasks = (shelf?.tasks ?? []).map { work($0, repo: id, machine: repos[index].plannerMachine) }
         repos[index].map = maps[id]?.subsystems ?? []
         let page = roundPages[id]
@@ -605,6 +609,8 @@ final class Store {
         item.branch = task.branch
         item.firstMessage = page?.task.message ?? task.message
         item.unreachable = task.unreachable == true
+        item.queue = task.queue
+        item.failed = task.failed
         item.picking = picking.contains(task.id)
         var thread: [Message] = (page?.thread ?? []).enumerated().map { index, line in
             let time = Self.clock.string(from: Date(timeIntervalSince1970: line.at))
@@ -650,7 +656,7 @@ final class Store {
     private static func receipt(_ line: ThreadLine, _ status: Status) -> Receipt {
         if line.read != nil { return .read }
         switch status {
-        case .waiting, .blocked, .stopped, .ready, .conflicts, .stale: return .waitingStart
+        case .waiting, .blocked, .stopped, .ready, .conflicts, .stale, .failed: return .waitingStart
         case .working, .needs: return .waitingTurn
         default: return .sent
         }
@@ -987,10 +993,35 @@ final class Store {
         flush()
     }
 
+    static let keptRecent = 20
+
+    func refreshBusy() {
+        guard linked != nil else { return }
+        Task { if let page = try? await backend.busy() { busy = Dictionary(grouping: page.projects, by: \.repo) } }
+    }
+
+    func needsYou(_ repo: Repo) -> Bool {
+        repo.planner == .asks || repo.planner == .blocked || busy[repo.id, default: []].contains { $0.needs > 0 }
+    }
+
+    private func working(_ repo: Repo) -> Bool {
+        if case .working = repo.planner { return true }
+        return busy[repo.id, default: []].contains { $0.working > 0 }
+    }
+
+    var reposByUse: [Repo] {
+        let opened = ([currentID] + recent).reduce(into: [String]()) { ids, id in if !ids.contains(id) { ids.append(id) } }.compactMap { id in repos.first { $0.id == id } }
+        let rest = repos.filter { repo in !opened.contains { $0.id == repo.id } }
+        let rank = { (repo: Repo) in self.needsYou(repo) ? 0 : self.working(repo) ? 1 : 2 }
+        return opened + rest.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
     func selectRepo(_ id: String) {
         if id != currentID { closeRound() }
         currentID = id
         UserDefaults.standard.set(id, forKey: "repo")
+        recent = Array(([id] + recent.filter { old in old != id && repos.contains { $0.id == old } }).prefix(Self.keptRecent))
+        UserDefaults.standard.set(recent, forKey: "recentRepos")
         showRepos = false
         guard paired else { return }
         if linked == nil || (repo.plannerKey != linked?.key && !repo.plannerKey.isEmpty) {

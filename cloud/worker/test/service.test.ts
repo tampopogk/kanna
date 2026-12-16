@@ -302,6 +302,23 @@ describe("signing in from the app", () => {
 });
 
 describe("linking a machine with no app", () => {
+	it("a cancelled code joins nothing", async () => {
+		const mac = await Device.make("cancelled mac", "mac");
+		const code = (await mac.call("POST", "/v1/link", mac.about())).body.code;
+		expect(await links.byCode(env.DB, code, now())).not.toBeNull();
+		expect((await mac.call("POST", "/v1/link/cancel")).body.status).toBe("cancelled");
+		expect(await links.byCode(env.DB, code, now())).toBeNull();
+		expect((await mac.call("POST", "/v1/link/poll")).status).toBe(410);
+	});
+
+	it("a code being confirmed isn't cancelled from under the join", async () => {
+		const mac = await Device.make("confirming mac", "mac");
+		await mac.call("POST", "/v1/link", mac.about());
+		await env.DB.prepare("UPDATE links SET account = 'claiming' WHERE key = ?").bind(mac.key).run();
+		expect((await mac.call("POST", "/v1/link/cancel")).body.status).toBe("joined");
+		expect(await links.byKey(env.DB, mac.key)).not.toBeNull();
+	});
+
 	it("joins once its code is confirmed in a browser that showed the device", async () => {
 		const owner = await Device.make("Studio");
 		await owner.signIn("frank");
@@ -313,6 +330,12 @@ describe("linking a machine with no app", () => {
 		expect((await linux.call("POST", "/v1/link/poll")).body.status).toBe("pending");
 
 		const mine = new Browser();
+		const blank = await (await mine.go("GET", "/link")).text();
+		expect(blank).toContain("Type the code the device shows");
+		const filled = await (await mine.go("GET", `/link?code=${opened.body.code}`)).text();
+		expect(filled).toContain(`value="${opened.body.code}"`);
+		expect(filled).toContain("Check this is the code your device shows");
+		expect(filled).not.toContain("Type the code");
 		const shown = await mine.go("POST", "/link", {
 			code: opened.body.code.toLowerCase().replace("-", " "),
 		});

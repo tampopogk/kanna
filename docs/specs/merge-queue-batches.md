@@ -202,7 +202,7 @@ Every decision is read from what is stored: the batch's row (each entry's state,
 - **Prompts:** `merge-judge` for a batch, with the two commands; the message for the task handed back.
 - **Default pipeline:** has `batch = 8`, `each entry` and `settle by halves`, as this repo's does.
 - **Gathering:** a batch that isn't full starts 3 s after its newest entry joined, so tasks told to merge together are tested together.
-- **A pass is tied to its commit:** a candidate lands only when the stage that passed it started on the candidate's tip; with no verdict, or one on another commit, nothing lands and the batch is built again. The prompts are read at main, before any entry is merged.
+- **A pass is tied to its commit:** a candidate lands only when the stage that passed it started on the candidate's tip; with no verdict, or one on another commit, nothing lands and the batch is built again. The pipeline, `merge.test` and the prompts are read once, from main merged with the batch's first entry, as one entry's are ([merge queue](merge-queue.md)), before the worktree holds any other entry.
 - **Terminals:** the run's stages open in the workspace of the first task still in the batch.
 
 ## 13. Cost and open questions

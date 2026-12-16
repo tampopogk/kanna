@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tab overflow</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --term: #16181c; --page: #0d0e10; --menu: #2a2e36;
+  --mono: "SF Mono", ui-monospace, Menlo, monospace; --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --panel: #f4f5f7; --panel2: #eaecf0; --line: #d8dce2; --text: #1d2026; --muted: #6b7280;
+  --accent: #2f63d8; --term: #fbfbfc; --page: #dfe2e7; --menu: #ffffff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1180px; margin: 0 auto; }
+body.picture main { padding: 0; }
+body.picture .intro, body.picture .controls, body.picture #log { display: none; }
+.intro h1 { font-size: 15px; margin: 0 0 4px; }
+.intro p { color: var(--muted); margin: 0 0 12px; max-width: 920px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; align-items: center; }
+.controls label { color: var(--muted); font-size: 12px; margin-left: 8px; }
+button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.window { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid #000; background: var(--bg); display: flex; flex-direction: column; height: 200px; }
+body.picture .window { border-radius: 0; border: 0; }
+.title { height: 28px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--panel); color: var(--muted); font-size: 12px; }
+.title i { width: 11px; height: 11px; border-radius: 50%; background: var(--line); display: block; }
+.title span { flex: 1; text-align: center; margin-right: 50px; white-space: nowrap; overflow: hidden; }
+.bar { position: relative; height: 34px; flex: none; background: var(--panel); border-bottom: 1px solid var(--line); overflow: hidden; }
+.viewport { position: absolute; top: 0; height: 34px; overflow: hidden; }
+.strip { position: absolute; top: 0; left: 0; height: 34px; transition: transform .2s cubic-bezier(.2,.8,.2,1); }
+.strip.still { transition: none; }
+.tab, .pagetab { position: absolute; top: 0; height: 34px; display: flex; align-items: center; padding: 0 0 0 10px; font-size: 12px; color: var(--muted); white-space: nowrap; cursor: default; }
+.tab { transition: left .16s cubic-bezier(.2,.8,.2,1), width .16s cubic-bezier(.2,.8,.2,1); }
+.pagetab { padding: 0 12px; }
+.tab .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.tab .pill { flex: none; margin-left: 6px; font-size: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; line-height: 13px; }
+.tab.active, .pagetab.active { color: var(--text); font-weight: 600; }
+.tab.active::after, .pagetab.active::after { content: ""; position: absolute; left: 6px; right: 6px; top: 1px; height: 2px; background: var(--accent); }
+.tab .x { margin-left: auto; width: 24px; flex: none; text-align: center; color: var(--muted); opacity: .6; }
+.fade { position: absolute; top: 0; width: 28px; height: 33px; pointer-events: none; opacity: 0; transition: opacity .12s; }
+.fade.on { opacity: 1; }
+.fade.l { background: linear-gradient(to right, var(--panel), transparent); }
+.fade.r { background: linear-gradient(to left, var(--panel), transparent); }
+.fade.l::before, .fade.r::before { content: ""; position: absolute; top: 7px; bottom: 7px; width: 1px; background: var(--line); }
+.fade.l::before { left: 0; } .fade.r::before { right: 0; }
+.btn { position: absolute; top: 6px; width: 22px; height: 22px; text-align: center; line-height: 22px; color: var(--muted); font-size: 15px; transition: left .16s cubic-bezier(.2,.8,.2,1); cursor: pointer; }
+.btn.list { font-size: 11px; display: none; }
+.btn.list.on { display: block; }
+.body { flex: 1; background: var(--term); padding: 8px 10px; font: 11px/1.6 var(--mono); color: var(--muted); white-space: pre; }
+.menu { position: absolute; z-index: 5; background: var(--menu); border: 1px solid var(--line); border-radius: 7px; padding: 4px 0; box-shadow: 0 10px 30px rgba(0,0,0,.4); font-size: 12.5px; display: none; max-height: 330px; overflow: auto; min-width: 200px; }
+.menu.on { display: block; }
+.menu div { padding: 2px 14px 2px 24px; position: relative; white-space: nowrap; cursor: default; }
+.menu div:hover { background: var(--accent); color: #fff; }
+.menu div.on::before { content: "✓"; position: absolute; left: 8px; }
+.menu div .pill { color: var(--muted); margin-left: 8px; }
+#log { margin-top: 10px; color: var(--muted); font: 12px var(--mono); min-height: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>Tab overflow</h1>
+    <p>Tabs keep their natural width while they fit. As the bar fills, the widest names shrink first, all towards a minimum; past it the tabs scroll sideways (trackpad or wheel) with a fade on each edge that hides tabs, + stays at the right edge, and a ⌄ button lists every tab. The active tab is scrolled fully into view whenever it changes. Desk view pages stay pinned on the left. Spec: <code>docs/specs/tab-overflow.md</code>.</p>
+  </div>
+  <div class="controls">
+    <button id="add">+ tab</button>
+    <button id="add10">+10 tabs</button>
+    <button id="prev">⌘⇧[</button>
+    <button id="next">⌘⇧]</button>
+    <button id="reset">Reset</button>
+    <label>Width <input type="range" id="width" min="280" max="1140" value="1140"></label>
+    <label><input type="checkbox" id="pages"> Desk view pages</label>
+    <label><input type="checkbox" id="light"> Light</label>
+  </div>
+  <div class="window" id="win">
+    <div class="title"><i></i><i></i><i></i><span id="wtitle">kanna — Tab overflow</span></div>
+    <div class="bar" id="bar">
+      <div class="viewport" id="viewport"><div class="strip" id="strip"></div></div>
+      <div class="fade l" id="fadeL"></div><div class="fade r" id="fadeR"></div>
+      <div class="btn list" id="list" title="All tabs">⌄</div>
+      <div class="btn" id="plus" title="New tab">+</div>
+    </div>
+    <div class="body" id="body"></div>
+    <div class="menu" id="menu"></div>
+  </div>
+  <div id="log"></div>
+</main>
+<script>
+const NAMES = ["zsh", "TabBar.swift", "tab-overflow.md", "Kanna docs — Tab Drag", "TabDrag.swift", "WindowController.swift", "tab-names.md", "store.rs", "Diff main…tab-bar-overflow", "Tab 4", "presenting.md", "e2e windows", "SKILL.md", "SKILL.md", "notes.md", "server", "tests", "build log", "AppController.swift", "Moving.swift", "Debug.swift", "desk-view.md", "tabless-dock.md", "Stats", "Package.swift", "Cargo.toml", "lib.rs", "layout.rs", "Tab 29", "Tab 30"];
+const PAGES = ["Desk", "Machines", "Builds", "Stats", "Schedules", "Merge queue"];
+const MIN_LABEL = 64, MAX_LABEL = 220, CHROME = 34, SPACING = 2, LEAD = 8, PLUS = 30, LIST = 24, FADE = 28;
+const ruler = document.createElement("span");
+ruler.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;font:12px var(--sans)";
+document.body.appendChild(ruler);
+function measure(text, bold) { ruler.style.fontWeight = bold ? 600 : 400; ruler.textContent = text; return Math.ceil(ruler.getBoundingClientRect().width) + 1; }
+let tabs, active, offset, pagesOn = false;
+function reset() { tabs = NAMES.slice(0, 5).map((n, i) => ({ id: i, name: n, pill: i === 1 ? "working" : null })); active = 1; offset = 0; render(true); }
+
+function layout(width) {
+  const pageWidths = pagesOn ? PAGES.map(p => measure(p, false) + 24) : [];
+  let x = LEAD; const pages = pageWidths.map(w => { const at = x; x += w + SPACING; return { x: at, w }; });
+  const start = x;
+  const natural = tabs.map(t => Math.min(Math.max(measure(t.name, t.id === active), t.pill ? 0 : 40), MAX_LABEL));
+  const extra = tabs.map(t => t.pill ? measure(t.pill, false) - 2 + 12 + 16 : 0);
+  const fixed = tabs.reduce((s, t, i) => s + CHROME + extra[i] + SPACING, 0);
+  const sum = cap => natural.reduce((s, n) => s + Math.min(n, cap), 0) + fixed;
+  const room = width - start - PLUS;
+  let cap = MAX_LABEL, overflow = false;
+  if (sum(MAX_LABEL) > room) {
+    let lo = MIN_LABEL, hi = MAX_LABEL;
+    if (sum(lo) > room) { cap = lo; overflow = true; }
+    else { for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (sum(mid) <= room) lo = mid; else hi = mid; } cap = Math.floor(lo); }
+  }
+  let cx = 0; const frames = tabs.map((t, i) => { const label = Math.min(natural[i], cap); const w = label + CHROME + extra[i]; const f = { x: cx, w, label }; cx += w + SPACING; return f; });
+  const content = cx;
+  const viewport = { x: start, w: overflow ? room - LIST : Math.min(content, room) };
+  return { pages, frames, content, viewport, overflow, plusX: start + viewport.w + (overflow ? LIST : 0) + 4, listX: start + viewport.w + 2 };
+}
+function clamp(o, L) { return Math.max(0, Math.min(o, Math.max(0, L.content - SPACING - L.viewport.w))); }
+function reveal(o, L, i) {
+  const f = L.frames[i]; if (!f) return o;
+  const inset = L.overflow ? FADE : 0;
+  const left = f.x - (i === 0 ? 0 : inset), right = f.x + f.w + (i === L.frames.length - 1 ? 0 : inset);
+  if (right > o + L.viewport.w) o = right - L.viewport.w;
+  if (left < o) o = left;
+  return clamp(o, L);
+}
+
+const $ = id => document.getElementById(id);
+function render(revealActive, still) {
+  const width = +$("width").value;
+  $("win").style.width = width + "px";
+  const L = layout(width);
+  if (revealActive) offset = reveal(offset, L, tabs.findIndex(t => t.id === active));
+  offset = clamp(offset, L);
+  const bar = $("bar");
+  bar.querySelectorAll(".pagetab").forEach(n => n.remove());
+  L.pages.forEach((p, i) => { const n = document.createElement("div"); n.className = "pagetab" + (i === 0 && active === "Desk" ? " active" : ""); n.style.left = p.x + "px"; n.style.width = p.w + "px"; n.textContent = PAGES[i]; n.onclick = () => { active = "Desk"; render(false); }; bar.appendChild(n); });
+  const vp = $("viewport"); vp.style.left = L.viewport.x + "px"; vp.style.width = L.viewport.w + "px";
+  const strip = $("strip"); strip.classList.toggle("still", !!still); strip.style.transform = `translateX(${-offset}px)`; strip.style.width = L.content + "px";
+  const old = new Map([...strip.children].map(n => [+n.dataset.id, n]));
+  tabs.forEach((t, i) => {
+    let n = old.get(t.id); old.delete(t.id);
+    if (!n) { n = document.createElement("div"); n.dataset.id = t.id; strip.appendChild(n); n.onclick = e => { if (e.target.classList.contains("x")) { close(t.id); return; } active = t.id; render(true); }; }
+    const f = L.frames[i];
+    n.className = "tab" + (t.id === active ? " active" : "");
+    n.style.left = f.x + "px"; n.style.width = f.w + "px";
+    n.title = f.label < Math.min(measure(t.name, t.id === active), MAX_LABEL) ? t.name : "";
+    n.innerHTML = `<span class="name" style="max-width:${f.label}px">${t.name}</span>${t.pill ? `<span class="pill">${t.pill}</span>` : ""}<span class="x">×</span>`;
+  });
+  old.forEach(n => n.remove());
+  $("fadeL").style.left = L.viewport.x + "px"; $("fadeR").style.left = (L.viewport.x + L.viewport.w - FADE) + "px";
+  $("fadeL").classList.toggle("on", offset > 0.5);
+  $("fadeR").classList.toggle("on", offset < L.content - SPACING - L.viewport.w - 0.5);
+  $("list").classList.toggle("on", L.overflow); $("list").style.left = L.listX + "px";
+  $("plus").style.left = L.plusX + "px";
+  const shown = tabs.find(t => t.id === active);
+  $("wtitle").textContent = "kanna — Tab overflow — " + (shown ? shown.name : "Desk");
+  $("body").textContent = `${tabs.length} tabs · bar ${width} pt · ${L.overflow ? "scrolls, offset " + Math.round(offset) : "fits"}`;
+  window.__L = L;
+}
+function addTab() { const id = tabs.length ? Math.max(...tabs.map(t => t.id)) + 1 : 0; tabs.push({ id, name: NAMES[id % NAMES.length] }); active = id; render(true); }
+function close(id) { const i = tabs.findIndex(t => t.id === id); tabs.splice(i, 1); if (active === id && tabs.length) active = tabs[Math.min(i, tabs.length - 1)].id; render(true); }
+function cycle(step) { const i = tabs.findIndex(t => t.id === active); active = tabs[(i + step + tabs.length) % tabs.length].id; render(true); }
+$("add").onclick = addTab; $("add10").onclick = () => { for (let i = 0; i < 10; i++) addTab(); };
+$("plus").onclick = addTab; $("prev").onclick = () => cycle(-1); $("next").onclick = () => cycle(1);
+$("reset").onclick = reset;
+$("width").oninput = () => render(true, true);
+$("pages").onchange = e => { pagesOn = e.target.checked; render(true); };
+$("light").onchange = e => document.documentElement.dataset.theme = e.target.checked ? "light" : "";
+$("bar").addEventListener("wheel", e => { e.preventDefault(); offset = clamp(offset + (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY), window.__L); render(false, true); }, { passive: false });
+$("list").onclick = e => {
+  const m = $("menu"); m.innerHTML = "";
+  tabs.forEach(t => { const d = document.createElement("div"); d.className = t.id === active ? "on" : ""; d.innerHTML = t.name + (t.pill ? `<span class="pill">${t.pill}</span>` : ""); d.onclick = () => { m.classList.remove("on"); active = t.id; render(true); }; m.appendChild(d); });
+  m.style.left = Math.max(4, window.__L.listX - 180) + "px"; m.style.top = "62px"; m.classList.toggle("on");
+  e.stopPropagation();
+};
+document.addEventListener("click", () => $("menu").classList.remove("on"));
+const q = new URLSearchParams(location.search);
+reset();
+if (q.has("picture")) document.body.classList.add("picture");
+if (q.has("light")) { document.documentElement.dataset.theme = "light"; }
+if (q.has("pages")) { pagesOn = true; $("pages").checked = true; }
+if (q.has("width")) $("width").value = q.get("width");
+if (q.has("tabs")) { tabs = []; for (let i = 0; i < +q.get("tabs"); i++) tabs.push({ id: i, name: NAMES[i % NAMES.length], pill: i === 1 ? "working" : null }); active = +(q.get("active") ?? 1); }
+if (q.has("scroll")) { render(false, true); offset = +q.get("scroll"); render(false, true); } else render(true, true);
+if (q.has("list")) setTimeout(() => $("list").click(), 50);
+</script>
+</body>
+</html>

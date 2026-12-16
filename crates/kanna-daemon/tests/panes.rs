@@ -98,6 +98,46 @@ fn updates_from_the_app_change_the_record_and_come_back_to_it() {
 }
 
 #[test]
+fn a_link_to_another_type_keeps_the_pane_and_its_history_across_types() {
+    let instance = Instance::start();
+    let dir = instance.dir.join("links");
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("doc.md");
+    std::fs::write(&doc, "# Doc\n").unwrap();
+    let doc = doc.to_string_lossy().into_owned();
+    let page = format!("file://{}/page.html", dir.display());
+    instance.call("open", json!({"type": "md", "name": "doc", "path": doc}));
+    let mut app = App::connect(&instance.socket());
+    let navigate = |app: &mut App, id: u64, args: Value| {
+        app.send(json!({"id": id, "cmd": "navigate", "args": args}));
+        app.until("the reply", |m| m["id"] == id)
+    };
+    let fresh = instance.pane("doc");
+    assert!(fresh["back"].is_null() && fresh["forward"].is_null(), "{fresh}");
+    let followed = navigate(&mut app, 1, json!({"pane": "doc", "type": "web", "path": "page.html"}));
+    assert_eq!((followed["pane"]["id"].clone(), followed["pane"]["type"].clone(), followed["pane"]["url"].clone()), (json!("file-1"), json!("web"), json!(page)), "{followed}");
+    assert_eq!((followed["pane"]["history"].clone(), followed["pane"]["back"].clone(), followed["pane"]["forward"].clone()), (json!(true), json!(true), json!(null)), "{followed}");
+    app.tell("update", json!({"pane": "file-1", "url": "http://b.test/"}));
+    app.until("the record", |m| m["cmd"] == "pane");
+    let back = navigate(&mut app, 2, json!({"pane": "doc", "back": true}));
+    assert_eq!(back["pane"]["url"], json!(page), "{back}");
+    app.send(json!({"id": 3, "cmd": "navigate", "args": {"pane": "doc", "back": true}}));
+    let start = app.until("start", |m| m["cmd"] == "start");
+    assert_eq!((start["args"]["pane"]["type"].clone(), start["args"]["pane"]["forward"].clone()), (json!("md"), json!(true)), "{start}");
+    let back = app.until("the reply", |m| m["id"] == 3);
+    assert_eq!((back["pane"]["type"].clone(), back["pane"]["path"].clone(), back["pane"]["back"].clone(), back["pane"]["forward"].clone()), (json!("md"), json!(doc), json!(null), json!(true)), "{back}");
+    let forward = navigate(&mut app, 4, json!({"pane": "doc", "forward": true}));
+    assert_eq!((forward["pane"]["type"].clone(), forward["pane"]["url"].clone()), (json!("web"), json!(page)), "{forward}");
+    let refused = navigate(&mut app, 5, json!({"pane": "doc", "type": "web", "back": true}));
+    assert_eq!(refused["error"]["code"], "bad_request", "{refused}");
+    let code = navigate(&mut app, 6, json!({"pane": "doc", "type": "code", "path": format!("{}/main.rs", dir.display()), "line": 3}));
+    assert_eq!((code["pane"]["type"].clone(), code["pane"]["line"].clone(), code["pane"]["forward"].clone()), (json!("code"), json!(3), json!(null)), "{code}");
+    let _answering = app.answering();
+    let listed = instance.pane("doc");
+    assert_eq!((listed["id"].clone(), listed["type"].clone()), (json!("file-1"), json!("code")), "{listed}");
+}
+
+#[test]
 fn when_the_app_goes_away_its_panes_stay_and_a_waiting_open_finishes() {
     let instance = Instance::start();
     instance.open("sh", Some("cat"));

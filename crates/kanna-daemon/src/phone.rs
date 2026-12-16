@@ -184,6 +184,8 @@ impl Phone {
             "task.send" => self.task_send(&args, responder),
             "task.pick" => self.task_pick(&args, responder),
             "here.shelf" => responder.reply(self.here_shelf(&args)),
+            "here.busy" => responder.reply(Ok(Map::from_iter([("projects".to_string(), Value::Object(self.tasks.busy_here()))]))),
+            "projects.busy" => self.projects_busy(responder),
             "quiz.map" => match self.path_of(&args) {
                 Ok(path) => self.quiz.map(&path, responder),
                 Err(error) => responder.reply(Err(error)),
@@ -610,6 +612,38 @@ impl Phone {
         });
     }
 
+    fn projects_busy(self: &Rc<Self>, responder: Responder) {
+        let busy = Rc::new(RefCell::new(vec![(self.machine(), self.tasks.busy_here())]));
+        let now = Instant::now();
+        let peers: Vec<Value> = self.peers().into_iter().filter(|peer| !self.tasks.is_away(peer["key"].as_str().unwrap_or_default(), now)).collect();
+        let left = Rc::new(std::cell::Cell::new(peers.len()));
+        let answer = Rc::new(RefCell::new(Some(responder)));
+        let finish = {
+            let busy = busy.clone();
+            Rc::new(move || {
+                let Some(responder) = answer.borrow_mut().take() else { return };
+                let projects: Vec<Value> = busy.take().into_iter().flat_map(|(machine, projects)| projects.into_iter().map(move |(repo, counts)| json!({ "repo": repo, "machine": machine, "working": counts["working"], "needs": counts["needs"] }))).collect();
+                responder.reply(Ok(Map::from_iter([("projects".to_string(), Value::Array(projects))])));
+            })
+        };
+        if peers.is_empty() {
+            return finish();
+        }
+        for peer in peers {
+            let name = peer["name"].as_str().unwrap_or_default().to_string();
+            let (busy, left, finish) = (busy.clone(), left.clone(), finish.clone());
+            self.ask(peer["name"].as_str(), COMMAND, json!({ "request": "here.busy" }), PEER_WAIT, move |reply| {
+                if let Some(projects) = reply.ok().and_then(|r| r["projects"].as_object().cloned()) {
+                    busy.borrow_mut().push((name, projects));
+                }
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    finish();
+                }
+            });
+        }
+    }
+
     fn tasks_list(self: &Rc<Self>, args: &Value, responder: Responder) {
         let project = match self.path_of(args) {
             Ok(_) => string(args, "repo").unwrap_or_default().to_string(),
@@ -630,7 +664,8 @@ impl Phone {
                 let mut tasks = tasks.take();
                 let shown: HashSet<String> = tasks.iter().filter_map(|t| t["id"].as_str().map(String::from)).collect();
                 tasks.extend(this.tasks.shelf_records(&project, &shown));
-                responder.reply(Ok(Map::from_iter([("tasks".to_string(), Value::Array(tasks)), ("desks".to_string(), Value::Array(desks.take())), ("done".to_string(), Value::Array(this.tasks.done_lately(&project)))])));
+                let (done, landed) = this.tasks.done_lately(&project);
+                responder.reply(Ok(Map::from_iter([("tasks".to_string(), Value::Array(tasks)), ("desks".to_string(), Value::Array(desks.take())), ("done".to_string(), Value::Array(done)), ("landed".to_string(), Value::Array(landed))])));
             })
         };
         if peers.is_empty() {
