@@ -68,12 +68,15 @@ desk_shelf() {
   planner="$(desk lead)"
   check test "$(desk page)" == True || { echo "desk_shelf line $LINENO"; return 1; }
   check test "$(desk strip)" == False || { echo "desk_shelf line $LINENO"; return 1; }
-  check wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" || { echo "desk_shelf: the planning terminal didn't ask to install Kanna's skills"; kanna read "$planner"; return 1; }
-  check shows "$planner" "Kanna needs its skills installed" || { kanna read "$planner"; return 1; }
-  kanna send "$planner" "y" >/dev/null || { echo "desk_shelf line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "Folder, repo or name:" || { echo "desk_shelf: the planning terminal in ~ didn't ask where"; kanna read "$planner"; return 1; }
-  check shows "$planner" "Kanna's skills are installed" || { kanna read "$planner"; return 1; }
-  check test -f "$KANNA_AGENTS_HOME/.agents/skills/kanna-tasks/SKILL.md" || { echo "desk_shelf: answering yes didn't install the skills"; return 1; }
+  ! shows "$planner" "Kanna's skills" || { echo "desk_shelf: the planning terminal asked about Kanna's skills, which is the app's to offer"; kanna read "$planner"; return 1; }
+  check wait_for 10 eval '[[ "$(skills_toast title)" == "Install Kanna'"'"'s skills?" ]]' || { echo "desk_shelf: no toast offered Kanna's skills"; raw '{"id":1,"cmd":"debug.toasts"}'; return 1; }
+  check test "$(skills_toast link)" == "What it installs" && check test "$(skills_toast actions)" == "Don't Install, Install" || { skills_toast actions; return 1; }
+  check test ! -e "$KANNA_AGENTS_HOME/.agents" || { echo "desk_shelf: skills were written before the answer"; return 1; }
+  skills_picture skills-offer-setup
+  skills_press Install || { echo "desk_shelf line $LINENO"; return 1; }
+  check wait_for 10 test -f "$KANNA_AGENTS_HOME/.agents/skills/kanna-tasks/SKILL.md" || { echo "desk_shelf: Install didn't install the skills"; return 1; }
+  check wait_for 5 eval '[[ "$(skills_toast title)" == "Installed Kanna'"'"'s skills" ]]' || { raw '{"id":1,"cmd":"debug.toasts"}'; return 1; }
   check grep -q "$KANNA_SOCKET" "$KANNA_AGENTS_HOME/.claude/settings.json" || return 1
   ! grep -q SessionStart "$KANNA_AGENTS_HOME/.claude/settings.json" || { echo "desk_shelf: setup installed a SessionStart hook"; return 1; }
   check test "$(cd "$(pane "$planner" cwd)" && pwd -P)" == "$(cd ~ && pwd -P)" || { echo "desk_shelf: Kanna started from no folder should plan in ~"; return 1; }

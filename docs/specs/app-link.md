@@ -73,6 +73,7 @@ sequenceDiagram
 | `diff {content, serial, diff, updating}` | daemon | a subscribed diff changed |
 | `quit` | daemon | the daemon is shutting down on purpose: quit, and don't start a daemon ([stopping an instance](instance-stop.md)) |
 | `toast {id, title, detail, pane, task, about, sticky?, record?}` | daemon | show a toast; also each one held while no app was attached, after `app.hello` ([toasts](toasts.md)); a `sticky` one with a `record` is the crash banner ([crashes](crashes.md#4-surface)) |
+| `agents {}` | daemon | the skills' state changed (set up, updated, declined, skipped, removed): the app asks `agents offer` again and shows or closes its offer ([agent setup](agent-setup.md#3-asking)) |
 | `file {content, path, serial, text\|error}` | daemon | a subscribed file was read and differs ([file panes](file-panes.md#2-messages)) |
 
 ## 3. Rules

@@ -524,6 +524,10 @@ impl AppLink {
         }));
     }
 
+    pub fn agents_changed(&self) {
+        self.notify("agents", json!({}));
+    }
+
     pub fn stats_changed(&self, repo: &str) {
         self.notify("stats", json!({ "repo": repo }));
     }

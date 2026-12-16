@@ -1037,7 +1037,6 @@ desk_news() {
   desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$d\"}}" | field "$1"; }
   check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { desk lead; return 1; }
   planner="$(desk lead)"
-  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
   check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
   kanna send "$planner" "KANNA_AGENTS_HOME=$KANNA_AGENTS_HOME $fake/claude --dangerously-skip-permissions" >/dev/null || { echo "desk_news line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }

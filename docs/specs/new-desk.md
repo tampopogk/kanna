@@ -43,7 +43,7 @@ flowchart LR
 ```
 
 - **It runs Kanna's planner script once:** when the Desk opens, or when its terminal is restarted (`kanna restart`). Each run comes back to the project's planning conversation, if it has one ([planner resume](planner-resume.md)).
-- **Agent setup first:** `kanna agents setup --ask` and `update --ask` ([agent setup](agent-setup.md#3-asking)).
+- **Nothing about Kanna's skills:** the app offers those in a toast, so the terminal never waits on them ([agent setup](agent-setup.md#3-asking)).
 - **In `~`, it asks where first:** `Folder, repo or name:`, or with recent projects, those numbered and `Folder, repo, name or number [1]:`, where Return takes 1 ([recent projects](recent-projects.md)). Otherwise read in this order:
   | You type | It |
   |---|---|

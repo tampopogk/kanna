@@ -528,8 +528,7 @@ pub fn planner_command(script: Option<&str>, context: Option<u64>, zsh: Option<&
         return command;
     }
     let integrate = zsh.map_or(String::new(), |dir| format!("case \"${{SHELL##*/}}\" in zsh) [ -z \"${{ZDOTDIR+x}}\" ] || export KANNA_ZSH_ZDOTDIR=\"$ZDOTDIR\"; export ZDOTDIR={};; esac; ", quote(dir)));
-    let ask = cli.map_or(String::new(), |cli| format!("{cli} agents setup --ask; {cli} agents update --ask; ", cli = quote(cli)));
-    format!("{limit}{ask}{integrate}exec \"${{SHELL:-/bin/sh}}\" -l")
+    format!("{limit}{integrate}exec \"${{SHELL:-/bin/sh}}\" -l")
 }
 
 fn planner_program(name: &str, context: Option<u64>) -> Option<String> {
@@ -6414,7 +6413,7 @@ mod tests {
         assert_eq!(command, r#"[ -n "$CLAUDE_CODE_AUTO_COMPACT_WINDOW" ] || export CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000; exec '/K/planner.sh' --kanna '/A/kanna' --zsh '/S/shell/zsh' --repos '/H/.kanna-v4/repos' --config '/H/.kanna-v4/config.json' -- 'claude' 'claude' 'claude '\''You are the Kanna planning agent.'\''' 'claude --dangerously-skip-permissions '\''You are the Kanna planning agent.'\'''"#);
         assert!(!command.contains("KANNA_PLANNER"));
         assert_eq!(planner_command(None, None, None, None, Path::new("/r"), &agents), "exec \"${SHELL:-/bin/sh}\" -l");
-        assert_eq!(planner_command(None, None, None, Some("/A/kanna"), Path::new("/r"), &agents), "'/A/kanna' agents setup --ask; '/A/kanna' agents update --ask; exec \"${SHELL:-/bin/sh}\" -l");
+        assert_eq!(planner_command(None, None, None, Some("/A/kanna"), Path::new("/r"), &agents), "exec \"${SHELL:-/bin/sh}\" -l", "the planning terminal asks nothing about Kanna's skills: the app offers them");
         let run = |extra: &[(&str, &str)]| {
             let mut sh = Command::new("/bin/sh");
             sh.arg("-c").arg(planner_command(None, Some(300_000), None, None, Path::new("/r"), &[]).replace("exec \"${SHELL:-/bin/sh}\" -l", "echo \"C=$CLAUDE_CODE_AUTO_COMPACT_WINDOW\"")).env_remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW");

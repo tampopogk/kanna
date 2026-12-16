@@ -327,6 +327,11 @@ unwrapped() { kanna read "$1" | tr -d '\r\n' | grep -qF -- "$2"; }
 spaceless() { kanna read "$1" | tr -d ' \r\n' | grep -qF -- "$(tr -d ' ' <<<"$2")"; }
 is() { [[ "$(pane "$1" "$2")" == "$3" ]]; }
 check() { "$@" || { echo "failed: $*"; return 1; }; }
+skills_toast() { raw '{"id":1,"cmd":"debug.toasts"}' | python3 -c 'import json, sys
+v = next((t.get(sys.argv[1]) or "" for t in json.load(sys.stdin)["toasts"] if t["id"] == "skills"), "")
+print(", ".join(v) if isinstance(v, list) else v)' "$1"; }
+skills_picture() { raw '{"id":1,"cmd":"debug.toasts","args":{"png":"'"$1"'.png"}}' >/dev/null && cp "$KANNA_STATE_DIR/$1.png" "$out/$1.png"; }
+skills_press() { raw '{"id":1,"cmd":"debug.toasts","args":{"click":"skills","action":"'"$1"'"}}' >/dev/null; }
 layout() { kanna workspace list --all --json | field windows.0.tabs.0.layout; }
 
 says() { local got; got="$("$@" 2>&1)"; [[ "$got" == "$expected" ]] || { echo "kanna ${*:2}: expected \"$expected\", got \"$got\""; return 1; }; }

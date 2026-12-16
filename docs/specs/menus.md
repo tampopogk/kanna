@@ -16,7 +16,7 @@ Kanna's menus and shortcuts are kmux's ([its spec](../../references/kmux/docs/km
 
 | Menu | Items |
 |---|---|
-| Kanna | About Kanna; Agent Accounts ▸; Services ▸; Hide Kanna ⌘H, Hide Others ⌥⌘H, Show All; Quit Kanna ⌘Q (no New Instance, unlike kmux) |
+| Kanna | About Kanna; Check for Updates… or Install Update X.Y.Z… ([auto update](auto-update.md#2-what-you-see)); Install Kanna's Skills… or Update Kanna's Skills, only while one is on offer or after Don't Install ([agent setup](agent-setup.md#3-asking)); Agent Accounts ▸; Services ▸; Hide Kanna ⌘H, Hide Others ⌥⌘H, Show All; Quit Kanna ⌘Q (no New Instance, unlike kmux) |
 | File | New Desk ⌘N ([tasks](tasks.md#2-how-tasks-are-made)), Open Recent ▸ (recent projects, latest first, then Clear Menu: [recent projects](recent-projects.md)) |
 | Edit | Undo ⌘Z, Redo ⇧⌘Z, Cut ⌘X, Copy ⌘C, Paste ⌘V, Delete, Select All ⌘A (sent to whatever has focus); Find… ⌘F, Find Next ⌘G, Find Previous ⇧⌘G; macOS's own AutoFill, Start Dictation and Emoji & Symbols |
 | Pane | New Pane ▸ (New Web / iOS Pane Right and Below, New Markdown Pane Right… and Below…); Split Right ⌘D, Split Down ⇧⌘D, Next Pane ⌘], Previous Pane ⌘[, Zoom Pane ⇧⌘↩, Move Pane to New Window, Close Pane ⌘W; Open URL… ⌘L, Back, Forward, Reload ⌘R, Comments, Home ⇧⌘H ([§4](#4-the-pane-menu)) |

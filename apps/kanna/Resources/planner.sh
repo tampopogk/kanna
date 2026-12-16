@@ -357,11 +357,6 @@ while [ $# -ge 4 ]; do
   shift 4
 done
 
-if [ -n "$kanna" ] && [ -z "$KANNA_PLANNER_AGENT" ]; then
-  "$kanna" agents setup --ask
-  "$kanna" agents update --ask
-fi
-
 if [ -n "$KANNA_PLANNER_AGENT" ]; then
   :
 elif [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then

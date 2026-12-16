@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skills offer</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --warn: #f0b35a; --bad: #f07a7a; --machine: #b48cff; --term: #16181c;
+  --page: #0d0e10; --shadow: 0 20px 50px rgba(0,0,0,.5); --toast: rgba(34,38,45,.97); --toast-shadow: 0 8px 24px rgba(0,0,0,.45);
+  --mono: "SF Mono", ui-monospace, Menlo, monospace; --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --panel: #f4f5f7; --panel2: #eaecf0; --line: #d8dce2; --text: #1d2026; --muted: #6b7280;
+  --accent: #2f63d8; --ok: #1f9d5c; --warn: #b7791f; --bad: #c43d3d; --machine: #7c4dcc; --term: #fbfbfc;
+  --page: #dfe2e7; --shadow: 0 20px 50px rgba(0,0,0,.18); --toast: rgba(255,255,255,.98); --toast-shadow: 0 8px 24px rgba(0,0,0,.16);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1100px; margin: 0 auto; }
+body.picture main { padding: 0; max-width: none; }
+body.picture .intro { display: none; }
+.intro h1 { font-size: 15px; margin: 0 0 4px; }
+.intro p { color: var(--muted); margin: 0 0 12px; max-width: 920px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; align-items: center; }
+.controls .gap { width: 12px; }
+button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); }
+.window { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid #000; box-shadow: var(--shadow); background: var(--bg); height: 480px; display: flex; flex-direction: column; }
+body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 100vh; }
+.menubar { height: 24px; flex: none; display: flex; gap: 16px; align-items: center; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; }
+.menubar b { font-weight: 600; cursor: default; }
+.menubar .kanna.open { background: var(--accent); color: #fff; border-radius: 4px; padding: 0 6px; margin: 0 -6px; }
+.menu { position: absolute; top: 24px; left: 6px; width: 230px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--toast-shadow); padding: 4px; z-index: 6; font-size: 13px; }
+.menu div { padding: 3px 10px; border-radius: 4px; }
+.menu div.hr { height: 1px; padding: 0; margin: 4px 8px; background: var(--line); }
+.menu div.live { cursor: pointer; }
+.menu div.live:hover { background: var(--accent); color: #fff; }
+.menu div.muted { color: var(--muted); }
+.bar { height: 36px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+.lights { display: flex; gap: 6px; }
+.lights i { width: 11px; height: 11px; border-radius: 50%; background: var(--line); display: block; }
+.content { flex: 1; display: flex; min-height: 0; }
+.agent { flex: 0 0 44%; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--term); }
+.head { height: 32px; flex: none; display: flex; align-items: center; padding: 0 12px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
+.term { flex: 1; overflow: auto; padding: 10px 12px; font: 12px/1.6 var(--mono); white-space: pre-wrap; }
+.term .p { color: var(--warn); } .term .m { color: var(--machine); } .term .out { color: var(--muted); }
+.side { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.stack { position: absolute; top: 72px; right: 12px; width: 340px; display: flex; flex-direction: column; gap: 8px; z-index: 5; }
+.toast { display: flex; gap: 10px; align-items: flex-start; background: var(--toast); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--toast-shadow); }
+.toast .icon { flex: none; width: 18px; height: 18px; color: var(--accent); margin-top: 1px; }
+.toast.bad .icon { color: var(--bad); } .toast.done .icon { color: var(--ok); }
+.toast .body { flex: 1; min-width: 0; }
+.toast .title { font-weight: 600; }
+.toast .detail { color: var(--muted); font-size: 12px; }
+.toast .warnline { color: var(--warn); font-size: 12px; margin-top: 3px; }
+.toast .where { color: var(--accent); font-size: 11px; margin-top: 3px; cursor: pointer; }
+.toast .acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.toast .acts .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sheet { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); width: 420px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 16px 18px; z-index: 8; }
+.sheet h2 { font-size: 13px; margin: 0 0 8px; }
+.sheet p { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.sheet code { font: 11px var(--mono); color: var(--text); display: block; }
+.sheet .acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
+.sheet .acts .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>Kanna's skills: offered, never asked in a terminal</h1>
+    <p>The planning terminal starts its agent at once. Installing Kanna's skills, and each update of them, is offered in one toast that stays until you answer and holds nothing up: the planner on the left is already working. Walk through it with the buttons, or start from a scene.</p>
+    <div class="controls" id="controls"></div>
+  </div>
+  <div class="window">
+    <div class="menubar"><b class="kanna" id="kanna">Kanna</b><span>File</span><span>Edit</span><span>Pane</span><span>Window</span></div>
+    <div class="menu" id="menu" hidden></div>
+    <div class="bar"><span class="lights"><i></i><i></i><i></i></span><b>Planning · tampopogk/kanna · main</b></div>
+    <div class="content">
+      <div class="agent"><div class="head">Planner · claude</div><div class="term" id="term"></div></div>
+      <div class="side"><div class="head">Desk</div><div class="term out" id="tab"></div></div>
+    </div>
+    <div class="stack" id="stack"></div>
+    <div class="sheet" id="sheet" hidden>
+      <h2>Install Kanna's skills?</h2>
+      <p>Kanna's skills are how Claude and Codex, in any repo, know to name their task, plan with you and answer your review comments.</p>
+      <p><code>~/.agents/skills/kanna-*</code>The skills, where Codex reads them.</p>
+      <p><code>~/.claude/skills/kanna-*</code>Links to them, for Claude.</p>
+      <p><code>~/.claude/settings.json</code>Kanna's socket in Claude's sandbox, which lets sandboxed agents control Kanna's terminals, and a deny on reading Kanna's device keys.</p>
+      <p>Kanna offers each update of them and never changes a file you've edited. Undo it any time with kanna agents remove.</p>
+      <div class="acts"><button data-go="declined">Don't Install</button><button data-go="setup">Not Now</button><button class="primary" data-go="installed">Install</button></div>
+    </div>
+  </div>
+</main>
+<script>
+const ICONS = {
+  skills: `<svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5 9.4 8 14 9.5 9.4 11 8 15.5 6.6 11 2 9.5 6.6 8z"/><path d="M15 3v3M13.5 4.5h3M15.5 13.5v2.5M14.2 14.8h2.6"/></svg>`,
+  done: `<svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.5"/><path d="m6.5 10.2 2.4 2.4 4.6-5"/></svg>`,
+  bad: `<svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M10 2.8 18 17H2z"/><path d="M10 8v4.2M10 14.6v.1" stroke-linecap="round"/></svg>`,
+};
+const SCENES = {
+  setup: { label: "First launch", toast: { icon: "skills", title: "Install Kanna's skills?", detail: "Claude and Codex need them to plan with you and name their tasks.", warn: "Lets sandboxed Claude agents control Kanna's terminals.", where: "What it installs", whereGo: "details", acts: [["Don't Install", "declined"], ["Install", "installed", true]] } },
+  installed: { label: "Installed", toast: { icon: "done", cls: "done", title: "Installed Kanna's skills", detail: "Agents started from now on use them. Undo it: kanna agents remove" } },
+  declined: { label: "After Don't Install", toast: { icon: "done", cls: "done", title: "Kanna's skills aren't installed", detail: "Install them any time from the Kanna menu, or: kanna agents setup" }, menu: "Install Kanna's Skills…", pressed: "details" },
+  update: { label: "A new Kanna", toast: { icon: "skills", title: "This Kanna has newer skills", detail: "kanna-explain, kanna-markup and kanna-tasks changed.", where: "Skip this version", whereGo: "skipped", acts: [["Later", "later"], ["Update", "updated", true]] } },
+  conflict: { label: "A new Kanna: your changes conflict", toast: { icon: "skills", title: "This Kanna has newer skills", detail: "kanna-planning and kanna-tasks changed.", warn: "Your changes to kanna-planning conflict, so it stays as it is.", where: "Skip this version", whereGo: "skipped", acts: [["Later", "later"], ["Update", "updated", true]] } },
+  later: { label: "After Later", menu: "Update Kanna's Skills", pressed: "updated", open: true },
+  updated: { label: "Updated", toast: { icon: "done", cls: "done", title: "Updated Kanna's skills", detail: "Agents started from now on use them." } },
+  skipped: { label: "Skipped", toast: { icon: "done", cls: "done", title: "Kanna won't offer these skills again", detail: "Update any time: kanna agents update" } },
+  failed: { label: "Failed", toast: { icon: "bad", cls: "bad", title: "Kanna's skills weren't updated", detail: "can't write ~/.agents/skills/kanna-tasks/SKILL.md: Permission denied", acts: [["Close", "idle"]] } },
+  details: { label: "What it installs", sheet: true },
+  idle: { label: "Nothing to offer" },
+};
+const TERM = `<span class="p">&gt;</span> You are the Kanna planning agent.\n<span class="m">●</span> Running kanna task list\n  <span class="out">2 on the Desk, 5 on the Shelf</span>\n<span class="m">●</span> [message from schedule morning] what merged overnight?\n<span class="m">●</span> Running git log --since=yesterday main`;
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let scene = "setup", menuOpen = false;
+
+function render() {
+  const s = SCENES[scene], t = s.toast;
+  document.getElementById("term").innerHTML = TERM;
+  document.getElementById("tab").textContent = "Fix login redirect      working\nAdd rate limiting       needs you\n\nShelf · 5";
+  document.getElementById("stack").innerHTML = t ? `<div class="toast ${t.cls || ""}">${ICONS[t.icon]}<div class="body">
+    <div class="title">${esc(t.title)}</div><div class="detail">${esc(t.detail)}</div>
+    ${t.warn ? `<div class="warnline">${esc(t.warn)}</div>` : ""}
+    ${t.where ? `<div class="where" data-go="${t.whereGo}">${esc(t.where)}</div>` : ""}
+    ${t.acts ? `<div class="acts">${t.acts.map(([label, go, primary]) => `<button data-go="${go}" class="${primary ? "primary" : ""}">${label}</button>`).join("")}</div>` : ""}
+  </div></div>` : "";
+  document.getElementById("sheet").hidden = !s.sheet;
+  const menu = document.getElementById("menu");
+  menu.hidden = !menuOpen;
+  menu.innerHTML = `<div class="muted">About Kanna</div><div class="hr"></div><div class="muted">Check for Updates…</div>${s.menu ? `<div class="live" data-go="${s.pressed}">${s.menu}</div>` : ""}<div class="hr"></div><div class="muted">Agent Accounts</div><div class="hr"></div><div class="muted">Quit Kanna</div>`;
+  document.getElementById("kanna").classList.toggle("open", menuOpen);
+  document.querySelectorAll("#controls [data-scene]").forEach(b => b.classList.toggle("on", b.dataset.scene === scene));
+}
+function go(name) {
+  scene = name;
+  menuOpen = !!SCENES[name].open;
+  render();
+}
+document.getElementById("controls").innerHTML = Object.entries(SCENES).map(([id, s]) => `<button data-scene="${id}">${s.label}</button>`).join("") + `<span class="gap"></span><button id="theme">Light / dark</button>`;
+document.addEventListener("click", e => {
+  const scenic = e.target.closest("[data-scene]"), jump = e.target.closest("[data-go]");
+  if (scenic || jump) go(scenic ? scenic.dataset.scene : jump.dataset.go);
+  if (e.target.id === "kanna") { menuOpen = !menuOpen; render(); }
+  if (e.target.id === "theme") { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "light" ? "" : "light"; }
+});
+const hash = location.hash.slice(1).split("&");
+if (hash.includes("light")) document.documentElement.dataset.theme = "light";
+const picture = hash.find(h => h.startsWith("picture-"));
+if (picture) { document.body.classList.add("picture"); go(picture.slice(8)); if (hash.includes("menu")) { menuOpen = true; render(); } } else render();
+</script>
+</body>
+</html>

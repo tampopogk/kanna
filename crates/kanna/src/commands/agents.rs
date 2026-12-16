@@ -14,10 +14,10 @@ pub const COMMAND: super::Command = super::Command {
     summary: "Set up your agents for Kanna: Kanna's skills for Claude and Codex, a hook that tells them they're in Kanna, and Claude's sandbox letting them reach Kanna but not read its device keys.",
     usage: "kanna agents [status]\n       kanna agents setup [--ask]\n       kanna agents update [--ask] [--force]\n       kanna agents remove",
     options: &[
-        ("--ask", "Say what it would do and ask first; says nothing if there's nothing to ask (the planning terminal runs it)."),
+        ("--ask", "Say what it would do and ask first; says nothing if there's nothing to ask."),
         ("--force", "update: put Kanna's version over files you've changed."),
     ],
-    notes: "setup copies Kanna's skills (kanna-tasks, kanna-planning, kanna-new-project, kanna-markup, kanna-explain, kanna-quiz) to ~/.agents/skills, where Codex reads them, links each from ~/.claude/skills for Claude, adds Kanna's socket to sandbox.network.allowUnixSockets in ~/.claude/settings.json, and denies reading every instance's device.key there (sandbox.filesystem.denyRead and a Read rule in permissions.deny). update brings the skills up to this Kanna's: a file you've changed is merged with Kanna's changes, and where they conflict it offers your merge editor (git's merge.tool, else opendiff). remove takes back what Kanna put there. Setup and update also take out the SessionStart hooks earlier Kannas added; Kanna tells the agents it starts that they're in Kanna in their first message. Kanna's planning terminal asks before setting up and before each update; nothing is written until you agree.",
+    notes: "setup copies Kanna's skills (kanna-tasks, kanna-planning, kanna-new-project, kanna-markup, kanna-explain, kanna-quiz) to ~/.agents/skills, where Codex reads them, links each from ~/.claude/skills for Claude, adds Kanna's socket to sandbox.network.allowUnixSockets in ~/.claude/settings.json, and denies reading every instance's device.key there (sandbox.filesystem.denyRead and a Read rule in permissions.deny). update brings the skills up to this Kanna's: a file you've changed is merged with Kanna's changes, and where they conflict it offers your merge editor (git's merge.tool, else opendiff). remove takes back what Kanna put there. Setup and update also take out the SessionStart hooks earlier Kannas added; Kanna tells the agents it starts that they're in Kanna in their first message. Kanna.app offers the setup once and each update in a toast that holds nothing up, and in the Kanna menu; nothing is written until you agree.",
     examples: &[
         ("kanna agents", "Whether your agents are set up, and whether this Kanna has newer skills."),
         ("kanna agents setup", "Install Kanna's skills, the hook and the sandbox entry."),
@@ -101,7 +101,7 @@ pub fn show(args: &Value, reply: &Value) -> String {
                     None => "set up, and up to date".to_string(),
                 },
                 Some("no") => "not set up (you said no), so agents don't name their tasks, plan or answer comments: kanna agents setup".to_string(),
-                _ => "not set up yet, so agents don't name their tasks, plan or answer comments; Kanna's planning terminal asks, or: kanna agents setup".to_string(),
+                _ => "not set up yet, so agents don't name their tasks, plan or answer comments; Kanna.app offers it (Install Kanna's Skills… in the Kanna menu), or: kanna agents setup".to_string(),
             };
             format!("{state}\nskills: {}", if skills.is_empty() { "none in this Kanna".into() } else { skills })
         }
