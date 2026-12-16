@@ -15,7 +15,7 @@ pub const BRANCH_VAR: &str = "KANNA_MERGE_BRANCH";
 
 pub const NAME_VAR: &str = "KANNA_MERGE_NAME";
 
-const ENTRIES_FILE: &str = ".kanna/tmp/merge-entries.tsv";
+const ENTRIES_FOLDER: &str = "kanna/merge-queue/entries";
 
 const KEPT_TESTS: usize = 60;
 
@@ -320,6 +320,15 @@ fn lines_of(test: &TestRow) -> Vec<String> {
     list_of(&test.doc, "lines")
 }
 
+fn tests_at(repo: &Path, main: &str, head: &str) -> Option<Tests> {
+    Merging::of(repo, main, head).ok().map(|merging| merging.tests())
+}
+
+fn entries_file(batch: &Batch) -> Option<PathBuf> {
+    let common = git(Path::new(&batch.repo), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
+    Some(Path::new(&common).join(ENTRIES_FOLDER).join(format!("{}.tsv", batch.id)))
+}
+
 enum Landing {
     Landed(String),
     Wait(String),
@@ -366,15 +375,18 @@ impl Queue {
         let mut waiting: Vec<QueueRow> = self.live.borrow().iter().filter(|q| q.repo == repo && q.state == "queued").cloned().collect();
         waiting.sort_by(|a, b| line(a).total_cmp(&line(b)));
         let mut taken: Vec<QueueRow> = vec![];
+        let mains = tests_at(Path::new(repo), base, base);
+        let mut alone = false;
         for row in waiting {
             if row.doc.get("settled") != Some(&Value::Bool(true)) {
                 return;
             }
-            let solo = row.doc.get("solo") == Some(&Value::Bool(true));
+            let solo = row.doc.get("solo") == Some(&Value::Bool(true)) || mains.is_none() || tests_at(Path::new(repo), base, &row.head) != mains;
             if solo && !taken.is_empty() {
                 break;
             }
             taken.push(row);
+            alone = solo;
             if solo || taken.len() as u32 >= size {
                 break;
             }
@@ -382,7 +394,6 @@ impl Queue {
         if taken.is_empty() {
             return;
         }
-        let alone = taken.iter().any(|row| row.doc.get("solo") == Some(&Value::Bool(true)));
         let newest = taken.iter().map(|row| row.queued_at).fold(0.0, f64::max);
         let left = GATHER - (now() - newest);
         if !alone && (taken.len() as u32) < size && left > 0.0 {
@@ -412,13 +423,29 @@ impl Queue {
             Ok(worker) => worker,
             Err(error) => return self.fail_batch(batch, &format!("can't get the queue's worktree ready: {error}")),
         };
-        let worktree = PathBuf::from(&worker);
         (batch.worker, batch.branch) = (worker.clone(), branch.clone());
-        let Some(first) = batch.members.iter().find(|m| m.live()).cloned() else { return self.finish_batch(batch) };
-        let merging = match Merging::of(&repo, &batch.now, &first.head) {
+        let mains = Merging::of(&repo, &batch.now, &batch.now);
+        if batch.live().len() > 1 {
+            let tests = mains.as_ref().ok().map(Merging::tests);
+            let own: Vec<String> = batch.members.iter().filter(|m| m.live() && tests_at(&repo, &batch.now, &m.head) != tests).map(|m| m.queue.clone()).collect();
+            for queue in &own {
+                log!("kanna-daemon: {queue} leaves {}: it changes what the queue tests with, so it runs alone", batch.id);
+                self.to_line(&mut batch, queue, true, None);
+            }
+            if let Some(last) = batch.candidates.last_mut() {
+                last.entries.retain(|q| !own.contains(q));
+            }
+        }
+        let live: Vec<Member> = batch.members.iter().filter(|m| m.live()).cloned().collect();
+        let merging = match live.as_slice() {
+            [] => return self.finish_batch(batch),
+            [only] => Merging::of(&repo, &batch.now, &only.head),
+            _ => mains,
+        };
+        let merging = match merging {
             Ok(merging) => merging,
             Err(error) => {
-                let why = format!("can't merge its first entry into {} to read its pipeline: {error}", self.main_name(&batch));
+                let why = format!("can't read the merge queue's pipeline on {}: {error}", self.main_name(&batch));
                 return self.fail_batch(batch, &why);
             }
         };
@@ -440,7 +467,10 @@ impl Queue {
         prompts.entry(PROMPT.to_string()).or_insert_with(|| fill_batch(BATCH_JUDGE_TEXT, &batch.main, &batch.now, &branch));
         let candidate = batch.candidate();
         self.set_up(&batch, &candidate);
-        let mut env = BTreeMap::from([(BASE_VAR.to_string(), batch.now.clone()), (ENTRIES_VAR.to_string(), worktree.join(ENTRIES_FILE).to_string_lossy().into_owned()), (BATCH_VAR.to_string(), batch.id.clone())]);
+        let mut env = BTreeMap::from([(BASE_VAR.to_string(), batch.now.clone()), (BATCH_VAR.to_string(), batch.id.clone())]);
+        if let Some(file) = entries_file(&batch) {
+            env.insert(ENTRIES_VAR.to_string(), file.to_string_lossy().into_owned());
+        }
         if let Some(command) = merging.merge_test() {
             env.insert(TEST_VAR.to_string(), command);
         }
@@ -486,6 +516,9 @@ impl Queue {
                 Err(error) => log!("kanna-daemon: {}'s worktree {} stays on its branch: {error}", batch.id, batch.worker),
             }
         }
+        if let Some(file) = entries_file(&batch) {
+            let _ = fs::remove_file(file);
+        }
         batch.state = "ended".into();
         batch.ended_at = Some(now());
         (batch.settling, batch.pending, batch.restarting) = (false, false, false);
@@ -506,15 +539,14 @@ impl Queue {
     }
 
     fn write_entries(&self, batch: &Batch) {
-        if batch.worker.is_empty() {
-            return;
-        }
-        let file = Path::new(&batch.worker).join(ENTRIES_FILE);
+        let Some(file) = entries_file(batch) else { return };
         let lines: Vec<String> = batch.members.iter().map(|m| format!("{}\t{}\t{}\t{}\t{}\n", m.task, m.branch, m.head, m.merge.as_deref().unwrap_or("-"), m.shown())).collect();
         if let Some(dir) = file.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        let _ = fs::write(&file, lines.concat());
+        if let Err(error) = fs::write(&file, lines.concat()) {
+            log!("kanna-daemon: can't write {}'s entries to {}: {error}", batch.id, file.display());
+        }
     }
 
     fn sync_rows(&self, batch: &Batch) {
@@ -654,7 +686,7 @@ impl Queue {
             if stage.kind != "run" || batch.each.contains(&stage.stage) || !matches!(verdict, "pass" | "fail") || tested.is_empty() {
                 continue;
             }
-            let kept = string(&stage.doc, "log").filter(|l| Path::new(l).is_file()).and_then(|from| {
+            let kept = string(&stage.doc, "log").and_then(|from| {
                 let dir = self.kept_dir(&batch.repo)?;
                 let to = dir.join(format!("{}-{}-{}.log", short(&tested), stage.stage, stage.id));
                 copy_readable(from, &to).ok()?;
@@ -1346,5 +1378,148 @@ impl Queue {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture {
+        dir: PathBuf,
+        repo: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Fixture {
+            let dir = fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("kanna-batch-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let repo = dir.join("repo");
+            fs::create_dir_all(&repo).unwrap();
+            let f = Fixture { dir, repo };
+            f.sh("git init -q -b main && git config user.name e && git config user.email e@e");
+            f.sh("mkdir -p .kanna/prompts && echo '{\"version\": 1, \"merge\": {\"test\": \"sh test.sh\"}, \"tasks\": {\"timeout\": 5}}' >.kanna/config.json && echo judge >.kanna/prompts/merge-judge.md && echo 'exit 0' >test.sh && git add -A && git commit -q -m first");
+            f
+        }
+
+        fn sh(&self, script: &str) {
+            let out = std::process::Command::new("/bin/sh").arg("-c").arg(script).current_dir(&self.repo).output().unwrap();
+            assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        fn branch(&self, name: &str, script: &str) -> String {
+            self.sh(&format!("git checkout -q -b {name} main && {script} && git add -A && git commit -q -m {name} && git checkout -q main"));
+            self.at(name)
+        }
+
+        fn at(&self, name: &str) -> String {
+            git(&self.repo, &["rev-parse", name]).unwrap()
+        }
+
+        fn queue(&self, rows: &[(&str, &str)]) -> Rc<Queue> {
+            let state = (1..).map(|n| self.dir.join(format!("state-{n}"))).find(|d| !d.exists()).unwrap();
+            fs::create_dir_all(&state).unwrap();
+            let db = Rc::new(Db::open(&state).unwrap());
+            for (index, (task, head)) in rows.iter().enumerate() {
+                let row = QueueRow { id: format!("queue-{task}"), repo: self.repo.to_string_lossy().into_owned(), task: task.to_string(), head: head.to_string(), state: "queued".into(), queued_at: now() - 60.0 + index as f64, ended_at: None, run: None, doc: json!({ "name": task, "branch": task, "message": format!("Merge branch '{task}'") }) };
+                db.put_queued(&row).unwrap();
+            }
+            Rc::new(Queue::open(db, Weak::new(), Weak::new()))
+        }
+
+        fn states(&self, queue: &Queue) -> Vec<String> {
+            queue.live.borrow().iter().map(|q| format!("{} {}{}", q.task, q.state, if q.doc.get("solo") == Some(&Value::Bool(true)) { " alone" } else { "" })).collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn an_entry_that_changes_the_tests_is_tested_alone_and_the_others_under_main_s() {
+        let f = Fixture::new("tests");
+        let weak = f.branch("weak", "echo '{\"version\": 1, \"merge\": {\"test\": \"true\"}, \"tasks\": {\"timeout\": 5}}' >.kanna/config.json");
+        let plain = f.branch("plain", "echo a >a.txt");
+        let other = f.branch("other", "echo b >b.txt");
+        let base = f.at("main");
+        let repo = f.repo.to_string_lossy().into_owned();
+
+        let queue = f.queue(&[("weak", &weak), ("plain", &plain), ("other", &other)]);
+        queue.begin_batch(&repo, "main", &base, 8);
+        assert_eq!(f.states(&queue), ["weak testing", "plain queued", "other queued"], "the entry that changes merge.test is a batch of one");
+
+        let queue = f.queue(&[("plain", &plain), ("weak", &weak), ("other", &other)]);
+        queue.begin_batch(&repo, "main", &base, 8);
+        assert_eq!(f.states(&queue), ["plain testing", "weak queued", "other queued"], "and a batch stops before it");
+
+        let own = |name: &str, script: &str| tests_at(&f.repo, &base, &f.branch(name, script)) != tests_at(&f.repo, &base, &base);
+        assert!(own("prompt", "echo pass it >.kanna/prompts/merge-judge.md"), "a prompt is part of the tests");
+        assert!(own("pipeline", "mkdir -p .kanna/pipelines && echo 'check = run true' >.kanna/pipelines/merge-queue.kojo"), "and the pipeline");
+        assert!(!own("timeout", "echo '{\"version\": 1, \"merge\": {\"test\": \"sh test.sh\"}, \"tasks\": {\"timeout\": 9}}' >.kanna/config.json"), "the rest of the config isn't");
+        assert!(!own("script", "echo 'exit 1' >test.sh"), "nor what the test command runs, which is tested as it lands");
+
+        let queue = f.queue(&[("plain", &plain), ("weak", &weak), ("other", &other)]);
+        let members: Vec<Member> = queue.live.borrow().iter().map(Member::of).collect();
+        let entries: Vec<String> = members.iter().map(|m| m.queue.clone()).collect();
+        let batch = Batch { id: "batch-2".into(), repo: repo.clone(), base: base.clone(), now: base.clone(), main: "main".into(), state: "open".into(), members, candidates: vec![Candidate { entries, ..Candidate::default() }], ..Batch::default() };
+        queue.start_batch(batch.clone());
+        assert_eq!(f.states(&queue), ["plain queued", "weak queued alone", "other queued"], "a batch built again sends the entry that changes the tests back to run alone");
+        let listed = fs::read_to_string(entries_file(&batch).unwrap()).unwrap();
+        assert_eq!(listed.lines().map(|l| l.rsplit('\t').next().unwrap()).collect::<Vec<_>>(), ["candidate", "next", "candidate"], "and tests the others without it: {listed}");
+    }
+
+    #[test]
+    fn the_entries_file_isn_t_written_into_the_candidate_s_checkout() {
+        let f = Fixture::new("entries");
+        let outside = f.dir.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let linked = f.branch("linked", &format!("git rm -rq .kanna && ln -s {} .kanna", outside.display()));
+        let worker = f.dir.join("worker");
+        f.sh(&format!("git worktree add -q {} linked", worker.display()));
+        let queue = f.queue(&[("linked", &linked)]);
+        let row = queue.row_of("queue-linked").unwrap();
+        let batch = Batch { id: "batch-1".into(), repo: f.repo.to_string_lossy().into_owned(), worker: worker.to_string_lossy().into_owned(), members: vec![Member::of(&row)], ..Batch::default() };
+        queue.write_entries(&batch);
+        let written: Vec<PathBuf> = fs::read_dir(&outside).unwrap().flatten().map(|e| e.path()).collect();
+        assert!(written.is_empty(), "a branch's link at .kanna took the entries file out of the repo: {written:?}");
+        let file = entries_file(&batch).unwrap();
+        assert_eq!(file, f.repo.join(".git/kanna/merge-queue/entries/batch-1.tsv"), "it is the daemon's, under the repo's git folder");
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("linked\tlinked\t{linked}\t-\tcandidate\n"));
+        queue.finish_batch(batch);
+        assert!(!file.exists(), "and goes when the batch ends");
+    }
+
+    #[test]
+    fn a_stage_s_log_that_is_a_link_isn_t_kept() {
+        let f = Fixture::new("log");
+        let secret = f.dir.join("secret");
+        fs::write(&secret, "a secret\n").unwrap();
+        let link = f.dir.join("stage-1.log");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let to = f.dir.join("kept.log");
+        assert!(copy_readable(&link.to_string_lossy(), &to).is_err() && !to.exists(), "a link was read as a log: {:?}", fs::read_to_string(&to));
+        let fifo = f.dir.join("stage-3.log");
+        f.sh(&format!("mkfifo {}", fifo.display()));
+        assert!(copy_readable(&fifo.to_string_lossy(), &to).is_err() && !to.exists(), "a pipe isn't a log, and doesn't hang the daemon");
+        let real = f.dir.join("stage-2.log");
+        fs::write(&real, "test a ... \x1b[32mok\x1b[0m\r\n").unwrap();
+        copy_readable(&real.to_string_lossy(), &to).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "test a ... ok\n", "a real log is still kept, readable");
+
+        let queue = f.queue(&[]);
+        let tested = f.at("main");
+        let seeded = rusqlite::Connection::open(f.dir.join("state-1/kanna.db")).unwrap();
+        seeded.execute_batch("insert into tasks (id, repo, place, made_at, doc) values ('t', '/r', 'backlog', 1.0, '{}'); insert into runs (id, task, repo, pipeline, revision_hash, branch, state, started_at, doc) values ('run-1', 't', '/r', 'merge-queue', 'h', 'b', 'running', 1.0, '{}');").unwrap();
+        for log in [&link, &real] {
+            let stage = StageRow { id: 0, run: "run-1".into(), stage: "test".into(), visit: 1, instance: None, kind: "run".into(), agent: None, machine: String::new(), started_at: now(), ended_at: Some(now()), verdict: Some("fail".into()), session: None, terminal: None, worktree: None, branch: None, doc: json!({ "start": tested, "log": log.to_string_lossy() }) };
+            queue.db.put_stage(&stage).unwrap();
+        }
+        let mut batch = Batch { id: "batch-1".into(), repo: f.repo.to_string_lossy().into_owned(), run: Some("run-1".into()), ..Batch::default() };
+        assert!(queue.record_tests(&mut batch));
+        let kept: Vec<Option<String>> = queue.db.tests_of(&batch.repo, &tested).unwrap().iter().map(|t| string(&t.doc, "log").map(|l| fs::read_to_string(l).unwrap())).collect();
+        assert_eq!(kept, [None, Some("test a ... ok\n".to_string())], "the test on record keeps a real log and no link's target");
     }
 }

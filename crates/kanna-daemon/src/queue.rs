@@ -89,6 +89,8 @@ pub fn pipeline_from(pipeline: Option<String>, config: Option<&str>) -> Option<(
     Some((DEFAULT_PIPELINE.to_string(), format!("the default {PIPELINE}.kojo")))
 }
 
+pub type Tests = (Option<(String, String)>, Option<String>, BTreeMap<String, String>);
+
 pub struct Merging {
     pub merged: Merged,
     pub pipeline: Option<String>,
@@ -113,6 +115,10 @@ impl Merging {
 
     pub fn merge_test(&self) -> Option<String> {
         self.config.as_deref().and_then(merge_test)
+    }
+
+    pub fn tests(&self) -> Tests {
+        (self.pipeline(), self.merge_test(), self.prompts())
     }
 
     pub fn prompts(&self) -> BTreeMap<String, String> {
@@ -464,7 +470,7 @@ impl Queue {
                     None if s.visit > 1 => format!(" \u{b7} visit {}", s.visit),
                     None => String::new(),
                 };
-                let bytes = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
+                let bytes = source(s).and_then(|p| read_file(&p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
                 (json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()) }), format!("{}{visit} \u{b7} {}", self.shown(row, &s.stage), said(s)), bytes)
             })
             .collect();
@@ -965,8 +971,20 @@ impl Queue {
     }
 }
 
+fn read_file(from: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(from)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{from} isn't a file")));
+    }
+    let mut bytes = vec![];
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn copy_readable(from: &str, to: &Path) -> std::io::Result<()> {
-    fs::write(to, readable(&String::from_utf8_lossy(&fs::read(from)?)))
+    fs::write(to, readable(&String::from_utf8_lossy(&read_file(from)?)))
 }
 
 const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
