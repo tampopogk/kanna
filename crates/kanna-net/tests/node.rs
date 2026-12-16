@@ -11,12 +11,23 @@ struct Machine {
     saved: Arc<Mutex<Value>>,
     served: Arc<Mutex<Vec<(String, Value)>>>,
     apps: Arc<Mutex<Vec<(String, Value, UnixStream)>>>,
+    replicas: Arc<Mutex<Vec<(String, Value)>>>,
+    inbox: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 impl Host for Machine {
     fn request(&self, from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>) {
         self.served.lock().unwrap().push((from.clone(), request.clone()));
         reply(json!({ "id": request["id"], "ok": true, "cmd": request["cmd"], "from": from }))
+    }
+
+    fn replica(&self, peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>) {
+        self.replicas.lock().unwrap().push((peer.clone(), request.clone()));
+        reply(json!({ "id": request["id"], "ok": true, "peer": peer }))
+    }
+
+    fn inbox(&self) -> Option<std::path::PathBuf> {
+        self.inbox.lock().unwrap().clone()
     }
 
     fn confirm(&self, question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send>) {
@@ -121,6 +132,34 @@ async fn a_paired_machine_takes_commands_and_an_unpaired_or_revoked_one_is_refus
     let refused = vm.call("mbp", json!({ "id": 2, "cmd": "list" })).await.unwrap_err();
     assert_eq!(refused.code, "revoked", "{refused:?}");
     assert_eq!(names(&mbp), [("linux-vm".to_string(), false), ("mbp".to_string(), true)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_is_who_the_stream_came_from_never_what_a_request_says() {
+    let (mbp, _) = machine("mbp", json!({})).await;
+    let (vm, vm_host) = machine("linux-vm", json!({})).await;
+    pair(&mbp, &vm).await.unwrap();
+    let inbox = std::env::temp_dir().join(format!("kanna-net-peer-{}", std::process::id()));
+    std::fs::create_dir_all(&inbox).unwrap();
+    *vm_host.inbox.lock().unwrap() = Some(inbox.clone());
+
+    let synced = mbp.exchange("linux-vm", json!({ "id": 3, "cmd": "replica", "args": { "action": "sync", "peer": "someone-else" } })).await.unwrap();
+    assert_eq!(synced, json!({ "id": 3, "ok": true, "peer": mbp.key() }));
+    let bundle = inbox.join("out.bundle");
+    std::fs::write(&bundle, b"bundle").unwrap();
+    let moved = mbp.transfer(&vm.key(), "move-1", json!({ "peer": "someone-else", "file": "/etc/hosts" }), &bundle).await.unwrap();
+    assert_eq!(moved["peer"], mbp.key(), "{moved}");
+    {
+        let replicas = vm_host.replicas.lock().unwrap();
+        assert_eq!(replicas.iter().map(|(peer, _)| peer.as_str()).collect::<Vec<_>>(), [mbp.key(), mbp.key()]);
+        assert_eq!((replicas[1].1["args"]["action"].clone(), replicas[1].1["args"]["file"].clone()), (json!("transfer"), json!(inbox.join("move-1.in").to_string_lossy())));
+    }
+    assert!(vm_host.served.lock().unwrap().is_empty(), "a sync or transfer stream's request isn't a control request");
+
+    let called = mbp.call("linux-vm", json!({ "id": 4, "cmd": "replica", "args": { "action": "sync", "peer": vm.key() } })).await.unwrap();
+    assert_eq!(called["from"], "mbp", "{called}");
+    assert_eq!(vm_host.replicas.lock().unwrap().len(), 2, "a control stream speaks for no machine");
+    let _ = std::fs::remove_dir_all(&inbox);
 }
 
 #[tokio::test(flavor = "multi_thread")]

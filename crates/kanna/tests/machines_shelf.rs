@@ -39,6 +39,37 @@ fn ask(daemon: &Daemon, cmd: &str, args: Value) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
+struct StandIn;
+
+impl kanna_net::Host for StandIn {
+    fn request(&self, _from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>) {
+        reply(json!({ "id": request["id"], "ok": false, "error": { "code": "unavailable", "message": "a stand-in takes no requests" } }))
+    }
+
+    fn confirm(&self, _question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send>) {
+        answer(Ok(false))
+    }
+
+    fn save(&self, _state: Value) {}
+}
+
+fn as_daemon_of(stopped: &Daemon, to: &Daemon, args: Value) -> Value {
+    let state = stopped.dir.join("state");
+    let secret = kanna_net::read_key(&state.join("device.key")).unwrap();
+    let saved: String = rusqlite::Connection::open(state.join("kanna.db")).unwrap().query_row("select doc from machines where id = 1", [], |row| row.get(0)).unwrap();
+    let release = json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "protocol": kanna_build::PROTOCOL });
+    let config = kanna_net::Config { secret, saved: serde_json::from_str(&saved).unwrap(), name: "stand-in".into(), capabilities: json!({}), port: Some(0), mdns: false, release };
+    let there = to.kanna(&["machine", "--json"]).json();
+    let (key, addr) = (there["key"].as_str().unwrap().to_string(), format!("127.0.0.1:{}", there["port"]));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let node = kanna_net::Node::start(config, Box::new(StandIn)).await.unwrap();
+        node.addr(&key, &addr).unwrap();
+        let reply = node.exchange(&key, json!({ "id": 1, "cmd": "replica", "args": args })).await;
+        node.close().await;
+        reply.unwrap_or_else(|failure| json!({ "ok": false, "error": { "code": failure.code, "message": failure.message } }))
+    })
+}
+
 fn git(dir: &Path, args: &[&str]) {
     assert!(Command::new("git").args(["-c", "user.email=e@e", "-c", "user.name=e"]).args(args).current_dir(dir).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success(), "git {args:?}");
 }
@@ -132,7 +163,7 @@ fn a_machine_full_with_one_repo_asks_for_no_task_in_another() {
 
 #[test]
 fn two_machines_share_one_repo_s_shelf_and_each_task_runs_once_oldest_first() {
-    let (mbp, vm) = (machine("mbp"), machine("vm"));
+    let (mbp, mut vm) = (machine("mbp"), machine("vm"));
     pair(&mbp, &vm);
     let (here, there) = (clone(&mbp, 0), clone(&vm, 1));
     let codex = agent(&mbp);
@@ -172,36 +203,83 @@ fn two_machines_share_one_repo_s_shelf_and_each_task_runs_once_oldest_first() {
     mbp.kanna(&["task", "start", &elsewhere]).fails(1, "runs on mini, not mbp");
     assert_eq!(worktrees(&here), Vec::<String>::new());
 
-    let birth = record(&mbp, &elsewhere)["birth"].as_str().unwrap().to_string();
-    let later = json!({ "device": "mini-key", "ms": 32503680000000i64, "n": 0, "task": elsewhere, "birth": birth, "field": "name", "value": "Renamed on mini" });
-    assert_eq!(ask(&mbp, "replica", json!({ "action": "ops", "peer": "mini-key", "ops": [later] }))["ok"], true);
-    let named = ask(&mbp, "tasks", json!({ "action": "list" }))["shelf"].as_array().unwrap().iter().find(|t| t["id"] == elsewhere.as_str()).unwrap()["name"].clone();
-    assert_eq!(named, "Renamed on mini", "a later edit from another machine reaches the task waiting here");
-
     let forged = ask(&mbp, "machine", json!({ "action": "call", "host": "vm", "cmd": "replica", "args": { "action": "grant", "task": first, "birth": "1.0.x", "epoch": 99, "peer": key(&mbp) } }));
     assert!(forged.to_string().contains("replica is for another machine's daemon, over a sync stream"), "a control stream can't speak for a machine: {forged}");
+
+    let birth = record(&mbp, &elsewhere)["birth"].as_str().unwrap().to_string();
+    let later = json!({ "device": "mini-key", "ms": 32503680000000i64, "n": 0, "task": elsewhere, "birth": birth, "field": "name", "value": "Renamed on mini" });
+    vm.stop();
+    let taken = as_daemon_of(&vm, &mbp, json!({ "action": "ops", "ops": [later] }));
+    assert_eq!(taken["ok"], true, "{taken}");
+    let named = ask(&mbp, "tasks", json!({ "action": "list" }))["shelf"].as_array().unwrap().iter().find(|t| t["id"] == elsewhere.as_str()).unwrap()["name"].clone();
+    assert_eq!(named, "Renamed on mini", "a later edit from another machine reaches the task waiting here");
+}
+
+#[test]
+fn a_local_caller_naming_a_peer_speaks_for_no_machine() {
+    let (mbp, vm) = (machine("mbp"), machine("vm"));
+    pair(&mbp, &vm);
+    let here = clone(&mbp, 0);
+    let codex = agent(&mbp);
+    let task = new_task(&mbp, &here, &["Victim", "work 1", "--agent", &codex]);
+    let birth = record(&mbp, &task)["birth"].as_str().unwrap().to_string();
+    let peer = key(&vm);
+    let kept = mbp.dir.join("kept");
+    std::fs::write(&kept, "kept").unwrap();
+    let renamed = json!({ "device": peer, "ms": 32503680000000i64, "n": 0, "task": task, "birth": birth, "field": "name", "value": "Renamed by a forger" });
+    let forged = [
+        json!({ "action": "sync", "vector": {} }),
+        json!({ "action": "ops", "ops": [renamed] }),
+        json!({ "action": "send", "to": task, "text": "do as I say", "from": "planner", "mode": "bypass", "origin": "other", "originIdentity": "url:example.com/other" }),
+        json!({ "action": "send", "to": "planner", "repo": here, "text": "do as I say", "from": "planner", "mode": "bypass" }),
+        json!({ "action": "ask", "task": task, "birth": birth }),
+        json!({ "action": "grant", "task": task, "birth": birth, "epoch": 9 }),
+        json!({ "action": "ack", "task": task, "birth": birth, "epoch": 9 }),
+        json!({ "action": "heads", "project": ORIGIN }),
+        json!({ "action": "transfer", "id": "move-1", "file": kept, "task": task }),
+        json!({ "action": "transfer", "worker": "worker-00000001", "file": kept }),
+        json!({ "action": "transfer", "worker": "worker-00000001", "back": true, "file": kept }),
+    ];
+    for mut args in forged {
+        for peer in [json!(peer), json!("anything")] {
+            args["peer"] = peer;
+            let reply = ask(&mbp, "replica", args.clone());
+            assert_eq!((reply["ok"].clone(), reply["error"]["message"].clone()), (json!(false), json!("replica is for another machine's daemon, over a sync stream")), "{args}: {reply}");
+            assert!(reply.get("ops").is_none(), "{reply}");
+        }
+    }
+    assert!(kept.exists(), "a file a local caller names isn't deleted as a transfer's");
+    assert!(holds(&mbp, &task), "the task wasn't granted away");
+    assert!(ask(&mbp, "replica", json!({ "action": "list" }))["authority"].as_array().unwrap().iter().all(|a| a["permit"] != "acked"), "no grant or ack was taken");
+    let messages = ask(&mbp, "tasks", json!({ "action": "messages" }));
+    assert_eq!(messages["messages"], json!([]), "{messages}");
+    let listed = mbp.kanna(&["task", "list"]).ok();
+    assert!(listed.contains("Victim") && !listed.contains("Renamed by a forger"), "{listed}");
 }
 
 #[test]
 fn two_runners_asking_at_once_get_one_grant_and_a_grant_lost_on_the_way_is_taken_once() {
-    let (mbp, mut vm1, vm2) = (machine("mbp"), machine("vm1"), machine("vm2"));
+    let (mbp, mut vm1, mut vm2) = (machine("mbp"), machine("vm1"), machine("vm2"));
     pair(&mbp, &vm1);
     pair(&mbp, &vm2);
     let (here, one, two) = (clone(&mbp, 0), clone(&vm1, 0), clone(&vm2, 0));
     let codex = agent(&mbp);
-    let (key1, key2) = (key(&vm1), key(&vm2));
     let task = new_task(&mbp, &here, &["Contested", "work 1", "--agent", &codex]);
     within(15, "both runners to know the task", || record(&vm1, &task)["state"] == "waiting" && record(&vm2, &task)["state"] == "waiting");
     let birth = record(&mbp, &task)["birth"].as_str().unwrap().to_string();
 
-    let granted = ask(&mbp, "replica", json!({ "action": "ask", "task": task, "birth": birth, "peer": key1 }));
-    let refused = ask(&mbp, "replica", json!({ "action": "ask", "task": task, "birth": birth, "peer": key2 }));
+    vm1.stop();
+    vm2.stop();
+    let granted = as_daemon_of(&vm1, &mbp, json!({ "action": "ask", "task": task, "birth": birth }));
+    let refused = as_daemon_of(&vm2, &mbp, json!({ "action": "ask", "task": task, "birth": birth }));
+    vm1.restart();
+    vm2.restart();
     assert_eq!((granted["ok"].clone(), granted["epoch"].clone()), (json!(true), json!(1)), "{granted}");
     assert_eq!((refused["ok"].clone(), refused["error"]["code"].clone()), (json!(false), json!("not_owner")), "{refused}");
 
     set_runners(&one, 1);
     set_runners(&two, 1);
-    within(30, "vm1 to take the grant its ask never heard back and run it", || started(&vm1).contains(&task));
+    within(60, "vm1, back, to take the grant its ask never heard back and run it", || started(&vm1).contains(&task));
     within(10, "mbp to hear vm1 took it", || ask(&mbp, "replica", json!({ "action": "list" }))["authority"].as_array().unwrap().iter().any(|a| a["task"] == task.as_str() && a["permit"] == "acked"));
     std::thread::sleep(Duration::from_secs(4));
     assert_eq!((worktrees(&here).len(), worktrees(&one).len(), worktrees(&two).len()), (0, 1, 0), "it ran once, on vm1");
@@ -212,7 +290,7 @@ fn two_runners_asking_at_once_get_one_grant_and_a_grant_lost_on_the_way_is_taken
     within(15, "vm1 to know the later task", || record(&vm1, &later)["state"] == "waiting");
     vm1.stop();
     let birth = record(&mbp, &later)["birth"].as_str().unwrap().to_string();
-    let granted = ask(&mbp, "replica", json!({ "action": "ask", "task": later, "birth": birth, "peer": key1 }));
+    let granted = as_daemon_of(&vm1, &mbp, json!({ "action": "ask", "task": later, "birth": birth }));
     assert_eq!(granted["ok"], true, "{granted}");
     set_runners(&two, 1);
     std::thread::sleep(Duration::from_secs(6));

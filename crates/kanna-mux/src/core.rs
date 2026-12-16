@@ -495,6 +495,17 @@ impl CoreHandle {
         self.launch(name, async move { reply(core.respond(request).await) });
     }
 
+    pub fn handle_with(&self, request: Value, command: impl FnOnce(Value, Responder) + 'static, reply: impl FnOnce(Value) + 'static) {
+        let core = self.clone();
+        let name = request_name(&request);
+        self.launch(name, async move {
+            let id = request.get("id").cloned().unwrap_or(Value::Null);
+            let (responder, answer) = responder();
+            command(request.get("args").cloned().unwrap_or_else(|| json!({})), responder);
+            reply(core.answered(id, answer.await))
+        });
+    }
+
     pub fn handle_blocking(&self, request: Value) -> Value {
         let answer = Rc::new(RefCell::new(None));
         let answered = Rc::new(Signal::default());
@@ -718,6 +729,10 @@ impl CoreHandle {
                 }
             }
         };
+        self.answered(id, result)
+    }
+
+    fn answered(&self, id: Value, result: Result<Map, KmuxError>) -> Value {
         match result {
             Ok(mut reply) => {
                 self.name_tasks(&mut reply);

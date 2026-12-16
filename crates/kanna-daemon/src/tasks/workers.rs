@@ -434,9 +434,8 @@ impl Tasks {
         }
     }
 
-    pub(super) fn take_worker(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let Some(peer) = string(args, kanna_net::PEER).map(String::from) else { return responder.reply(Err(bad("a worker comes from another machine's daemon, over a transfer stream"))) };
-        self.came_back(&peer);
+    pub(super) fn take_worker(self: &Rc<Self>, peer: &str, args: &Value, responder: Responder) {
+        self.came_back(peer);
         let (id, file) = (string(args, "worker").unwrap_or_default().to_string(), string(args, "file").unwrap_or_default().to_string());
         if !self.machines().peers.iter().any(|p| p.key == peer) {
             let _ = fs::remove_file(&file);
@@ -447,7 +446,7 @@ impl Tasks {
             return responder.reply(Err(bad(format!("\"{id}\" isn't a worker's ID"))));
         }
         if args.get("back") == Some(&Value::Bool(true)) {
-            return self.take_result(&id, &peer, args, &file, responder);
+            return self.take_result(&id, peer, args, &file, responder);
         }
         if let Some(saved) = transfer::saved(&self.db, &id).filter(|s| s.role == IN && s.state != "receiving") {
             let _ = fs::remove_file(&file);
@@ -465,7 +464,7 @@ impl Tasks {
             return responder.reply(Err(bad("a worker needs its branch and commits")));
         };
         let doc = json!({ "birth": string(args, "birth"), "epoch": args["epoch"], "repo": repo, "branch": branch, "pre": packed.pre, "wip": packed.wip });
-        let saved = Saved { id: id.clone(), task: id.clone(), role: IN.into(), peer: peer.clone(), state: "receiving".into(), doc };
+        let saved = Saved { id: id.clone(), task: id.clone(), role: IN.into(), peer: peer.to_string(), state: "receiving".into(), doc };
         if let Err(error) = self.db.atomically(|conn| transfer::save(conn, &saved)) {
             return responder.reply(Err(KmuxError::new("failed", format!("couldn't save the worker {id}: {error}"))));
         }
