@@ -26,6 +26,7 @@ pub struct Kmux {
 #[derive(Debug)]
 pub enum Error {
     Unreachable(String),
+    Unsent(String),
     Mux { code: String, message: String },
 }
 
@@ -164,13 +165,24 @@ impl Kmux {
         Ok(Kmux { reader: BufReader::new(stream), writer, next_id: 1 })
     }
 
+    pub fn closed(&self) -> bool {
+        let mut byte = 0u8;
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&self.writer);
+        let read = unsafe { libc::recv(fd, &mut byte as *mut u8 as *mut libc::c_void, 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        match read {
+            0 => true,
+            n if n > 0 => false,
+            _ => !matches!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted),
+        }
+    }
+
     pub fn call(&mut self, cmd: &str, args: Value) -> Result<Value, Error> {
         let id = self.next_id;
         self.next_id += 1;
         let mut line = json!({ "id": id, "cmd": cmd, "args": args }).to_string();
         line.push('\n');
         let lost = |e: std::io::Error| Error::Unreachable(format!("lost connection to kmux: {e}"));
-        self.writer.write_all(line.as_bytes()).map_err(lost)?;
+        self.writer.write_all(line.as_bytes()).map_err(|e| Error::Unsent(format!("lost connection to kmux: {e}")))?;
         let mut reply = String::new();
         if self.reader.read_line(&mut reply).map_err(lost)? == 0 {
             return Err(Error::Unreachable("kmux closed the connection".into()));
