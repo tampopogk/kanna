@@ -168,6 +168,7 @@ pub enum Event {
     MachineConfirm { question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send> },
     MachinesSave(Value),
     PeerRequest { from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
+    PeerReplica { peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
     AccountBroken(Value),
     AccountUnreadable(Value),
     Replica { token: u64, reply: Result<Value, String> },
@@ -197,7 +198,7 @@ impl Event {
             Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) | Event::SessionLeft(_) => "loop.keeper",
             Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppDrained { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
             Event::AppMessage { .. } => "loop.app.message",
-            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } => "loop.machines",
+            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } | Event::PeerReplica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
             Event::SocketRebound | Event::SocketLost(_) => "loop.socket",
             Event::Quit(_) | Event::Shutdown(_) => "loop.stop",
@@ -1137,12 +1138,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::AppMessage { conn, message } => {
-                if let Some(mut request) = app.message(conn, message) {
-                    if request["cmd"] == "replica" {
-                        if let Some(args) = request.get_mut("args").and_then(Value::as_object_mut) {
-                            args.remove(kanna_net::PEER);
-                        }
-                    }
+                if let Some(request) = app.message(conn, message) {
                     if let Some(refused) = machines::refuse_link(&request).filter(|_| !app.is_here(conn)) {
                         app.answer_app(conn, refused);
                         continue;
@@ -1181,6 +1177,13 @@ fn run() -> Result<(), String> {
                 accounts.changed();
             }
             Event::PeerRequest { from, request, reply } => accounts.peer(&from, request, reply),
+            Event::PeerReplica { request, reply, .. } if shutdown.is_some() => {
+                reply(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "stopping", "message": "this Kanna is stopping" } }))
+            }
+            Event::PeerReplica { peer, request, reply } => {
+                let tasks = tasks.clone();
+                core.handle_with(request, move |args, responder| tasks.from_peer(&peer, &args, responder), reply)
+            }
             Event::AccountBroken(account) => {
                 let agent = match account["agent"].as_str() {
                     Some("claude") => "Claude",

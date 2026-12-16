@@ -39,6 +39,10 @@ impl Host for DaemonHost {
         let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).send(event);
     }
 
+    fn replica(&self, peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>) {
+        let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).send(Event::PeerReplica { peer, request, reply });
+    }
+
     fn confirm(&self, question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send>) {
         let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).send(Event::MachineConfirm { question, answer });
     }

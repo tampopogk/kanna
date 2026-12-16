@@ -14,7 +14,7 @@ pub mod worker;
 pub use iroh::SecretKey;
 pub use bonjour::SERVICE as BONJOUR_SERVICE;
 pub use client::{Client, LineRecv, LineSend};
-pub use node::{Config, Failure, Host, Node, DEFAULT_PORT, PEER};
+pub use node::{Config, Failure, Host, Node, DEFAULT_PORT};
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};

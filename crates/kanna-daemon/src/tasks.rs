@@ -2069,23 +2069,38 @@ impl Tasks {
         Ok(Map::from_iter([("epoch".to_string(), json!(grant.epoch))]))
     }
 
-    fn replica_command(&self, args: &Value) -> Result<Map, KmuxError> {
+    fn replica_here(&self, args: &Value) -> Result<Map, KmuxError> {
+        if string(args, "action") != Some("list") {
+            return Err(bad("replica is for another machine's daemon, over a sync stream"));
+        }
+        let replica = self.replica.borrow();
+        let records = replica.all().map(|r| r.to_value()).collect();
+        let held = Replica::held(&self.db).unwrap_or_default().into_iter().map(|(task, birth, a)| {
+            let mut value = Value::Object(replica::authority_value(&a));
+            value["task"] = json!(task);
+            value["birth"] = json!(birth);
+            value
+        });
+        Ok(Map::from_iter([("device".to_string(), json!(replica.me())), ("records".to_string(), Value::Array(records)), ("authority".to_string(), Value::Array(held.collect()))]))
+    }
+
+    pub fn from_peer(self: &Rc<Self>, peer: &str, args: &Value, responder: Responder) {
+        if self.holds_for_move(args) {
+            return responder.reply(Err(self.moving_refusal()));
+        }
+        match string(args, "action") {
+            Some("transfer") if args.get("worker").is_some() => self.take_worker(peer, args, responder),
+            Some("transfer") => self.take_transfer(peer, args, responder),
+            _ => responder.reply(self.replica_from(peer, args)),
+        }
+    }
+
+    fn replica_from(&self, peer: &str, args: &Value) -> Result<Map, KmuxError> {
         let action = string(args, "action").unwrap_or_default();
         if action == "list" {
-            let replica = self.replica.borrow();
-            let records = replica.all().map(|r| r.to_value()).collect();
-            let held = Replica::held(&self.db).unwrap_or_default().into_iter().map(|(task, birth, a)| {
-                let mut value = Value::Object(replica::authority_value(&a));
-                value["task"] = json!(task);
-                value["birth"] = json!(birth);
-                value
-            });
-            return Ok(Map::from_iter([("device".to_string(), json!(replica.me())), ("records".to_string(), Value::Array(records)), ("authority".to_string(), Value::Array(held.collect()))]));
+            return self.replica_here(args);
         }
-        let Some(peer) = string(args, kanna_net::PEER).map(String::from) else {
-            return Err(bad("replica is for another machine's daemon, over a sync stream"));
-        };
-        self.came_back(&peer);
+        self.came_back(peer);
         let task = string(args, "task").unwrap_or_default();
         let birth = string(args, "birth").unwrap_or_default();
         match action {
@@ -2098,10 +2113,10 @@ impl Tasks {
                 self.take_ops(replica::ops_of(&args["ops"]));
                 Ok(Map::new())
             }
-            "send" => self.vouched_send(&peer, args),
-            "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
-            "ask" => self.grant_to(&peer, task, birth),
-            "grant" => match self.take_grant(&peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
+            "send" => self.vouched_send(peer, args),
+            "ask" if task.starts_with(replica::WORKER) => self.grant_worker(peer, task, birth, args),
+            "ask" => self.grant_to(peer, task, birth),
+            "grant" => match self.take_grant(peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
                 true => Ok(Map::new()),
                 false => Err(KmuxError::new("failed", format!("couldn't save the grant of {task}"))),
             },
@@ -2110,7 +2125,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "heads" => self.heads_here(args),
-            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, send, home_failed, tasks or list)"))),
+            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, send or list)"))),
         }
     }
 
@@ -3122,10 +3137,7 @@ impl Tasks {
         core.add_command(
             "replica",
             Rc::new(move |args, responder| match this.upgrade() {
-                Some(this) if this.holds_for_move(&args) => responder.reply(Err(this.moving_refusal())),
-                Some(this) if string(&args, "action") == Some("transfer") && args.get("worker").is_some() => this.take_worker(&args, responder),
-                Some(this) if string(&args, "action") == Some("transfer") => this.take_transfer(&args, responder),
-                Some(this) => responder.reply(this.replica_command(&args)),
+                Some(this) => responder.reply(this.replica_here(&args)),
                 None => responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))),
             }),
         );
@@ -3498,6 +3510,9 @@ impl Tasks {
     }
 
     fn vouched_send(&self, peer: &str, args: &Value) -> Result<Map, KmuxError> {
+        if !self.machines().peers.iter().any(|p| p.key == peer) {
+            return Err(KmuxError::new("refused", "a message comes only from one of your machines"));
+        }
         let from = string(args, "from").filter(|from| db::is_task_id(from) || [PLANNER, USER, PHONE].contains(from)).ok_or_else(|| bad("a message from another machine says who it's from"))?;
         let theirs = !db::is_task_id(from) || self.replica.borrow().births(from).into_iter().any(|r| r.text("state").is_some_and(|s| s != "done") && r.text("owner") == Some(peer));
         let mode = [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode)).filter(|_| from != USER && theirs);
@@ -7444,8 +7459,15 @@ esac"#, protocol.display()));
         args["action"] = json!("send");
         args["to"] = json!("task-1dfb12c2");
         args["repo"] = json!(t.state.to_str().unwrap());
-        args[kanna_net::PEER] = json!("mini-key");
-        t.core.handle_blocking(json!({ "cmd": "replica", "args": args }))
+        from_machine(t, "mini-key", args)
+    }
+
+    fn from_machine(t: &Inbox, peer: &str, args: Value) -> Value {
+        *t.tasks.roster.borrow_mut() = Some(Box::new(|| Roster { me: replica::Peer { key: "this".into(), name: "mbp".into() }, peers: vec![replica::Peer { key: "mini-key".into(), name: "mini".into() }] }));
+        match t.tasks.replica_from(peer, &args) {
+            Ok(reply) => Value::Object(reply),
+            Err(error) => json!({ "ok": false, "error": { "code": error.code, "message": error.message } }),
+        }
     }
 
     #[test]
@@ -7571,7 +7593,7 @@ esac"#, protocol.display()));
     fn another_machines_task_reaches_this_projects_planner_naming_its_project() {
         let t = Inbox::new("remote-planner", Some("working"), messages::BYPASS);
         let (other, name) = other_project(&t, "far", Some("idle"));
-        let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "peer": "mini-key", "to": format!("planner:{name}"), "text": "deploy", "from": "planner", "mode": "bypass", "repo": "/elsewhere/stays", "origin": "stays", "originIdentity": "url:github.com/x/stays" } }));
+        let reply = from_machine(&t, "mini-key", json!({ "action": "send", "to": format!("planner:{name}"), "text": "deploy", "from": "planner", "mode": "bypass", "repo": "/elsewhere/stays", "origin": "stays", "originIdentity": "url:github.com/x/stays" }));
         assert_eq!((reply["to"].clone(), reply["held"].clone()), (json!(format!("planner:{name}")), Value::Null), "{reply}");
         assert_eq!(t.posted(), ["<cross-session-message from-mode=\"bypass\">\n[message from planner:stays] deploy\n</cross-session-message>"]);
         let _ = fs::remove_dir_all(&other);
@@ -7589,8 +7611,18 @@ esac"#, protocol.display()));
     #[test]
     fn a_message_from_another_machine_comes_only_from_its_daemon() {
         let t = Inbox::new("remote-unvouched", Some("idle"), messages::BYPASS);
-        let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" } }));
-        assert_eq!(reply["ok"], json!(false), "{reply}");
+        for peer in [json!(null), json!("mini-key")] {
+            let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "peer": peer, "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" } }));
+            assert_eq!((reply["ok"].clone(), reply["error"]["message"].clone()), (json!(false), json!("replica is for another machine's daemon, over a sync stream")), "{reply}");
+        }
+        assert!(t.tasks.db.messages(Some("task-1dfb12c2")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_message_is_vouched_for_only_by_one_of_your_machines() {
+        let t = Inbox::new("remote-stranger", Some("idle"), messages::BYPASS);
+        let reply = from_machine(&t, "stranger-key", json!({ "action": "send", "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" }));
+        assert_eq!((reply["ok"].clone(), reply["error"]["code"].clone()), (json!(false), json!("refused")), "{reply}");
         assert!(t.tasks.db.messages(Some("task-1dfb12c2")).unwrap().is_empty());
     }
 

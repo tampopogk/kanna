@@ -470,9 +470,8 @@ impl Tasks {
         Ok(Map::from_iter([("heads".to_string(), json!(transfer::heads(Path::new(&repo))))]))
     }
 
-    pub(super) fn take_transfer(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let Some(peer) = string(args, kanna_net::PEER).map(String::from) else { return responder.reply(Err(bad("a transfer comes from another machine's daemon, over a transfer stream"))) };
-        self.came_back(&peer);
+    pub(super) fn take_transfer(self: &Rc<Self>, peer: &str, args: &Value, responder: Responder) {
+        self.came_back(peer);
         let (id, file) = (string(args, "id").unwrap_or_default().to_string(), string(args, "file").unwrap_or_default().to_string());
         if let Some(saved) = transfer::saved(&self.db, &id).filter(|s| s.role == IN) {
             match saved.state.as_str() {
@@ -506,16 +505,16 @@ impl Tasks {
         if !valid_branch(&self.state, &branch) {
             return responder.reply(Err(bad(format!("\"{branch}\" isn't a branch name"))));
         }
-        let name = self.machines().name_of(&peer);
+        let name = self.machines().name_of(peer);
         let mut doc = args.clone();
         if let Some(fields) = doc.as_object_mut() {
-            for key in [kanna_net::PEER, "file", "action", "id"] {
+            for key in ["file", "action", "id"] {
                 fields.remove(key);
             }
         }
         doc["repo"] = json!(repo);
         doc["from"] = json!(name);
-        let saved = Saved { id: id.clone(), task: task.clone(), role: IN.into(), peer: peer.clone(), state: "receiving".into(), doc };
+        let saved = Saved { id: id.clone(), task: task.clone(), role: IN.into(), peer: peer.to_string(), state: "receiving".into(), doc };
         if let Err(error) = self.db.atomically(|conn| transfer::save(conn, &saved)) {
             return responder.reply(Err(KmuxError::new("failed", format!("couldn't save the transfer of {task}: {error}"))));
         }

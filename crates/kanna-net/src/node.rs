@@ -25,7 +25,6 @@ const PAIRING: &str = "pair";
 
 const APP_HELLO: &str = "app.hello";
 
-pub const PEER: &str = "peer";
 
 const REPLICA: &str = "replica";
 
@@ -72,6 +71,9 @@ pub(crate) fn refusal(failure: &Failure) -> Value {
 
 pub trait Host: Send + Sync + 'static {
     fn request(&self, from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>);
+    fn replica(&self, _peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>) {
+        reply(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "unavailable", "message": "this machine keeps no replica" } }))
+    }
     fn confirm(&self, question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send>);
     fn save(&self, state: Value);
     fn app(&self, _from: String, _hello: Value, _stream: std::os::unix::net::UnixStream) {}
@@ -789,7 +791,7 @@ impl Node {
         if kind == "transfer" {
             let reply = match cert {
                 Some(_) => refusal(&Failure::new("not_a_daemon", "only a machine's daemon sends a task")),
-                None => self.take_transfer(&remote, &from, &mut recv).await,
+                None => self.take_transfer(&remote, &mut recv).await,
             };
             let _ = write_line(&mut send, &reply).await;
             let _ = send.finish();
@@ -822,7 +824,7 @@ impl Node {
             return;
         }
         if kind == "control" || kind == "sync" {
-            while let Ok(mut request) = read_line(&mut recv, MAX_LINE).await {
+            while let Ok(request) = read_line(&mut recv, MAX_LINE).await {
                 if let Err(failure) = self.admit(&remote, cert.as_ref()) {
                     let id = request.get("id").cloned().unwrap_or(Value::Null);
                     let _ = write_line(&mut send, &json!({ "id": id, "ok": false, "error": { "code": failure.code, "message": failure.message } })).await;
@@ -853,14 +855,10 @@ impl Node {
                     }
                     continue;
                 }
-                if let Some(args) = request.get_mut("args").and_then(Value::as_object_mut) {
-                    if kind == "sync" {
-                        args.insert(PEER.into(), json!(remote));
-                    } else if replica {
-                        args.remove(PEER);
-                    }
-                }
-                let reply = self.control(&from, request).await;
+                let reply = match kind == "sync" {
+                    true => self.replica(&remote, request).await,
+                    false => self.control(&from, request).await,
+                };
                 if write_line(&mut send, &reply).await.is_err() {
                     return;
                 }
@@ -1073,7 +1071,7 @@ impl Node {
         let _ = send.finish();
     }
 
-    async fn take_transfer(&self, remote: &str, from: &str, recv: &mut BufReader<RecvStream>) -> Value {
+    async fn take_transfer(&self, remote: &str, recv: &mut BufReader<RecvStream>) -> Value {
         let header = match read_line(recv, MAX_LINE).await {
             Ok(header) => header,
             Err(e) => return refusal(&Failure::new("bad_request", format!("no transfer header: {e}"))),
@@ -1094,8 +1092,7 @@ impl Node {
         args.insert("action".into(), json!("transfer"));
         args.insert("id".into(), json!(id));
         args.insert("file".into(), json!(file.to_string_lossy()));
-        args.insert(PEER.into(), json!(remote));
-        self.control(from, json!({ "id": 1, "cmd": REPLICA, "args": args })).await
+        self.replica(remote, json!({ "id": 1, "cmd": REPLICA, "args": args })).await
     }
 
     pub async fn transfer(&self, key: &str, id: &str, args: Value, path: &std::path::Path) -> Result<Value, Failure> {
@@ -1109,6 +1106,15 @@ impl Node {
         tokio::io::copy(&mut file, &mut send).await.map_err(|e| lost(e.to_string()))?;
         let _ = send.finish();
         read_line(&mut recv, MAX_LINE).await.map_err(lost)
+    }
+
+    async fn replica(&self, peer: &str, request: Value) -> Value {
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        let (tx, rx) = oneshot::channel();
+        self.0.host.replica(peer.to_string(), request, Box::new(move |reply| {
+            let _ = tx.send(reply);
+        }));
+        rx.await.unwrap_or_else(|_| json!({ "id": id, "ok": false, "error": { "code": "failed", "message": "the daemon dropped the request" } }))
     }
 
     async fn control(&self, from: &str, request: Value) -> Value {
