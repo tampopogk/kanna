@@ -28,6 +28,7 @@ mod instance;
 mod merging;
 mod moving;
 mod phone;
+pub(crate) use phone::tail;
 mod workers;
 
 pub use workers::{Offer, Placed};
@@ -3713,6 +3714,7 @@ impl Tasks {
             None if recipient == PLANNER => "no-planner".into(),
             None => "stopped".into(),
         };
+        let state = if from == PHONE && crate::questions::waits(&self.db, &recipient) { "question".to_string() } else { state };
         let status = pane.as_deref().and_then(|pane| self.core.upgrade()?.pane(pane)?.status).as_deref().and_then(Status::parse);
         let channel = pane.as_deref().and_then(|pane| self.channel(pane));
         let soon = channel.as_ref().zip(pane.as_deref()).is_some_and(|(channel, pane)| matches!(channel, Channel::Claude(_)) && self.undeliverable(channel).is_none() && messages::mid_turn(channel, status, self.attested(pane, std::slice::from_ref(&message))));

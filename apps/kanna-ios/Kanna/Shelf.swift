@@ -158,7 +158,9 @@ struct TaskDetail: View {
         if let t = item {
             VStack(spacing: 0) {
                 OfflineBanner()
-                if t.status == .needs {
+                if t.asksInTerminal {
+                    Banner(icon: "exclamationmark.circle", color: K.warn, background: K.warnTint, title: "Needs you", detail: "It asks in its terminal. Answer here, or at the Mac")
+                } else if t.status == .needs {
                     Banner(icon: "exclamationmark.circle", color: K.warn, background: K.warnTint, title: "Needs you", detail: "Stopped \(t.age) ago, waiting for an answer")
                 }
                 if t.status == .failed {
@@ -213,7 +215,7 @@ struct TaskDetail: View {
             }
             .background(K.bg)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(placeholder: t.status == .needs ? "Answer the task" : "Message this task") { store.message(task: id, text: $0) }
+                Composer(placeholder: t.status == .needs && !t.asksInTerminal ? "Answer the task" : "Message this task") { store.message(task: id, text: $0) }
             }
             .pushedNav()
             .task(id: id) { await store.read(id) }

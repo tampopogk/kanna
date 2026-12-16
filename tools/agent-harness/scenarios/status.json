@@ -81,6 +81,9 @@
       "after_tool": [
         "SHELL_IN_BACKGROUND_DONE: the command runs on in the background."
       ]
-    }
+    },
+    {"match": "ASK_QUESTIONS", "ask": [{"header": "Approach", "question": "Which approach should the app take?", "multiSelect": false, "options": [{"label": "Native", "description": "SwiftUI on the phone"}, {"label": "Web", "description": "A page in Safari"}]}, {"header": "Sign-in", "question": "How do people sign in?", "multiSelect": false, "options": [{"label": "Passkeys", "description": "No passwords at all"}, {"label": "Email link", "description": "A link in their inbox"}, {"label": "Apple", "description": "Sign in with Apple"}]}, {"header": "Billing", "question": "Which billing features?", "multiSelect": true, "options": [{"label": "Trials", "description": "Fourteen days free"}, {"label": "Coupons", "description": "Codes at checkout"}, {"label": "Invoices", "description": "PDFs by email"}]}, {"header": "Target", "question": "Who is it for first?", "multiSelect": false, "options": [{"label": "Teachers", "description": "Classrooms"}, {"label": "Students", "description": "Homework"}]}], "after_tool": ["ASK_DONE: thanks for the answers."]},
+    {"match": "ASK_ONE", "ask": [{"header": "Merge", "question": "Merge it now?", "multiSelect": false, "options": [{"label": "Yes", "description": "Queue it"}, {"label": "No", "description": "Wait for review"}]}], "after_tool": ["ASK_ONE_DONE"]},
+    {"match": "ASK_MANY", "ask": [{"header": "Billing", "question": "Which billing features?", "multiSelect": true, "options": [{"label": "Trials", "description": "Fourteen days free"}, {"label": "Coupons", "description": "Codes at checkout"}]}], "after_tool": ["ASK_MANY_DONE"]}
   ]
 }

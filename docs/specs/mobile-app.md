@@ -1,6 +1,6 @@
 # Kanna on the Phone
 
-**Status:** slices 1 to 4 and A built, the rest planned · **Parts:** [link and pairing](mobile-link.md), [chat and the planner](mobile-chat.md), [Shelf](mobile-shelf.md), [Machines and Stats](mobile-machines.md), [quiz](mobile-quiz.md), [project picker](mobile-project-picker.md) · **Mockup:** [`references/mockups/mobile.html`](../../references/mockups/mobile.html) · **Prototype:** [`references/prototypes/mobile`](../../references/prototypes/mobile/README.md) · **Builds on:** [your machines](machines.md), [agent messaging](agent-messaging.md), [planning terminal](planning-agent.md)
+**Status:** slices 1 to 4 and A built, the rest planned · **Parts:** [link and pairing](mobile-link.md), [chat and the planner](mobile-chat.md), [Shelf](mobile-shelf.md), [Machines and Stats](mobile-machines.md), [quiz](mobile-quiz.md), [project picker](mobile-project-picker.md), [an agent's questions](mobile-questions.md) · **Mockup:** [`references/mockups/mobile.html`](../../references/mockups/mobile.html) · **Prototype:** [`references/prototypes/mobile`](../../references/prototypes/mobile/README.md) · **Builds on:** [your machines](machines.md), [agent messaging](agent-messaging.md), [planning terminal](planning-agent.md)
 
 A native SwiftUI iPhone app that lets you steer a repo from your pocket by talking to its planning agent. You chat with **the repo's planner, one repo at a time**, and it answers through the `kanna` CLI, so there is one agent and never a second cook in the kitchen. You see only what it chooses to tell you: no tool calls, no terminal, no noise.
 
@@ -78,7 +78,7 @@ flowchart LR
 
 ## 4. Decisions
 
-D1 to D13 are the mockup's; the [prototype's README](../../references/prototypes/mobile/README.md#the-decisions-for-the-spec-task) has how each came out in its flows.
+D1 to D13 are the mockup's, D14 [its own](../../references/mockups/phone-questions.html); the [prototype's README](../../references/prototypes/mobile/README.md#the-decisions-for-the-spec-task) has how each came out in its flows.
 
 | | Decision | Settled as | Designed in |
 |---|---|---|---|
@@ -95,6 +95,7 @@ D1 to D13 are the mockup's; the [prototype's README](../../references/prototypes
 | D11 | When a streak breaks | Falls away. Mac rounds count towards the map | [quiz §3](mobile-quiz.md#3-subsystems-and-mastery) |
 | D12 | Rounds written ahead | Starting a round starts writing the next | [quiz §1](mobile-quiz.md#1-rounds-written-ahead) |
 | D13 | A phone in the peer log | Its own device key and a `phone` role; the Mac shows the code | [link §1–2](mobile-link.md#1-a-phone-in-the-peer-log) |
+| D14 | An agent's question dialog | Shown on the phone from the session file, answered by keys into its terminal; permission prompts later | [questions](mobile-questions.md) |
 
 ## 5. What depends on a real iPhone
 

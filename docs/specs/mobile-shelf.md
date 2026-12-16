@@ -75,7 +75,7 @@ A task answers the phone the way the planner does, and what it writes anywhere e
 - **A choice** is `task.choose {task, id, seq, choice}`: the task's machine keeps it on the question, then it's a message, `I chose: LABEL`. Typing answers too, and the choices go.
 - **An open question is *needs you*:** the newest item is an `ask` with no choice and no message from the phone since, and the Shelf says so though the agent's turn is over.
 - **A turn that used `kanna phone` adds no last words,** so nothing shows twice. A task nobody messaged from the phone still shows its replies below, so nothing depends on an agent remembering.
-- **Known gap:** a prompt tool's question on a running task holds any message until it's answered on the Mac ([delivery](agent-messaging.md#2-delivery)). The phone shows it as last words, plain text.
+- **A question dialog** in the task's terminal shows on its page as a card the phone answers ([questions](mobile-questions.md)); a message waits until it's answered, and says so.
 
 ### Last words
 

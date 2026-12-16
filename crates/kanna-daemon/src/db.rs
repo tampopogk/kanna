@@ -385,6 +385,22 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
         doc text not null default '{}' check (json_valid(doc))
     );
     create index queue_tests_by_commit on queue_tests (repo, tested, stage, id);
+"), Step::Sql("
+    create table phone_chat_wider (
+        repo text not null,
+        seq integer not null,
+        at real not null,
+        kind text not null check (kind in ('me', 'say', 'ask', 'show', 'round', 'sys', 'dialog')),
+        client text,
+        message integer references messages (id),
+        read integer not null default 0,
+        doc text not null default '{}' check (json_valid(doc)),
+        primary key (repo, seq)
+    );
+    insert into phone_chat_wider (repo, seq, at, kind, client, message, read, doc) select repo, seq, at, kind, client, message, read, doc from phone_chat;
+    drop table phone_chat;
+    alter table phone_chat_wider rename to phone_chat;
+    create unique index phone_chat_once on phone_chat (repo, client) where client is not null;
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -1012,6 +1028,12 @@ impl Db {
         Ok(doc.and_then(|doc| serde_json::from_str(&doc).ok()))
     }
 
+    pub fn planners(&self) -> rusqlite::Result<Vec<(String, Value)>> {
+        let mut statement = self.conn.prepare("select path, doc from planners")?;
+        let rows = statement.query_map([], |r| Ok((r.get(0)?, doc_of(r.get(1)?))))?;
+        rows.collect()
+    }
+
     pub fn put_planner(&self, path: &str, doc: &Value) -> rusqlite::Result<()> {
         self.conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
     }
@@ -1134,6 +1156,16 @@ impl Db {
         let mut statement = self.conn.prepare("select seq, at, kind, client, message, doc from phone_chat where repo = ?1 and seq > ?2 order by seq")?;
         let rows = statement.query_map(params![repo, after], Self::phone_item_row)?;
         rows.collect()
+    }
+
+    pub fn phone_dialogs(&self) -> rusqlite::Result<Vec<(String, PhoneItem)>> {
+        let mut statement = self.conn.prepare("select seq, at, kind, client, message, doc, repo from phone_chat where kind = 'dialog' and json_extract(doc, '$.state') in ('open', 'touched', 'sending', 'failed') order by at")?;
+        let rows = statement.query_map([], |r| Ok((r.get(6)?, Self::phone_item_row(r)?)))?;
+        rows.collect()
+    }
+
+    pub fn phone_dialog(&self, thread: &str) -> rusqlite::Result<Option<PhoneItem>> {
+        self.conn.query_row("select seq, at, kind, client, message, doc from phone_chat where repo = ?1 and kind = 'dialog' order by seq desc limit 1", [thread], Self::phone_item_row).optional()
     }
 
     pub fn phone_asked(&self, thread: &str) -> rusqlite::Result<Option<f64>> {
@@ -2521,6 +2553,29 @@ mod tests {
         assert_eq!(db.planner("/w/app").unwrap(), Some(serde_json::json!({ "agent": "claude", "session": "s2" })));
         assert_eq!(db.planner("/w/tool").unwrap(), Some(serde_json::json!({ "agent": "codex" })));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_phone_chat_from_before_dialogs_keeps_its_items_and_takes_one() {
+        let dir = folder("dialogs-migration");
+        let wider = MIGRATIONS.iter().position(|s| matches!(s, Step::Sql(sql) if sql.contains("phone_chat_wider"))).unwrap();
+        let conn = connect(&dir.join(FILE)).unwrap();
+        for step in &MIGRATIONS[..wider] {
+            match step {
+                Step::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Step::Run(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.pragma_update(None, "user_version", wider as i64).unwrap();
+        conn.execute("insert into phone_chat (repo, seq, at, kind, client, read, doc) values ('r', 1, 5.0, 'me', 'c1', 1, '{\"text\":\"hi\"}')", []).unwrap();
+        drop(conn);
+        let db = Db::open(&dir).unwrap();
+        let kept = db.phone_item_of("r", "c1").unwrap().unwrap();
+        assert_eq!((kept.seq, kept.doc["text"].as_str()), (1, Some("hi")));
+        let asked = db.put_phone_item("r", "dialog", None, None, &serde_json::json!({ "state": "open" })).unwrap();
+        assert_eq!(asked.seq, 2);
+        assert_eq!(db.phone_dialogs().unwrap().len(), 1);
+        assert_eq!(db.phone_dialog("r").unwrap().unwrap().seq, 2);
     }
 
     #[test]

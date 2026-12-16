@@ -4,7 +4,7 @@ use crate::reports::Kept;
 use crate::Event;
 use kanna_detect::program::{self, Program, Version};
 use kanna_detect::{agents, Status};
-use kanna_vt::{ProgramState, ProgramStatus};
+use kanna_vt::{Need, ProgramState, ProgramStatus};
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,6 +147,13 @@ impl Detector {
             records,
             parked: watch.parked.clone(),
         })
+    }
+
+    pub fn asks(&self, terminal: &str) -> bool {
+        let watches = lock(&self.shared.watches);
+        let Some(watch) = watches.get(terminal).filter(|w| w.program.is_some() && w.parked.is_none()) else { return false };
+        let feed = lock(&watch.feed);
+        feed.reported(program::foreground_group(watch.master.as_raw_fd())).is_some() && feed.program_statuses().iter().any(|r| r.id.is_empty() && r.need == Some(Need::Question))
     }
 
     fn poke(&self) {
