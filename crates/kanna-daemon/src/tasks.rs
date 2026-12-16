@@ -2807,6 +2807,9 @@ impl Tasks {
     }
 
     fn wait_on_you(self: &Rc<Self>, pane: &str, entry: &Entry, now: Instant) {
+        if self.ending(pane) {
+            return;
+        }
         self.waiting_on_you.borrow_mut().insert(pane.to_string(), now);
         log!("kanna-daemon: {}'s agent {pane} is asking, so it waits with its dialog open and its runner goes to the next task", entry.id);
         self.keep_asked(pane);
@@ -9296,6 +9299,10 @@ esac"#, protocol.display()));
             t.tasks.tick();
             panes.push(pane);
         }
+        assert!(t.tasks.ending(&panes[0]));
+        let quitting = t.tasks.pane_entry(&panes[0]).unwrap();
+        t.tasks.wait_on_you(&panes[0], &quitting, Instant::now());
+        assert!(!t.tasks.waiting_on_you.borrow().contains_key(&panes[0]), "one being hung up doesn't wait again, whatever order a tick sees them in");
         t.settle(|| !alive(&t.core, &panes[0]));
         assert_eq!(*t.agents.dialogs.borrow(), [format!("{}: unanswered", panes[0])], "claude waited longest, so it's hung up, and its dialog isn't answered");
         assert!(alive(&t.core, &panes[1]), "opencode has no fallback, so it isn't counted and keeps waiting");
