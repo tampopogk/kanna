@@ -69,7 +69,7 @@ final class FlowTests: XCTestCase {
         tap("Something else")
         let words = app.textFields["own-words"]
         XCTAssertTrue(words.waitForExistence(timeout: 5))
-        words.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Something else opens the keyboard on its field")
         words.typeText("Gift cards, too")
         shot("dialog-several")
         app.buttons["dialog-next"].tap()

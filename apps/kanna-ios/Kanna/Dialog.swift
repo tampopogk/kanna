@@ -186,8 +186,13 @@ struct DialogCard: View {
     }
 
     private func go(_ step: Int) {
-        writing = false
+        hideKeyboard()
         withAnimation(.snappy) { change { $0.step = step } }
+    }
+
+    private func hideKeyboard() {
+        writing = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     @ViewBuilder private func asking(off: Bool) -> some View {
@@ -250,7 +255,7 @@ struct DialogCard: View {
         ForEach(question.options, id: \.label) { option in
             K.line.frame(height: 1)
             choice(option.label, option.description, on: draft.picks[n].contains(option.label), several: question.several) {
-                writing = false
+                hideKeyboard()
                 withAnimation(.snappy) { change { $0.pick(n, question, option.label) } }
             }
             .disabled(off)
@@ -258,13 +263,14 @@ struct DialogCard: View {
         K.line.frame(height: 1)
         choice("Something else", nil, on: draft.other[n], several: question.several) {
             change { $0.pickOther(n, question) }
-            writing = store.draft(dialog).other[n]
+            if !store.draft(dialog).other[n] { hideKeyboard() }
         }
         .disabled(off)
         if draft.other[n], !off {
             TextField("In your own words", text: Binding(get: { draft.words[n] }, set: { words in change { $0.words[n] = words } }))
                 .font(.system(size: 15))
                 .focused($writing)
+                .onAppear { if draft.words[n].isEmpty { writing = true } }
                 .submitLabel(.done)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
