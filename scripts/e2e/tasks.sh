@@ -1502,6 +1502,7 @@ KOJO
 mkdir -p .kanna/tmp
 git rev-parse HEAD >>.kanna/tmp/tested
 if [ -e slow ] && [ ! -e .kanna/tmp/slept ]; then touch .kanna/tmp/slept; sleep 10; fi
+if [ -e slow-3 ] && [ ! -e .kanna/tmp/slept-3 ]; then touch .kanna/tmp/slept-3; sleep 12; fi
 if [ -e slow-again ] && [ ! -e broken-11 ] && [ ! -e .kanna/tmp/slept-again ]; then touch .kanna/tmp/slept-again; sleep 8; fi
 failed=0
 echo "running tests"
@@ -1522,6 +1523,12 @@ case "$mode" in
       [ "$state" = candidate ] && [ "$merge" != - ] || continue
       if git diff --name-only "$merge^1" "$merge" | grep -q '^broken'; then "$KANNA_CLI" queue putback "$task" "broken fails: $branch added it" >>.kanna/tmp/judge-said 2>&1; fi
     done <"$KANNA_MERGE_ENTRIES" ;;
+  stall)
+    turn="$(cat .kanna/tmp/stalls 2>/dev/null || echo 0)"; turn=$((turn + 1)); echo "$turn" >.kanna/tmp/stalls
+    case "$turn" in
+      1) set -- 1 3 ;; 2) set -- 2 3 ;; 3) set -- 3 4 ;; 4) set -- 1 2 3 ;; 5) set -- 1 3 4 ;; *) set -- ;;
+    esac
+    [ $# = 0 ] || "$KANNA_CLI" queue pick "$@" >>.kanna/tmp/judge-said 2>&1 ;;
   wrong)
     if [ ! -e .kanna/tmp/guessed ]; then touch .kanna/tmp/guessed; "$KANNA_CLI" queue putback 1 "a guess" >>.kanna/tmp/judge-said 2>&1; fi ;;
 esac
@@ -1537,7 +1544,7 @@ JUDGE
   printf '{"version": 1, "tasks": {"timeout": 5}}\n' >"$repo/.kanna/config.json"
   git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "$me line $LINENO"; return 1; }
   in_repo() { (cd "$repo" && kanna "$@"); }
-  local n count=20
+  local n count=28
   for n in $(seq $count); do in_repo task new "T$n" "say hi" --agent "$fake/claude" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
   for n in $(seq $count); do kanna task start "$(tid "$n")" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
   local ids=(""); for n in $(seq $count); do ids+=("$(tid "$n")"); done
@@ -1629,6 +1636,24 @@ assert b["candidates"][0]["places"] == [1, 2, 3, 4] and b["candidates"][0]["tip"
   check test "$(db "select group_concat(json_extract(c.value, '$.by') || ':' || json_array_length(c.value, '$.entries') || ':' || json_extract(c.value, '$.verdict'), ' ') from merge_batches b, json_each(b.doc, '$.candidates') c where b.id = '$(batch_of 19)'")" == "start:4:fail judge:3:fail halves:1:pass halves:1:fail" || { echo "$me: the wrongly put back batch's candidates"; dump; return 1; }
   [[ "$(batch_of 17)" != "$(batch_of 19)" && "$(batch_of 17)" == "$(batch_of 20)" ]] || { echo "$me: the wrongly put back T17 and T20 didn't land together in the next batch"; dump; return 1; }
   check test "$(db "select count(*) from messages where recipient = '${ids[17]}' and sender like 'queue-%'")" == 0 || { echo "$me: T17, wrongly put back, was blamed"; return 1; }
+
+  work 21 sh -c 'echo a >s.txt; touch slow-3' && work 22 sh -c 'echo b >s.txt' && work 23 sh -c 'echo x >m.txt' || { echo "$me line $LINENO"; return 1; }
+  echo main >"$repo/m.txt" && git -C "$repo" add -A && git -C "$repo" commit -qm "main adds m" || { echo "$me line $LINENO"; return 1; }
+  merge 21 && merge 22 && merge 23 && merge 24 || return 1
+  check wait_for 120 test -e "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/slept-3" || { echo "$me: the conflicts batch's test didn't start"; dump; return 1; }
+  check test "$(states 21 22 23 24)" == "testing queued failed testing" || { echo "$me: a conflict with a batch-mate should wait in line and one with main be handed back: $(states 21 22 23 24)"; dump; return 1; }
+  grep -qE "conflicts with .T21. in the batch before it: it merges once that has landed" <<<"$(in_repo queue list)" || { echo "$me: T22 doesn't say what it waits for:"; in_repo queue list; return 1; }
+  stop_daemon; start_daemon || { echo "$me: the daemon didn't come back mid-test"; return 1; }
+  check wait_for 150 eval '[[ "$(states 21 22 23 24)" == "landed failed failed landed" ]]' || { echo "$me: after a restart mid-test the conflicts batch ended: $(states 21 22 23 24)"; dump; return 1; }
+  [[ "$(batch_of 22)" != "$(batch_of 21)" ]] || { echo "$me: T22 wasn't tried again in the next batch"; dump; return 1; }
+  grep -qE " T23 +merge-failed +(claude +)?cannot resolve" <<<"$(in_repo task list)" || { echo "$me: T23 isn't merge-failed with its resolver's answer:"; in_repo task list; return 1; }
+
+  echo stall >"$repo/.kanna/tmp/judge-mode"
+  work 27 touch broken-27 || { echo "$me line $LINENO"; return 1; }
+  merge 25 && merge 26 && merge 27 && merge 28 || return 1
+  check wait_for 300 eval '[[ "$(states 25 26 27 28)" == "landed landed failed landed" ]]' || { echo "$me: with the loop's max spent, the entries didn't run one at a time: $(states 25 26 27 28)"; dump; return 1; }
+  check test "$(db "select group_concat(json_extract(e.value, '$.state'), ' ') from merge_batches b, json_each(b.doc, '$.entries') e where (select count(*) from json_each(b.doc, '$.candidates') c where json_extract(c.value, '$.verdict') = 'fail') = 6")" == "next next next next" || { echo "$me: no batch spent its 6 tests and sent its 4 back to run alone"; dump; return 1; }
+  [[ "$(batch_of 25)" != "$(batch_of 26)" && "$(batch_of 26)" != "$(batch_of 28)" ]] || { echo "$me: the spent batch's entries didn't each run alone"; dump; return 1; }
   check test "$(sort "$tested" | uniq -d | grep -vc "^$broken_main$")" == 0 || { echo "$me: a commit was tested twice:"; sort "$tested" | uniq -c; return 1; }
 }
 

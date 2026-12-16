@@ -215,11 +215,11 @@ Every decision is read from what is stored: the batch's row (each entry's state,
 
 Settled: 8 for this repo, the default pipeline batches too, and it is built before [merge queue across machines](merge-queue-machines.md), on one machine.
 
-**Left to build:** the phone's and Stats' view of a batch and the Desk's news lines ([10](#10-what-you-see)); `kanna task list`'s line for the batch; e2e checks 8 to 10 below.
+**Left to build:** the phone's and Stats' view of a batch and the Desk's news lines ([10](#10-what-you-see)), and `kanna task list`'s line for the batch.
 
 ## 14. Tests
 
-e2e `merge_queue_batches`, on the mock repo with `batch = 4`, `settle by halves` and a judge written in shell (1 to 7 and 11 are written; 8 to 10 are left):
+e2e `merge_queue_batches`, on the mock repo with `batch = 4`, `settle by halves` and a judge written in shell:
 
 1. Four passing entries land on one test, main's first-parent history holding four merge commits with their messages.
 2. An entry that joins mid-test waits and is in the next batch.
