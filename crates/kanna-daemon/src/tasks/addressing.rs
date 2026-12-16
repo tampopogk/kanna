@@ -9,6 +9,32 @@ pub struct Here {
     pub name: String,
 }
 
+pub(super) struct Origin {
+    pub identity: String,
+    pub name: String,
+}
+
+impl Origin {
+    pub fn of(repo: &str) -> Origin {
+        Origin { identity: identity(repo).unwrap_or_else(|| repo.to_string()), name: name_of(repo) }
+    }
+}
+
+pub(super) struct Sending {
+    pub from: String,
+    pub repo: Option<String>,
+    pub mode: Option<String>,
+    pub origin: Option<Origin>,
+    pub client: Option<String>,
+}
+
+impl Sending {
+    pub fn vouched(&self, to: &str, text: &str) -> Value {
+        let origin = self.origin.as_ref();
+        json!({ "action": "send", "to": to, "text": text, "from": self.from, "repo": opt(self.repo.as_deref()), "mode": opt(self.mode.as_deref()), "origin": opt(origin.map(|o| o.name.as_str())), "originIdentity": opt(origin.map(|o| o.identity.as_str())), "client": opt(self.client.as_deref()) })
+    }
+}
+
 pub fn name_of(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
@@ -63,13 +89,32 @@ impl Tasks {
         Ok(found.into_iter().next())
     }
 
-    pub(crate) fn where_planner(&self, args: &Value) -> Result<Map, KmuxError> {
-        let word = string(args, "project").ok_or_else(|| bad("say which project: planner:NAME"))?;
+    fn planner_found(&self, word: &str) -> Result<(Option<Here>, Option<phone::ProjectRecord>), KmuxError> {
         let here = self.project_here(word)?;
         let record = match &here {
             Some(h) => h.identity.as_deref().and_then(|id| self.project_record(id)),
             None => self.project_elsewhere(word)?,
         };
+        Ok((here, record))
+    }
+
+    fn planner_key(&self, here: Option<&Here>, record: Option<&phone::ProjectRecord>) -> Option<String> {
+        if here.is_some_and(|h| self.planner_of(&h.path, &self.planners()).is_some()) {
+            return None;
+        }
+        let roster = self.machines();
+        let live = |key: &str| key == roster.me.key || roster.peers.iter().any(|p| p.key == key);
+        record.and_then(|r| r.planner_machine(&roster.me.key, &live)).filter(|key| *key != roster.me.key)
+    }
+
+    pub(super) fn planner_elsewhere(&self, word: &str) -> Option<String> {
+        let (here, record) = self.planner_found(word).ok()?;
+        self.planner_key(here.as_ref(), record.as_ref())
+    }
+
+    pub(crate) fn where_planner(&self, args: &Value) -> Result<Map, KmuxError> {
+        let word = string(args, "project").ok_or_else(|| bad("say which project: planner:NAME"))?;
+        let (here, record) = self.planner_found(word)?;
         let roster = self.machines();
         let mut out = Map::from_iter([("me".to_string(), json!(roster.me.name))]);
         let name = here.as_ref().map(|h| h.name.clone()).or_else(|| record.as_ref().map(|r| r.name.clone())).unwrap_or_else(|| word.to_string());
@@ -81,9 +126,7 @@ impl Tasks {
             out.insert("open".into(), json!(true));
             return Ok(out);
         }
-        let live = |key: &str| key == roster.me.key || roster.peers.iter().any(|p| p.key == key);
-        let chosen = record.as_ref().and_then(|r| r.planner_machine(&roster.me.key, &live)).filter(|key| *key != roster.me.key);
-        if let Some(key) = chosen {
+        if let Some(key) = self.planner_key(here.as_ref(), record.as_ref()) {
             let peer = roster.peers.iter().find(|p| p.key == key);
             out.insert("machine".into(), json!(roster.name_of(&key)));
             out.insert("host".into(), opt(peer.map(|p| if p.name.is_empty() { p.key.as_str() } else { p.name.as_str() })));
@@ -104,18 +147,9 @@ impl Tasks {
         }
     }
 
-    pub(crate) fn origin_of(&self, args: &Value, from: &str, sender_repo: Option<&str>, recipient_repo: &str) -> Option<String> {
-        if from == USER || from == PHONE {
-            return None;
-        }
+    pub(super) fn origin_of(&self, sender: Option<Origin>, recipient_repo: &str) -> Option<String> {
+        let Origin { identity: mine, name } = sender?;
         let theirs = identity(recipient_repo).unwrap_or_else(|| recipient_repo.to_string());
-        let (mine, name) = match (string(args, "originIdentity"), string(args, "origin")) {
-            (Some(id), Some(name)) if string(args, "sender") == Some(from) => (id.to_string(), name.to_string()),
-            _ => {
-                let repo = sender_repo?;
-                (identity(repo).unwrap_or_else(|| repo.to_string()), name_of(repo))
-            }
-        };
         (mine != theirs && !same_folder(Path::new(&mine), Path::new(&theirs))).then_some(name)
     }
 

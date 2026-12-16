@@ -281,14 +281,12 @@ fn keep_copy(request: &Value, reply: &Value, mux: &mut Session, remote: &crate::
     let to = settled["to"].as_str().or(reply["to"].as_str()).map(String::from).unwrap_or_else(|| reply["to"]["short"].as_str().unwrap_or("?").to_string());
     let record = json!({ "machine": remote.machine, "message": reply["message"], "to": to, "state": settled["state"], "why": settled["why"], "read": settled["read"] });
     let mut asked = json!({ "action": "sent", "remote": record, "recipient": request["to"], "text": request["text"] });
-    for field in ["sender", "repo", "by"] {
+    for field in ["repo", "by"] {
         if request[field].is_string() {
             asked[field] = request[field].clone();
         }
     }
-    let host = mux.host.take();
     let _ = mux.call("tasks", asked);
-    mux.host = host;
 }
 
 pub fn refresh_copies(reply: &mut Value, mux: &mut Session) {
@@ -319,7 +317,12 @@ fn after(request: &Value, reply: &mut Value, mux: &mut Session, call: &mut Call)
         reply["freed"] = Value::Array(freed(waiting, done));
     }
     if request["action"] == "send" {
+        let chosen = mux.host.clone();
+        if let Some(remote) = &call.remote {
+            mux.host = Some(remote.host.clone());
+        }
         settle(reply, mux);
+        mux.host = chosen;
         if let Some(remote) = &call.remote {
             reply["elsewhere"] = json!(remote.machine);
             keep_copy(request, reply, mux, remote);
