@@ -1,6 +1,6 @@
 # Phone: the Shelf
 
-**Status:** built on the LAN ([slice 2](mobile-app.md#9-build-order)); a planner's last words aren't · **Tested:** e2e `phone_shelf` (one daemon, the mock as claude), `real_agent_last_words` (real claude and codex), `crates/kanna/tests/machines_shelf.rs` (two daemons), `kanna-detect` `last_words`, `FlowTests` on the fixture backend, `DeviceTests.testShelf` on a real iPhone · **Part of:** [Kanna on the phone](mobile-app.md) · **Builds on:** [each app's Desks](app-desk.md), [tasks across machines](machine-tasks.md), [agent messaging](agent-messaging.md), [Shelf runners](shelf-runners.md)
+**Status:** built on the LAN ([slice 2](mobile-app.md#9-build-order)); a planner's last words aren't · **Tested:** e2e `phone_shelf` (one daemon, the mock as claude), the daemon's `the_phone_shows_a_queued_task_in_the_merge_queue_with_its_stage_and_place_then_how_it_left`, `real_agent_last_words` (real claude and codex), `crates/kanna/tests/machines_shelf.rs` (two daemons), `kanna-detect` `last_words`, `FlowTests` on the fixture backend, `DeviceTests.testShelf` on a real iPhone · **Part of:** [Kanna on the phone](mobile-app.md) · **Builds on:** [each app's Desks](app-desk.md), [tasks across machines](machine-tasks.md), [agent messaging](agent-messaging.md), [Shelf runners](shelf-runners.md)
 
 The phone shows the repo's tasks wherever they run, and does three things with them: **pick**, **message** and **read**. Anything else, you ask the planner. A pick lands on a Mac whose app is closed, a task that needs you says why, and a message to a task that hasn't started goes with its first message.
 
@@ -21,6 +21,14 @@ The phone shows the repo's tasks wherever they run, and does three things with t
 - **`task.send {task, id, text}`** leaves a message from `phone`, as the chat's do, so the task knows you can't see its terminal, through [`kanna task send`'s path](agent-messaging.md#1-sending): it wakes a stopped Shelf task, and waits on a Desk task you stopped. `id` is chosen on the phone, so sending twice delivers once. The thread shows the same receipts as the chat.
 - **Fresh while you look:** the daemon sends `tasks {repo}` within a second of a change here, and the phone also lists again every 5 s while the Shelf tab shows, since another machine's status has no notice.
 - **Pick shows only for Shelf tasks.** A task already on a Desk can't be picked.
+
+### The merge queue
+
+Telling a task to merge ends its agent and moves its workspace to the Shelf ([merge queue](merge-queue.md)). Shown as a stopped Shelf task, it looked as if merging had thrown it off its Desk, so a queued task is a state of its own, as on the Mac's [Merge queue tab](merge-queue-tab.md#1-the-tab).
+
+- **`status: merging`,** with `desk` null and `queue: {stage, position, after, why}`: `stage` is the running stage's label from the repo's pipeline (`merging`, `resolving conflicts`, `testing`, `judging a failure`), `queued` while it waits, `needs you` while its run is paused, or `landing`; `position` is its place in line, `after` the name of the entry ahead of it, and `why` what a paused or landing entry waits for. `since` is when the stage started.
+- **A group of its own, Merging,** between the Desks and the Shelf, in queue order: a queued task is neither on a Desk nor can it be picked, and the Mac gives the queue its own tab for the same reason. A row says the stage and the place in line (`testing · 1st in line`, `queued · 2nd in line, after Stats in local time`); a paused one says `needs you` and why. Its page says *In the merge queue* and its place, with no Pick.
+- **How it left:** a failed merge puts the task back on the Shelf with `status: failed` and `failed: WHY`, the queue's reason, until it's queued again; its row says `merge failed · WHY`, and its page a banner with why. A running agent's status shows over it, as in `kanna task list`. A task that landed is done: `tasks.list` adds `landed`, the names of the tasks done lately that left by the queue, and the done list says *landed* beside them, *done* beside the rest.
 
 ## 2. Pick
 

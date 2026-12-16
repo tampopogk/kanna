@@ -722,7 +722,8 @@ impl Phone {
                 let mut tasks = tasks.take();
                 let shown: HashSet<String> = tasks.iter().filter_map(|t| t["id"].as_str().map(String::from)).collect();
                 tasks.extend(this.tasks.shelf_records(&project, &shown));
-                responder.reply(Ok(Map::from_iter([("tasks".to_string(), Value::Array(tasks)), ("desks".to_string(), Value::Array(desks.take())), ("done".to_string(), Value::Array(this.tasks.done_lately(&project)))])));
+                let (done, landed) = this.tasks.done_lately(&project);
+                responder.reply(Ok(Map::from_iter([("tasks".to_string(), Value::Array(tasks)), ("desks".to_string(), Value::Array(desks.take())), ("done".to_string(), Value::Array(done)), ("landed".to_string(), Value::Array(landed))])));
             })
         };
         if peers.is_empty() {

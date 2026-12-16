@@ -21,7 +21,7 @@ pub const COMMAND: Command = Command {
         ("--no-wait", "Return as soon as the pane exists instead of waiting until it is running."),
         ("--app APP", "iOS panes: a .app built for the simulator (installed, then launched) or the bundle ID of an installed app, e.g. com.apple.Preferences."),
         ("--device DEVICE", "iOS panes: a simulator device name or UDID, e.g. \"iPhone 16\". Default: a booted iPhone, else the newest one. The device is booted if needed (this can take a minute) and stays booted after the pane closes."),
-        ("--history", "Web panes only: keep back/forward history (off by default), for `kanna navigate PANE --back` and the Pane menu's Back and Forward."),
+        ("--history", "Web panes only, and on anyway: every web pane Kanna opens keeps back/forward history, for `kanna navigate PANE --back` and the Pane menu's Back and Forward."),
         ("--watch [WORKER]", "Run panes only: show the run's current worker terminal (or WORKER) in a tab of the task's workspace instead; the tab follows the run to each next stage's worker, and what you type there is kept as an intervention."),
     ],
     notes: "Prints the new pane's ID and name. A pane whose command exits stays on screen as `exited`. A docked pane closes only with its window.\nA terminal opened without --split, --size, --tab or --window opens even with Kanna.app closed, and takes its place when the app next opens; anything else starts the app.\nRun from a pane without --window, it opens in that pane's window, not the key one; from a task kept off-screen (on the Desk but not shown, or on the Shelf), in a new tab of the task's window. Run from outside a Kanna terminal, it needs --window: there's no window of yours to open in.\nA docked pane is a task's agent, so open docks none: make a task with `kanna task new`, then `kanna task pick` or `kanna task start`.\n--diff [REF] marks what changed in a markdown doc since REF, inline: added text in green, removed text struck through in red, a bar beside each changed block; ]c and [c jump to the next and previous change. REF is any commit or branch, compared as `git diff REF...` compares: from where HEAD and REF meet, uncommitted changes included. Default: main (or master), so a task's doc shows everything the task changed. --diff A..B shows the doc as it is in commit B, marked against commit A (compared directly, not from where they meet); it's read-only, doesn't follow the file and takes no comments.",
@@ -189,10 +189,10 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
         let path = out["path"].as_str().unwrap_or_default().to_string();
         out.insert("diff".into(), json!(diff_base(&path, reference)?));
     }
-    if history {
-        if kind != "web" {
-            return Err(usage("open", "--history is only for web panes: kanna open web URL --history"));
-        }
+    if history && kind != "web" {
+        return Err(usage("open", "--history is only for web panes: kanna open web URL --history"));
+    }
+    if kind == "web" {
         out.insert("history".into(), json!(true));
     }
     out.insert("type".into(), json!(kind));

@@ -47,6 +47,16 @@ extension AppController {
             accounts.submenu?.addItem(withTitle: label, action: action, keyEquivalent: "").target = self
         }
         app.addItem(.separator())
+        let services = app.addItem(withTitle: "Services", action: nil, keyEquivalent: "")
+        services.submenu = NSMenu(title: services.title)
+        NSApp.servicesMenu = services.submenu
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide \(KannaBuild.name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
+        let hideOthers = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        hideOthers.target = NSApp
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "").target = NSApp
+        app.addItem(.separator())
         app.addItem(withTitle: "Quit \(KannaBuild.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = menu("File", [("New Desk", #selector(newDeskWindow), nil, .cmd("n"))])
         file.addItem(recentMenuItem())
@@ -54,7 +64,7 @@ extension AppController {
         let editItems: [(String, String, String?, Shortcut)?] = [
             ("Undo", "undo:", nil, .cmd("z")), ("Redo", "redo:", nil, .shiftCmd("z")), nil,
             ("Cut", "cut:", nil, .cmd("x")), ("Copy", "copy:", "copy_to_clipboard", .cmd("c")),
-            ("Paste", "paste:", "paste_from_clipboard", .cmd("v")), ("Select All", "selectAll:", "select_all", .cmd("a")),
+            ("Paste", "paste:", "paste_from_clipboard", .cmd("v")), ("Delete", "delete:", nil, Shortcut(key: "", modifiers: [])), ("Select All", "selectAll:", "select_all", .cmd("a")),
         ]
         for entry in editItems {
             guard let (label, action, ghostty, fallback) = entry else {
@@ -89,13 +99,13 @@ extension AppController {
             ("Split Down", #selector(splitDown), "new_split:down", .shiftCmd("d")),
             ("Next Pane", #selector(nextPane), "goto_split:next", .cmd("]")),
             ("Previous Pane", #selector(previousPane), "goto_split:previous", .cmd("[")),
-            ("Zoom", #selector(toggleZoom), "toggle_split_zoom", .shiftCmd("\r")),
+            ("Zoom Pane", #selector(toggleZoom), "toggle_split_zoom", .shiftCmd("\r")),
             ("Move Pane to New Window", #selector(movePaneToNewWindow), nil, nil),
             ("Close Pane", #selector(closeFocusedPane), "close_surface", .cmd("w")),
             nil,
             ("Open URL…", #selector(openURL), nil, .cmd("l")),
-            ("Back", #selector(goBack), nil, nil),
-            ("Forward", #selector(goForward), nil, nil),
+            ("Back", #selector(goBack), nil, .ctrlCmd(String(UnicodeScalar(NSLeftArrowFunctionKey)!))),
+            ("Forward", #selector(goForward), nil, .ctrlCmd(String(UnicodeScalar(NSRightArrowFunctionKey)!))),
             ("Reload", #selector(reloadPane), nil, .cmd("r")),
             ("Comments", #selector(toggleComments), nil, nil),
             ("Home", #selector(pressHome), nil, .shiftCmd("h")),
@@ -112,6 +122,8 @@ extension AppController {
             ("Actual Size", #selector(actualSize), "reset_font_size", .cmd("0")),
             nil,
             ("Overview", #selector(toggleOverview), nil, nil),
+            nil,
+            ("Enter Full Screen", #selector(toggleFullScreen(_:)), nil, Shortcut(key: "f", modifiers: [.command, .control])),
         ])
         _ = menu("Task", [
             ("Show Desk", #selector(toggleDeskView), nil, .cmd(".")),
@@ -127,6 +139,9 @@ extension AppController {
             ("Desk Task 2", #selector(activateDeskTask2), "goto_tab:2", .cmd("2")),
         ])
         let windowMenu = menu("Window", [
+            ("Minimize", #selector(performMiniaturize(_:)), nil, .cmd("m")),
+            ("Zoom", #selector(performZoom(_:)), nil, nil),
+            nil,
             ("New Window", #selector(newWindow), nil, nil),
             ("Close Window", #selector(closeWindow), "close_window", .shiftCmd("w")),
             ("Move Tab to New Window", #selector(moveTabToNewWindow), nil, nil),
@@ -135,7 +150,13 @@ extension AppController {
             ("Next Window", #selector(nextWindow), nil, .cmd("`")),
             ("Previous Window", #selector(previousWindow), nil, .cmd("~")),
             nil,
+            ("Bring All to Front", #selector(arrangeInFront(_:)), nil, nil),
         ])
+        let minimizeAll = NSMenuItem(title: "Minimize All", action: #selector(miniaturizeAll(_:)), keyEquivalent: "m")
+        minimizeAll.keyEquivalentModifierMask = [.command, .option]
+        minimizeAll.isAlternate = true
+        minimizeAll.target = self
+        windowMenu.insertItem(minimizeAll, at: 1)
         if let at = windowMenu.items.firstIndex(where: { $0.title == "Free Window" }) {
             let assign = windowMenu.insertItem(withTitle: "Assign Window to Task", action: nil, keyEquivalent: "", at: at)
             assign.submenu = NSMenu(title: assign.title)
@@ -303,13 +324,22 @@ extension AppController {
         case #selector(toggleComments):
             item.state = commentsOn(pane) ? .on : .off
             return commentsOn(pane) || takesComments(pane)
-        case #selector(goBack), #selector(goForward): return contents.web(pane) != nil || contents.markdown(pane) != nil || contents.code(pane) != nil
+        case #selector(goBack): return contents.canGo(back: true, in: pane)
+        case #selector(goForward): return contents.canGo(back: false, in: pane)
         case #selector(nextPane), #selector(previousPane), #selector(toggleZoom):
             return focusedPane != nil
         case #selector(movePaneToNewWindow): return focusedPane.map { !frozen($0) && !fixed($0) } ?? false
         case #selector(closeFocusedPane): return focusedPane.map { !docked($0) && !fixed($0) } ?? false
         case #selector(nextTab), #selector(previousTab), #selector(moveTabToNewWindow), #selector(closeWindow): return keyWindow != nil
         case #selector(nextWindow), #selector(previousWindow): return cyclable.count > 1
+        case #selector(performMiniaturize(_:)): return frontWindow.map { $0.styleMask.contains(.miniaturizable) && !$0.isMiniaturized } ?? false
+        case #selector(miniaturizeAll(_:)): return NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.miniaturizable) }
+        case #selector(performZoom(_:)): return frontWindow.map { $0.styleMask.contains(.resizable) && !$0.styleMask.contains(.fullScreen) } ?? false
+        case #selector(toggleFullScreen(_:)):
+            let window = frontWindow
+            item.title = window?.styleMask.contains(.fullScreen) == true ? "Exit Full Screen" : "Enter Full Screen"
+            return window.map { $0.styleMask.contains(.fullScreen) || $0.styleMask.contains(.resizable) && $0.collectionBehavior.isDisjoint(with: [.fullScreenNone, .fullScreenAuxiliary]) } ?? false
+        case #selector(arrangeInFront(_:)): return NSApp.windows.contains { $0.isVisible || $0.isMiniaturized }
         case #selector(freeWindow): return keyWindow?["workspace"]?.string != nil
         case #selector(newTabInKeyWindow), #selector(splitRight), #selector(splitDown), #selector(webRight), #selector(webDown),
              #selector(iosRight), #selector(iosDown), #selector(markdownRight), #selector(markdownDown): return !showingDeskView
@@ -563,6 +593,14 @@ extension AppController {
         activateTask(task, into: window)
     }
 
+    private var frontWindow: NSWindow? { NSApp.keyWindow ?? keyWindow?["id"]?.string.flatMap { controllers[$0]?.window } }
+
+    @objc func performMiniaturize(_ sender: Any?) { frontWindow?.performMiniaturize(sender) }
+    @objc func miniaturizeAll(_ sender: Any?) { NSApp.miniaturizeAll(sender) }
+    @objc func performZoom(_ sender: Any?) { frontWindow?.performZoom(sender) }
+    @objc func toggleFullScreen(_ sender: Any?) { frontWindow?.toggleFullScreen(sender) }
+    @objc func arrangeInFront(_ sender: Any?) { NSApp.arrangeInFront(sender) }
+
     @objc func nextWindow() { cycleWindow(1) }
     @objc func previousWindow() { cycleWindow(-1) }
 
@@ -605,5 +643,25 @@ extension AppController {
         userFocused(pane)
         perform()
         return true
+    }
+}
+
+extension NSMenu {
+    private static let systemActions: Set<Selector> = [
+        #selector(AppController.performMiniaturize(_:)), #selector(AppController.miniaturizeAll(_:)), #selector(AppController.performZoom(_:)),
+        #selector(AppController.toggleFullScreen(_:)), #selector(AppController.arrangeInFront(_:)), #selector(NSApplication.hide(_:)),
+        #selector(NSApplication.hideOtherApplications(_:)), #selector(NSApplication.unhideAllApplications(_:)), #selector(NSApplication.terminate(_:)),
+    ]
+
+    func performSystemKeyEquivalent(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        func matches(_ menu: NSMenu) -> Bool {
+            menu.items.contains { item in
+                if let submenu = item.submenu { return matches(submenu) }
+                return item.action.map(Self.systemActions.contains) == true && !item.keyEquivalent.isEmpty
+                    && item.keyEquivalent == event.charactersIgnoringModifiers?.lowercased() && item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]) == modifiers
+            }
+        }
+        return event.type == .keyDown && matches(self) && performKeyEquivalent(with: event)
     }
 }

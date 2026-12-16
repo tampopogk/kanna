@@ -38,11 +38,15 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn clone(home: &Path) -> PathBuf {
-    let repo = home.join(".kanna-v4/repos/team/notes");
+    clone_of(home, "notes")
+}
+
+fn clone_of(home: &Path, name: &str) -> PathBuf {
+    let repo = home.join(".kanna-v4/repos/team").join(name);
     std::fs::create_dir_all(repo.join(".kanna")).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
-    git(&repo, &["remote", "add", "origin", "https://example.com/team/notes.git"]);
+    git(&repo, &["remote", "add", "origin", &format!("https://example.com/team/{name}.git")]);
     std::fs::write(repo.join(".kanna/config.json"), json!({ "version": 1, "shelf": { "runners": 0 } }).to_string()).unwrap();
     repo.canonicalize().unwrap()
 }
@@ -140,5 +144,31 @@ fn a_task_on_another_machine_is_read_screenshot_messaged_and_stopped_by_its_id_a
     let refused = mbp.kanna(&["read", &short]).fails(3, &format!("task-{short} \"Remote work\" runs on vm, which is unreachable"));
     assert!(refused.contains("can't reach vm"), "{refused}");
     mbp.kanna(&["task", "send", &short, "anyone there?"]).fails(3, "runs on vm, which is unreachable");
+    let _ = std::fs::remove_dir_all(&agents);
+}
+
+#[test]
+fn a_task_reaches_another_projects_planner_on_another_machine_as_itself() {
+    let agents = std::env::temp_dir().join(format!("kplanner{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&agents);
+    std::fs::create_dir_all(&agents).unwrap();
+    let agents = agents.canonicalize().unwrap();
+    let (mbp, mut vm) = (machine("mbp", &agents.join("mbp")), machine("vm", &agents.join("vm")));
+    pair(&mbp, &vm);
+    let (here, there) = (clone(&agents.join("mbp")), clone_of(&agents.join("vm"), "tabo"));
+    assert_eq!(ask(&vm, "projects", json!({ "action": "touch", "folder": there }))["ok"], true);
+    let (asker, asker_pane) = started(&mbp, &here, "Asker");
+    within(15, "mbp to know tabo's planner is vm's", || ask(&mbp, "tasks", json!({ "action": "planner-of", "project": "tabo" }))["machine"] == "vm");
+
+    let said = mbp.kanna_as(&asker_pane, &["task", "send", "planner:tabo", "deploy"]).ok();
+    assert!(said.contains("no planner is open for tabo on vm"), "{said}");
+    let theirs = ask(&vm, "tasks", json!({ "action": "messages", "repo": there }));
+    let got = &theirs["messages"][0];
+    assert_eq!((got["from"]["id"].as_str(), got["from"]["project"].as_str(), got["text"].as_str()), (Some(asker.as_str()), Some("notes"), Some("deploy")), "from mbp's task, naming its project: {theirs}");
+    let mine = ask(&mbp, "tasks", json!({ "action": "messages", "task": asker }));
+    assert_eq!((mine["messages"][0]["to"].as_str(), mine["messages"][0]["remote"]["machine"].as_str(), mine["messages"][0]["remote"]["state"].as_str()), (Some("planner:tabo"), Some("vm"), Some("no-planner")), "mbp keeps a copy that says where it is: {mine}");
+
+    vm.stop();
+    mbp.kanna_as(&asker_pane, &["task", "send", "planner:tabo", "anyone?"]).fails(3, "tabo's planner runs on vm, which is unreachable");
     let _ = std::fs::remove_dir_all(&agents);
 }

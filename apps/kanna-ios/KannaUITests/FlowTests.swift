@@ -141,6 +141,24 @@ final class FlowTests: XCTestCase {
         shot("shelf")
     }
 
+    func testAQueuedTaskShowsInTheMergeQueueWithItsStageAndPlace() {
+        shelf()
+        app.swipeUp()
+        see("Merging")
+        see("testing · 1st in line")
+        see("queued · 2nd in line, after Stats in local time")
+        see("merge failed · test failed: quiz_rounds")
+        shot("merging")
+        tap("Stats in local time")
+        see("In the merge queue · 1st in line")
+        XCTAssertFalse(app.buttons["pick"].exists, "a queued task can't be picked")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.swipeUp()
+        tap("done lately")
+        see("landed")
+        shot("landed")
+    }
+
     func testPickThroughAFullDesk() {
         shelf()
         app.swipeUp()

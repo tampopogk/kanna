@@ -51,7 +51,7 @@ let package = Package(
         .target(name: "KannaMachines"),
         .target(name: "KannaUpdates"),
         .testTarget(name: "KannaUpdatesTests", dependencies: ["KannaUpdates"]),
-        .target(name: "KannaWindows"),
+        .target(name: "KannaWindows", linkerSettings: ["AppKit"].map { .linkedFramework($0) }),
         .target(name: "KannaSignIn", linkerSettings: ["AppKit", "AuthenticationServices"].map { .linkedFramework($0) }),
         .testTarget(name: "KannaSignInTests", dependencies: ["KannaSignIn"]),
         .testTarget(name: "KannaWindowsTests", dependencies: ["KannaWindows"]),

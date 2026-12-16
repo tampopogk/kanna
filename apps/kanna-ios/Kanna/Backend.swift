@@ -193,6 +193,15 @@ struct ShelfTask: Codable, Equatable {
     var after: [Named]?
     var message: String?
     var unreachable: Bool?
+    var queue: QueueSpot?
+    var failed: String?
+}
+
+struct QueueSpot: Codable, Equatable {
+    var stage: String
+    var position: Int?
+    var after: String?
+    var why: String?
 }
 
 struct Desk: Codable, Equatable, Identifiable {
@@ -205,6 +214,7 @@ struct ShelfPage: Codable, Equatable {
     var tasks: [ShelfTask]
     var desks: [Desk]
     var done: [String]
+    var landed: [String]?
 }
 
 struct ThreadLine: Codable, Equatable {

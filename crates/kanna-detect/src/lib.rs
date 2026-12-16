@@ -9,5 +9,5 @@ pub mod version;
 
 pub use agents::Status;
 pub use program::{Program, Version};
-pub use quit::Quit;
+pub use quit::{Asking, Quit};
 pub use turn::Turn;

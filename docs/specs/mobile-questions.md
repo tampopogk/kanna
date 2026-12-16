@@ -62,7 +62,8 @@ sequenceDiagram
 - **One question at a time,** with the agent's headers as steps. A single-choice tap moves on; several-choice questions have boxes and Next. *Something else* is the dialog's free-text choice and opens a field. The last step lists every answer with Submit; nothing reaches the Mac before Submit.
 - **Status:** the planner reads *Asks you* and a task *needs you*, as for a `kanna phone ask`. A planner that needs you for anything else still reads *Needs you at studio*.
 - **No *Chat about this*:** a message does that job, and goes once the dialog is answered (§5).
-- **A task its [runner](shelf-runners.md) stopped** when it asked has no dialog left to type into. Its card still takes answers: Submit sends them as a message, which starts it again with them, and the card says so before you submit.
+- **A Shelf task that asks** [keeps its dialog open](shelf-runners.md#an-agent-that-asks) without taking a runner, so its card works like any other.
+- **One Kanna stopped while it asked** (past `shelf.asking`, or `kanna task stop`) has no dialog left to type into. Its card still takes answers: Submit sends them as a message, which starts it again with them. Any other message waits for the question, as at the Mac. Claude then isn't told to ask again, as it is when you start it unanswered. Codex doesn't ask its question again on resume, as it does an approval: it comes back to an empty prompt, *Conversation interrupted* (0.167.0), so the card is the only place its question still stands.
 - **Offline:** the card shows as last seen, and Submit is off, as Pick is ([link §5](mobile-link.md#5-offline)): typing into a terminal hours later could answer a different question.
 
 ## 3. Answering in the terminal
@@ -76,6 +77,7 @@ The daemon on the agent's machine turns the answers into keys and sends them to 
 | Several answers | each digit (toggles), Down past the options (pasting own words on the way, which ticks it), Enter on Next | none |
 | Submit | `1` on the review, unless it was one single-answer question | none |
 
+- **A lone question with several answers** has the review in claude 2.1.335 but not in 2.1.347, where Enter records it. Kanna waits 1 s before that last `1` and sends it only if the dialog is still open, so it's right for both.
 - **Only an untouched dialog.** Keys from the phone are relative to where the dialog is, so they're sent only if nobody typed in that terminal since the dialog item was made. The daemon [heeds](run-tab.md) (the wire reports input to it) the terminal when it makes the item, and the first typing at the Mac (focus reports aside) marks the card *being answered at the Mac*: the phone stops offering Submit and says to finish it there. Kanna's own keys don't count.
 - **Checked before each key, not only the first:** the same call is still pending in the session, the agent still reports a question, and nobody has typed. Otherwise the rest of the keys stay unsent, so they can't land in whatever came next.
 - **Your own words are one line of plain text:** line breaks become spaces, and control characters are dropped, so nothing in them can press a key or end the paste.
@@ -114,8 +116,8 @@ Not in this, and they should follow as their own task, on the same three parts: 
 - **`cargo test -p kanna-detect`:** dialogs and outcomes from both agents' files; the key plans for each step of §3.
 - **`cargo test -p kanna-daemon`:** a database from before keeps its phone chat and takes a dialog.
 - **e2e `phone_questions`** (phone area, the mock agent as claude, which writes a session file and draws a dialog that takes the same keys): the planner asks, the phone sees the questions, a phone message says it waits, the phone answers and the mock records it, the message is then delivered. Then one dialog each: answered with `kanna send-key` (*answered at the Mac*, and a late answer refused), declined, typed into over the app link (refused as touched, nothing typed), and closed at the Mac while the phone's keys go in (the rest stay unsent). An approval shows no card.
-- **e2e `phone_questions_task`:** the same from a Desk task's page, and a Shelf task its runner stopped when it asked, started again by the phone's answers.
-- **e2e `real_agent_questions`:** real claude (four questions, a lone one, a lone one with several answers), and codex in Plan mode, against the mock model; the session records exactly the answers sent.
+- **e2e `phone_questions_task`:** the same from a Desk task's page, from a Shelf task's, waiting with its dialog open, and from one stopped past `shelf.asking`, started again by the phone's answers.
+- **e2e `real_agent_questions`:** real claude (four questions, a lone one, a lone one with several answers), and codex in Plan mode, against the mock model; the session records exactly the answers sent. Each is then stopped while it asks, and the phone's answers start it again.
 - **`FlowTests`:** the card's steps, Submit, and each outcome on the fixture backend.
 
 ## 9. Rejected

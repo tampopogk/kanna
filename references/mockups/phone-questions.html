@@ -327,9 +327,9 @@ const TASK = [
     banner: `<div class="banner needs">${I("bell")}<div>Needs you<small>It asks in its terminal. Answer here, or at the Mac</small></div></div>`,
     cap: "A task's question shows on its page, in the same card, after its last words. Here a Codex task in Plan mode: Codex's questions take one answer each, and its own last choice, <i>None of the above</i>, is Something else with a note.",
     body: `<div class="hero"><h3>Plan billing</h3><div class="meta"><span class="dot needs"></span>Needs you · dev-1 · codex</div></div><div class="pad" style="display:flex;flex-direction:column;gap:10px"><div class="dlg">${asked("Plan billing on dev-1")}${steps(1, [0])}${question(1, ["Email link"])}${foot("Back", "Next")}</div></div>` },
-  { id: "task-stopped", name: "A task its runner stopped", tab: "shelf", nav: title("Shelf"), comp: comp(),
+  { id: "task-stopped", name: "A task stopped while it asked", tab: "shelf", nav: title("Shelf"), comp: comp(),
     banner: `<div class="banner needs">${I("bell")}<div>Needs you<small>It asks in its terminal. Answer here, or at the Mac</small></div></div>`,
-    cap: "A Shelf task that asks is stopped to free its runner, so there's no dialog left to type into. Submit sends the answers as a message instead, and the task starts again with them.",
+    cap: "Past <i>shelf.asking</i>, or after kanna task stop, there's no dialog left to type into. Submit sends the answers as a message instead, and the task starts again with them.",
     body: `<div class="hero"><h3>Plan billing</h3><div class="meta"><span class="dot needs"></span>Needs you · studio · claude</div></div><div class="pad" style="display:flex;flex-direction:column;gap:10px"><div class="dlg">${asked("Plan billing on studio")}${steps(4, [0, 1, 2, 3])}${review()}<div class="qq"><small>It stopped when it asked, so your answers go to it as a message, and it starts again with them.</small></div>${foot("Back", "Submit")}</div></div>` },
 ];
 

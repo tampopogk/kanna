@@ -281,14 +281,12 @@ fn keep_copy(request: &Value, reply: &Value, mux: &mut Session, remote: &crate::
     let to = settled["to"].as_str().or(reply["to"].as_str()).map(String::from).unwrap_or_else(|| reply["to"]["short"].as_str().unwrap_or("?").to_string());
     let record = json!({ "machine": remote.machine, "message": reply["message"], "to": to, "state": settled["state"], "why": settled["why"], "read": settled["read"] });
     let mut asked = json!({ "action": "sent", "remote": record, "recipient": request["to"], "text": request["text"] });
-    for field in ["sender", "repo", "by"] {
+    for field in ["repo", "by"] {
         if request[field].is_string() {
             asked[field] = request[field].clone();
         }
     }
-    let host = mux.host.take();
     let _ = mux.call("tasks", asked);
-    mux.host = host;
 }
 
 pub fn refresh_copies(reply: &mut Value, mux: &mut Session) {
@@ -319,7 +317,12 @@ fn after(request: &Value, reply: &mut Value, mux: &mut Session, call: &mut Call)
         reply["freed"] = Value::Array(freed(waiting, done));
     }
     if request["action"] == "send" {
+        let chosen = mux.host.clone();
+        if let Some(remote) = &call.remote {
+            mux.host = Some(remote.host.clone());
+        }
         settle(reply, mux);
+        mux.host = chosen;
         if let Some(remote) = &call.remote {
             reply["elsewhere"] = json!(remote.machine);
             keep_copy(request, reply, mux, remote);
@@ -416,6 +419,7 @@ fn sent(reply: &Value) -> String {
             format!("waiting: no planner is open for {project}{machine}; it reads it when one opens")
         }
         (Some("stopped"), Some("desk")) => format!("waiting: {who} is stopped on the Desk; it reads it when the user starts it"),
+        (Some("stopped"), Some("asking")) => format!("waiting: Kanna stopped {who} while it was asking the user something; it reads it once the user starts it and answers"),
         (Some("stopped"), _) => format!("waiting: {who} is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free"),
         _ => format!("waiting: {who} hasn't taken it yet; `kanna task messages` says when it has"),
     }
@@ -427,6 +431,16 @@ fn span(seconds: u64) -> String {
         60..120 => "a minute".to_string(),
         _ => format!("{} minutes", seconds / 60),
     }
+}
+
+fn asked_line(t: &Value) -> Option<String> {
+    let asked = t["asked"].as_object()?;
+    let line = match asked.get("what").and_then(Value::as_str).and_then(|w| w.lines().map(str::trim).find(|l| !l.is_empty())) {
+        Some(first) if first.chars().count() > 80 => format!("{}…", first.chars().take(79).collect::<String>()),
+        Some(first) => first.to_string(),
+        None => format!("asked for {}", asked.get("kind").and_then(Value::as_str).unwrap_or("permission")),
+    };
+    Some(line)
 }
 
 fn holding(t: &Value) -> Option<String> {
@@ -637,7 +651,10 @@ pub fn show(request: &Value, reply: &Value) -> String {
             let state = |t: &Value| match (t["running"].as_bool(), t["status"].as_str()) {
                 _ if script(t).is_some() => script(t).unwrap_or_default(),
                 (Some(false) | None, _) if t["mergeFailed"].is_object() => "merge-failed".to_string(),
-                (_, Some("needs-you")) => "needs you".to_string(),
+                (_, Some("needs-you")) => match asked_line(t) {
+                    Some(asked) => format!("needs you: {asked}"),
+                    None => "needs you".to_string(),
+                },
                 (Some(true) | None, Some("working")) => "working".to_string(),
                 _ if t["merged"] == true => "merged".to_string(),
                 _ if t["merge"] == "stale" => "stale".to_string(),
@@ -645,6 +662,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 _ if t["merge"] == "untested" => "no tests".to_string(),
                 _ if t["merge"] == "ready" => "ready".to_string(),
                 _ if t["replied"] == true => "replied".to_string(),
+                (Some(false), _) if t["asked"].is_object() => format!("needs you: {}", asked_line(t).unwrap_or_default()),
                 (Some(false), _) if !ids(&t["waits"]).is_empty() || t["conflict"].is_string() => "blocked".to_string(),
                 (Some(false), _) => "stopped".to_string(),
                 (_, Some(status)) if status != "exited" => status.to_string(),
@@ -792,6 +810,15 @@ pub fn show(request: &Value, reply: &Value) -> String {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let sent = reply["sent"].as_array().cloned().unwrap_or_default();
             let mut lines = vec![format!("hears: {}", names(&reply["hears"]))];
+            if let Some(asking) = asked_line(&json!({ "asked": reply["asking"] })) {
+                let how = if reply["open"] == json!(true) { "it waits with its dialog open for your answer" } else { "Kanna stopped it there without answering; it asks again when you start it" };
+                lines.push(format!("asking: {asking} ({how})"));
+            }
+            for asked in reply["asked"].as_array().into_iter().flatten() {
+                let what = asked["asked"].as_str().map_or_else(|| format!("asked for {}", asked["kind"].as_str().unwrap_or("permission")), |w| w.split_whitespace().collect::<Vec<_>>().join(" "));
+                let verb = if asked["what"] == "told" { "asked again" } else { "asked" };
+                lines.push(format!("{} ago {verb}: {what}", ago(now - asked["at"].as_f64().unwrap_or(now))));
+            }
             let rows: Vec<[String; 4]> = sent
                 .iter()
                 .map(|s| {
@@ -887,6 +914,7 @@ mod send_tests {
         assert_eq!(said(with(json!("planner:tabo"), json!({ "state": "no-planner", "machine": "mbp" }))), "waiting: no planner is open for tabo on mbp; it reads it when one opens");
         assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "desk" }))), "waiting: task-5e2c \"Spec\" is stopped on the Desk; it reads it when the user starts it");
         assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "shelf" }))), "waiting: task-5e2c \"Spec\" is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free");
+        assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "asking" }))), "waiting: Kanna stopped task-5e2c \"Spec\" while it was asking the user something; it reads it once the user starts it and answers");
         assert_eq!(said(with(task.clone(), json!({ "state": "held", "why": "agy can't take messages: only claude and codex can" }))), "held: agy can't take messages: only claude and codex can");
         assert_eq!(said(json!({ "message": 4, "to": task.clone(), "warning": "agy can't take messages: only claude and codex can", "settled": { "state": "stopped", "why": "shelf" } })), "held: agy can't take messages: only claude and codex can");
         assert_eq!(said(with(task, json!({ "state": "handing" }))), "waiting: task-5e2c \"Spec\" hasn't taken it yet; `kanna task messages` says when it has");
@@ -961,6 +989,27 @@ mod blocked_tests {
         assert_eq!(own, "t12 is done when this turn ends: end your turn now, and its agent quits then", "nothing's freed until it's done");
         assert_eq!(show(&json!({ "action": "stop" }), &json!({ "task": "t12", "pane": "p40", "place": "desk", "after_turn": true })), "t12 stops when this turn ends: end your turn now, and its agent quits then");
         assert_eq!(show(&json!({ "action": "edit" }), &json!({ "task": { "id": "t14", "waits": [] } })), "t14 waits for nothing: it can start");
+    }
+
+    #[test]
+    fn a_task_kanna_stopped_while_it_asked_says_what_it_asked() {
+        let long = format!("approve Bash: {}", "x".repeat(100));
+        let shelf = json!([
+            { "id": "t1", "name": "Fonts", "repo": "/r", "running": false, "stopped": "needs-you", "asked": { "kind": "permission", "what": "approve Bash: cd sub && rm -f x/*\nsecond line" } },
+            { "id": "t2", "name": "Codex", "repo": "/r", "running": false, "stopped": "needs-you", "asked": { "kind": "permission", "what": null } },
+            { "id": "t3", "name": "Long", "repo": "/r", "running": false, "asked": { "kind": "permission", "what": long } },
+            { "id": "t4", "name": "Opencode", "repo": "/r", "running": true, "status": "needs-you", "asked": { "kind": "question", "what": "answer: Which font?" } }
+        ]);
+        let text = show(&json!({ "action": "list", "repo": "/r" }), &json!({ "tasks": [], "shelf": shelf }));
+        assert!(text.contains("t1  Fonts     needs you: approve Bash: cd sub && rm -f x/*\n"), "{text}");
+        assert!(text.contains("t2  Codex     needs you: asked for permission\n"), "{text}");
+        assert!(text.contains(&format!("t3  Long      needs you: approve Bash: {}…\n", "x".repeat(65))), "{text}");
+        assert!(text.ends_with("t4  Opencode  needs you: answer: Which font?"), "{text}");
+        let events = show(&json!({ "action": "hearing" }), &json!({ "task": "t1", "hears": ["main-conflicts"], "sent": [], "asking": { "kind": "permission", "what": "approve Bash: rm -f x/*" }, "asked": [{ "at": 0.0, "what": "asked", "kind": "permission", "asked": "approve Bash: rm -f x/*" }] }));
+        assert!(events.contains("\nasking: approve Bash: rm -f x/* (Kanna stopped it there without answering; it asks again when you start it)\n"), "{events}");
+        assert!(events.contains(" ago asked: approve Bash: rm -f x/*"), "{events}");
+        let open = show(&json!({ "action": "hearing" }), &json!({ "task": "t1", "hears": [], "sent": [], "asked": [], "open": true, "asking": { "kind": "permission", "what": "approve Bash: rm -f x/*" } }));
+        assert!(open.contains("asking: approve Bash: rm -f x/* (it waits with its dialog open for your answer)"), "{open}");
     }
 
     #[test]

@@ -126,6 +126,10 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
     let found = locate(mux, &reference)?;
     let Some(there) = elsewhere(&found)? else { return Ok(None) };
     let id = found["task"]["id"].as_str().unwrap_or(&reference).to_string();
+    if action == "send" {
+        request["to"] = json!(id);
+        return Ok(Some(there));
+    }
     let by = request.as_object_mut().and_then(|r| r.remove("by"));
     if matches!(action.as_str(), "activate" | "park") {
         mux.host = Some(there.host.clone());
@@ -137,33 +141,17 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
         }
         return Ok(None);
     }
-    if action == "send" {
-        sending_as(request, mux, by);
-    }
     if action == "pick" {
         if let Some(me) = found["me"].as_str() {
             request["desk"] = json!(me);
         }
     }
-    request[field] = json!(id);
+    request["task"] = json!(id);
     mux.host = Some(there.host.clone());
     Ok(Some(there))
 }
 
 pub const PLANNER_OF: &str = "planner:";
-
-fn sending_as(request: &mut Value, mux: &mut Session, by: Option<Value>) {
-    let Ok(me) = mux.call("tasks", json!({ "action": "sender", "by": by })) else { return };
-    if me["from"] == "user" {
-        return;
-    }
-    request["sender"] = me["from"].clone();
-    for field in ["repo", "mode", "origin", "originIdentity"] {
-        if me[field].is_string() {
-            request[field] = me[field].clone();
-        }
-    }
-}
 
 fn planner_of(request: &mut Value, mux: &mut Session, word: &str) -> Result<Option<Remote>, Failure> {
     let found = mux.call("tasks", json!({ "action": "planner-of", "project": word }))?;
@@ -176,9 +164,6 @@ fn planner_of(request: &mut Value, mux: &mut Session, word: &str) -> Result<Opti
     let Some(host) = found["host"].as_str() else {
         return Err(fail(exit::UNREACHABLE, format!("{planner} is on {machine}, which isn't one of your machines any more (see `kanna machine`): not sent")));
     };
-    let by = request.as_object_mut().and_then(|r| r.remove("by"));
-    sending_as(request, mux, by);
-    mux.host = Some(host.to_string());
     Ok(Some(Remote { host: host.to_string(), machine: machine.to_string(), task: planner }))
 }
 

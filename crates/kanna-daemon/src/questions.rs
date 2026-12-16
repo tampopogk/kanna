@@ -12,6 +12,8 @@ pub const KIND: &str = "dialog";
 
 const KEY_GAP: Duration = Duration::from_millis(200);
 
+const LONE_REVIEW: Duration = Duration::from_secs(1);
+
 const LOOKS: [Duration; 2] = [Duration::ZERO, Duration::from_secs(2)];
 
 const SETTLES: [Duration; 3] = [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2)];
@@ -42,6 +44,7 @@ pub struct Questions {
     pub heed: Hook<dyn Fn(&str)>,
     pub changed: Hook<dyn Fn(&str, &PhoneItem)>,
     pub stopped: Hook<dyn Fn(&str, &str) -> bool>,
+    pub answered: Hook<dyn Fn(&str)>,
     open: RefCell<HashMap<String, Open>>,
     looking: RefCell<HashSet<String>>,
     settling: RefCell<HashSet<String>>,
@@ -74,12 +77,12 @@ async fn outcome_in(file: &PathBuf, dialog: &Dialog) -> Option<Outcome> {
 }
 
 pub fn waits(db: &Db, thread: &str) -> bool {
-    db.phone_dialog(thread).ok().flatten().is_some_and(|i| matches!(i.doc["state"].as_str(), Some("open" | "touched" | "sending" | "failed")))
+    db.phone_dialog(thread).ok().flatten().is_some_and(|i| matches!(i.doc["state"].as_str(), Some("open" | "touched" | "sending" | "failed" | "stopped")))
 }
 
 impl Questions {
     pub fn new(db: Rc<Db>, core: CoreHandle) -> Rc<Questions> {
-        Rc::new(Questions { db, core, find: RefCell::default(), asks_now: RefCell::default(), heed: RefCell::default(), changed: RefCell::default(), stopped: RefCell::default(), open: RefCell::default(), looking: RefCell::default(), settling: RefCell::default() })
+        Rc::new(Questions { db, core, find: RefCell::default(), asks_now: RefCell::default(), heed: RefCell::default(), changed: RefCell::default(), stopped: RefCell::default(), answered: RefCell::default(), open: RefCell::default(), looking: RefCell::default(), settling: RefCell::default() })
     }
 
     fn asks(&self, pane: &str) -> bool {
@@ -192,6 +195,14 @@ impl Questions {
                         self.update(thread, item.seq, |doc| doc["state"] = json!("failed"));
                     }
                     Some("open" | "touched" | "failed") => {}
+                    Some("stopped" | "gone") => {
+                        self.update(thread, item.seq, |doc| {
+                            doc["state"] = json!("open");
+                            doc["pane"] = json!(pane);
+                            doc["file"] = json!(file);
+                            doc["ended"] = Value::Null;
+                        });
+                    }
                     _ => return,
                 }
                 item.seq
@@ -336,7 +347,13 @@ impl Questions {
         });
         let (this, thread) = (Rc::downgrade(self), thread.to_string());
         self.core.handle(json!({ "cmd": "tasks", "args": { "action": "send", "to": thread, "text": text, "id": client, "from_phone": true } }), move |reply| {
-            let (Some(error), Some(this)) = (crate::tasks::failed(&reply), this.upgrade()) else { return };
+            let Some(this) = this.upgrade() else { return };
+            let Some(error) = crate::tasks::failed(&reply) else {
+                if let Some(answered) = this.answered.borrow().as_ref() {
+                    answered(&thread);
+                }
+                return;
+            };
             log!("kanna-daemon: the phone's answers couldn't be left for {thread}: {}", error.message);
             this.update(&thread, seq, |doc| {
                 doc["state"] = json!("stopped");
@@ -354,8 +371,9 @@ impl Questions {
         let (this, core) = (Rc::downgrade(self), self.core.clone());
         crate::runtime::spawn("answering a question", async move {
             let mut pressed: Vec<String> = vec![];
-            for step in &steps {
-                tokio::time::sleep(KEY_GAP).await;
+            for (at, step) in steps.iter().enumerate() {
+                let review = dialog.questions.len() == 1 && at > 0 && at + 1 == steps.len();
+                tokio::time::sleep(if review { LONE_REVIEW } else { KEY_GAP }).await;
                 let (reading, agent, call) = (file.clone(), dialog.agent, dialog.call.clone());
                 let pending = crate::runtime::off_loop(move || crate::tasks::tail(&reading).and_then(|lines| questions::pending(agent, &lines)).is_some_and(|d| d.call == call)).await.unwrap_or(false);
                 if !pending || this.upgrade().is_none_or(|this| this.interrupted(&pane, &dialog.call)) {

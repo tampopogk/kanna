@@ -358,8 +358,8 @@ final class FixtureBackend: Backend {
         return item
     }
 
-    private static func task(_ name: String, _ status: String, desk: String? = nil, machine: String? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil) -> ShelfTask {
-        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message)
+    private static func task(_ name: String, _ status: String, desk: String? = nil, machine: String? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil, queue: QueueSpot? = nil, failed: String? = nil) -> ShelfTask {
+        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message, queue: queue, failed: failed)
     }
 
     private var shelf = ShelfPage(tasks: [
@@ -368,6 +368,9 @@ final class FixtureBackend: Backend {
         task("Restore task tabs", "idle", desk: "mbp", machine: "mbp", ago: 120, message: "Bring a task's tabs back in their order after a relaunch."),
         task("Fix the page_comments pinch", "idle", desk: "mbp", machine: "mbp", ago: 180, message: "A pinch over a comment shouldn't zoom the page's comments away."),
         task("Shelf trailing edge", "working", desk: "mbp", machine: "mbp", ago: 1, message: "The Shelf's last row is cut off at some widths."),
+        task("Stats in local time", "merging", machine: "studio", ago: 3, branch: "stats-timezone", message: "Show the Stats tab's days in the viewer's timezone.", queue: QueueSpot(stage: "testing", position: 1)),
+        task("Phone status bar", "merging", machine: "studio", ago: 1, branch: "phone-status-bar", message: "Tapping the status bar goes to the top of the chat.", queue: QueueSpot(stage: "queued", position: 2, after: "Stats in local time")),
+        task("Quiz score badge", "failed", machine: "dev-1", ago: 25, branch: "quiz-badge", message: "Show the round's score on the Quiz tab.", failed: "test failed: quiz_rounds"),
         task("Polish project search", "working", machine: "studio", ago: 4, branch: "project-search", message: "Rank a project's exact name above a fuzzy match."),
         task("Agent prompts setting", "idle", machine: "dev-1", after: "Task events", message: "Let a project set the prompts its agents start with."),
         task("Pane titles in tooltips", "stale", machine: "dev-1", after: "Restore task tabs", message: "Show a pane's whole title in its tab's tooltip."),
@@ -375,7 +378,7 @@ final class FixtureBackend: Backend {
         task("Native diff viewer", "waiting", message: "Show a task's branch diff in a tab, side by side, with comments like doc markup."),
         task("Check tab restoration", "blocked", agent: "codex", after: "Restore task tabs", message: "Reopen a project after a crash and check every tab comes back in its place, with its scroll and zoom."),
         task("Schedule history page", "waiting", message: "A page with every schedule's firings and replies, and an export of them."),
-    ], desks: [Desk(machine: "studio", open: true), Desk(machine: "mbp", open: false)], done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"])
+    ], desks: [Desk(machine: "studio", open: true), Desk(machine: "mbp", open: false)], done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"], landed: ["Schedules tab", "Task events"])
 
     private var threads: [String: [ThreadLine]] = [
         "Keep terminal output": [

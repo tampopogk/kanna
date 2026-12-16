@@ -8,6 +8,7 @@ final class WebPaneView: NSView, WKNavigationDelegate, NSTextFieldDelegate {
     let webView: FocusReportingWebView
     var onFocus: (() -> Void)? { didSet { webView.onFocus = onFocus } }
     var onNavigate: ((String) -> Void)?
+    var onOpenMarkdown: ((String) -> Void)?
     var onURLChange: ((String) -> Void)?
     var onTitleChange: ((String) -> Void)?
     private var titled: NSKeyValueObservation?
@@ -149,6 +150,16 @@ final class WebPaneView: NSView, WKNavigationDelegate, NSTextFieldDelegate {
         needsLayout = true
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        let target = action.request.url.map(unmap)
+        if action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false, let target, target.isFileURL,
+           ["md", "markdown", "mdown"].contains(target.pathExtension.lowercased()), let onOpenMarkdown {
+            decisionHandler(.cancel)
+            return onOpenMarkdown(target.path(percentEncoded: false))
+        }
+        decisionHandler(.allow)
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         loads += 1
         notice.isHidden = true
@@ -285,6 +296,10 @@ final class FocusReportingWebView: WKWebView {
         guard let anchor else { return }
         let left = anchor.x - point.x / target, top = anchor.y - point.y / target
         evaluateJavaScript("scrollTo({left: \(left), top: \(top), behavior: 'instant'})", in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        NSApp.mainMenu?.performSystemKeyEquivalent(event) == true || super.performKeyEquivalent(with: event)
     }
 
     override func becomeFirstResponder() -> Bool {

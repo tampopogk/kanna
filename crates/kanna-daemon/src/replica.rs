@@ -12,6 +12,10 @@ pub const WORKER: &str = "work-";
 
 pub const MACHINE: &str = "machine";
 
+pub const MAX_MS: i64 = 1 << 47;
+
+pub const MAX_N: i64 = 1 << 20;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hlc {
     pub ms: i64,
@@ -22,6 +26,10 @@ pub struct Hlc {
 impl Hlc {
     pub fn text(&self) -> String {
         format!("{}.{}.{}", self.ms, self.n, self.device)
+    }
+
+    pub fn valid(&self) -> bool {
+        (0..=MAX_MS).contains(&self.ms) && (0..=MAX_N).contains(&self.n)
     }
 
     pub fn parse(text: &str) -> Option<Hlc> {
@@ -212,8 +220,12 @@ impl Replica {
     }
 
     pub fn tick(&mut self) -> Hlc {
-        let ms = wall().max(self.clock.0);
-        let n = if ms == self.clock.0 { self.clock.1 + 1 } else { 0 };
+        let now = wall();
+        let (ms, n) = match self.clock {
+            (last, _) if now > last => (now, 0),
+            (last, n) if (0..MAX_N).contains(&n) => (last, n + 1),
+            (last, _) => (last.saturating_add(1), 0),
+        };
         self.clock = (ms, n);
         Hlc { ms, n, device: self.me.clone() }
     }
@@ -282,7 +294,7 @@ impl Replica {
     }
 
     pub fn apply(&mut self, db: &Db, ops: &[Op]) -> rusqlite::Result<usize> {
-        let mut sorted = ops.to_vec();
+        let mut sorted: Vec<Op> = ops.iter().filter(|op| op.at.valid()).cloned().collect();
         sorted.sort_by(|a, b| a.at.cmp(&b.at));
         let added = db.atomically(|conn| {
             for op in &sorted {
@@ -573,6 +585,42 @@ mod tests {
             assert_eq!(record.list("after"), vec!["task-00000002"], "a different field's write survives on {}", m.replica.me());
         }
         assert_eq!(a.replica.ops_after(&a.db, &b.replica.vector()).unwrap(), vec![], "nothing is left to send");
+    }
+
+    #[test]
+    fn a_write_whose_clock_is_out_of_bounds_is_refused_and_leaves_the_clock_alone() {
+        let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+        let birth = a.make("task-00000001");
+        b.pull(&a);
+        let before = b.replica.clock;
+        let now = wall();
+        let poison = |ms: i64, n: i64| Op { at: Hlc { ms, n, device: "a".into() }, task: "task-00000001".into(), birth: birth.clone(), field: "name".into(), value: json!("poison") };
+        let added = b.replica.apply(&b.db, &[poison(now, i64::MAX), poison(now, MAX_N + 1), poison(now, -1), poison(MAX_MS + 1, 0), poison(i64::MAX, 0), poison(-1, 0)]).unwrap();
+        assert_eq!(added, 0);
+        assert_eq!(b.replica.clock, before, "no counter or time out of bounds moves the clock");
+        assert_eq!(b.replica.record("task-00000001", &birth).unwrap().text("name"), Some("task-00000001"));
+        assert!(b.replica.tick() > Hlc { ms: before.0, n: before.1, device: "b".into() });
+        let b = b.restart();
+        assert_eq!(b.replica.record("task-00000001", &birth).unwrap().text("name"), Some("task-00000001"), "nor was any of it saved");
+    }
+
+    #[test]
+    fn the_clock_moves_to_the_next_millisecond_when_its_counter_reaches_its_bound() {
+        let (mut a, mut b) = (Machine::new("a"), Machine::new("b"));
+        let ahead = wall() + 60_000;
+        a.replica.clock = (ahead, MAX_N - 1);
+        assert_eq!((a.replica.tick().ms, a.replica.clock), (ahead, (ahead, MAX_N)));
+        assert_eq!(a.replica.tick(), Hlc { ms: ahead + 1, n: 0, device: "a".into() });
+        a.replica.clock = (ahead, i64::MAX);
+        assert_eq!(a.replica.tick(), Hlc { ms: ahead + 1, n: 0, device: "a".into() }, "a clock poisoned before the bound was kept moves on too");
+
+        a.replica.clock = (ahead, MAX_N - 1);
+        let birth = a.make("task-00000001");
+        assert_eq!(Hlc::parse(&birth).unwrap().n, MAX_N);
+        a.replica.write(&a.db, "task-00000001", &birth, &[("name", json!("next millisecond"))]).unwrap();
+        b.pull(&a);
+        assert_eq!(b.replica.record("task-00000001", &birth).unwrap().text("name"), Some("next millisecond"), "a write at the bound is still taken");
+        assert_eq!(b.replica.tick().ms, ahead + 1, "and the clock that read it carries on past it");
     }
 
     #[test]
