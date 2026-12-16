@@ -1578,6 +1578,8 @@ JUDGE
   [[ "$said" == *"only an agent stage of the batch's run"* ]] || { echo "$me: the refusal of putback said: $said"; return 1; }
   local listed; listed="$(in_repo queue list)"
   grep -qE "^batch-[0-9a-f]+  4 tasks on main ${base0:0:8} " <<<"$listed" && grep -qE "in the batch · 3rd of 4" <<<"$listed" || { echo "$me: kanna queue list doesn't show the batch:"; echo "$listed"; return 1; }
+  listed="$(in_repo task list)"
+  grep -qE " T3 +in the batch +3rd of 4 · testing" <<<"$listed" && grep -qE " T5 +queued +next batch, 1st" <<<"$listed" || { echo "$me: kanna task list doesn't place the tasks in the batch and the next:"; echo "$listed"; return 1; }
   in_repo --json queue list | python3 -c 'import json, sys
 b = json.load(sys.stdin)["batches"][0]
 assert b["state"] == "open" and len(b["entries"]) == 4 and [e["in"] for e in b["entries"]] == ["candidate"] * 4, b

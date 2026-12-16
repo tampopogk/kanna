@@ -355,6 +355,27 @@ fn queue_row(t: &Value, all: &[Value], now: f64) -> [String; 4] {
     let q = &t["queue"];
     let position = q["position"].as_u64().unwrap_or(0) as usize;
     let needs = q["needs"].as_str().filter(|_| q["state"] == "testing");
+    if let (Some(place), Some(of)) = (q["place"].as_u64().filter(|_| q["batch"].is_string() && q["state"] == "testing"), q["of"].as_u64()) {
+        let held = match q["in"].as_str() {
+            Some("putback") => Some("put back by the judge".to_string()),
+            Some("aside") => Some("set aside".to_string()),
+            _ => None,
+        };
+        let could = match (q["suspect"].as_bool(), q["suspects"].as_u64()) {
+            (Some(true), Some(n)) if n > 1 => Some(format!("one of {n} it could be")),
+            _ => None,
+        };
+        let doing = match needs {
+            Some(needs) => Some(format!("needs you · {needs} · kanna run resume {}", q["run"].as_str().unwrap_or("RUN"))),
+            None => q["label"].as_str().or(q["stage"].as_str()).filter(|_| held.is_none()).map(String::from),
+        };
+        let tail: Vec<String> = [Some(format!("{} of {of}", place_in_line(place as usize))), held, could, doing, Some(ago(now - q["since"].as_f64().unwrap_or(now)))].into_iter().flatten().collect();
+        return [t["short"].as_str().or(t["id"].as_str()).unwrap_or("?").into(), t["name"].as_str().unwrap_or("").into(), "in the batch".into(), tail.join(" · ")];
+    }
+    if let Some(next) = q["next"].as_u64() {
+        let tail: Vec<String> = [Some(format!("next batch, {}", place_in_line(next as usize))), q["waits"].as_str().map(String::from)].into_iter().flatten().collect();
+        return [t["short"].as_str().or(t["id"].as_str()).unwrap_or("?").into(), t["name"].as_str().unwrap_or("").into(), "queued".into(), tail.join(" · ")];
+    }
     let state = match (q["state"].as_str(), q["label"].as_str().or(q["stage"].as_str())) {
         (Some("testing"), _) if needs.is_some() => "needs you".to_string(),
         (Some("testing"), Some(shown)) => shown.to_string(),

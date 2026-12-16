@@ -215,7 +215,7 @@ Every decision is read from what is stored: the batch's row (each entry's state,
 
 Settled: 8 for this repo, the default pipeline batches too, and it is built before [merge queue across machines](merge-queue-machines.md), on one machine.
 
-**Left to build:** the phone's and Stats' view of a batch and the Desk's news lines ([10](#10-what-you-see)), and `kanna task list`'s line for the batch.
+**Left to build:** the phone's and Stats' view of a batch, and the Desk's news line for a batch as a whole ([10](#10-what-you-see)); each task's landing or failure is told as before. `kanna task list` places each task in its batch but has no line for the batch itself.
 
 ## 14. Tests
 
