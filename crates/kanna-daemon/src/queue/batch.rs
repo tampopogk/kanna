@@ -1501,6 +1501,9 @@ mod tests {
         std::os::unix::fs::symlink(&secret, &link).unwrap();
         let to = f.dir.join("kept.log");
         assert!(copy_readable(&link.to_string_lossy(), &to).is_err() && !to.exists(), "a link was read as a log: {:?}", fs::read_to_string(&to));
+        let fifo = f.dir.join("stage-3.log");
+        f.sh(&format!("mkfifo {}", fifo.display()));
+        assert!(copy_readable(&fifo.to_string_lossy(), &to).is_err() && !to.exists(), "a pipe isn't a log, and doesn't hang the daemon");
         let real = f.dir.join("stage-2.log");
         fs::write(&real, "test a ... \x1b[32mok\x1b[0m\r\n").unwrap();
         copy_readable(&real.to_string_lossy(), &to).unwrap();
