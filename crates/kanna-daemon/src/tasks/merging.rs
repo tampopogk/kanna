@@ -22,8 +22,14 @@ impl Tasks {
         let Some(id) = entry.queued.as_deref() else { return Value::Null };
         let live = self.db.queued(true).unwrap_or_default();
         let Some(q) = live.iter().find(|q| q.id == id) else { return json!({ "id": id, "state": "queued" }) };
-        let ahead = live.iter().filter(|o| o.repo == q.repo && o.queued_at < q.queued_at).count();
-        let after = live.iter().filter(|o| o.repo == q.repo && o.queued_at < q.queued_at).last().map(|o| o.task.clone());
+        let line = |row: &crate::db::QueueRow| (row.state == "queued", row.doc.get("line").and_then(Value::as_f64).unwrap_or(row.queued_at));
+        let before = |o: &&crate::db::QueueRow| o.repo == q.repo && o.id != q.id && line(o) < line(q);
+        let ahead = live.iter().filter(before).count();
+        let after = live.iter().filter(before).max_by(|a, b| line(a).partial_cmp(&line(b)).unwrap_or(std::cmp::Ordering::Equal)).map(|o| o.task.clone());
+        let batched = q.state == "testing" && q.doc.get("batch").is_some_and(Value::is_string);
+        let waiting = live.iter().filter(|o| o.repo == q.repo && o.state == "queued" && line(o) < line(q)).count();
+        let batching = live.iter().any(|o| o.repo == q.repo && o.state == "testing" && o.doc.get("batch").is_some_and(Value::is_string));
+        let of = |key: &str| q.doc.get(key).filter(|_| batched).cloned().unwrap_or(Value::Null);
         json!({
             "id": q.id,
             "position": ahead + 1,
@@ -41,6 +47,14 @@ impl Tasks {
             "after": opt(after.as_deref()),
             "afterName": opt(after.and_then(|a| self.known(&a)).and_then(|e| e.name).as_deref()),
             "by": q.doc.get("by").cloned().unwrap_or(Value::Null),
+            "batch": of("batch"),
+            "place": of("place"),
+            "of": of("of"),
+            "in": of("in"),
+            "suspect": of("suspect"),
+            "suspects": of("suspects"),
+            "next": if q.state == "queued" && batching { json!(waiting + 1) } else { Value::Null },
+            "waits": q.doc.get("waits").filter(|_| q.state == "queued").cloned().unwrap_or(Value::Null),
         })
     }
 
