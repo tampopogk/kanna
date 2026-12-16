@@ -64,6 +64,12 @@ extension AppController {
             if let title = args["item"]?.string { try choose(menuItem: title) }
             return ["items": .array(menuItems)]
         }
+        commands["debug.reopen"] = { _ in
+            let reopen = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+                                                targetDescriptor: .currentProcess(), returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            _ = try reopen.sendEvent(options: [.noReply], timeout: 5)
+            return [:]
+        }
         commands["debug.about"] = { _ in
             func lines(_ view: NSView) -> [String] { ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(lines) }
             let shown = NSApp.windows.filter(\.isVisible).compactMap { $0.contentView.map(lines) }
@@ -210,6 +216,7 @@ extension AppController {
             return ["desk": .bool(controller.desk), "empty": .bool(controller.emptyDesk), "tasks": .array(tasks), "active": controller.active.map { .string($0) } ?? .null,
                     "strip": .bool(!controller.deskStrip.isHidden), "page": .bool(!controller.deskView.isHidden), "title": .string(controller.window.title),
                     "minimized": .bool(controller.window.isMiniaturized),
+                    "windowZoomed": .bool(controller.window.isZoomed), "visible": .bool(controller.window.isVisible),
                     "header": controller.agentHeader.isHidden ? .null : .string(controller.agentHeader.text),
                     "shelf": .array(controller.shelf.map { .string($0.id) }), "agents": .array(controller.shelf.map { $0.agent.map { .string($0) } ?? .null }), "running": .number(Double(controller.running)),
                     "waiting": .string(controller.deskStrip.waitingText), "stripLayout": controller.deskStrip.geometry, "note": .string(controller.note), "noteShown": .bool(controller.deskView.noteShown), "cheer": .string(controller.cheer),

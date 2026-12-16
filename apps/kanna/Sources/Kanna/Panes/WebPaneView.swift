@@ -298,6 +298,10 @@ final class FocusReportingWebView: WKWebView {
         evaluateJavaScript("scrollTo({left: \(left), top: \(top), behavior: 'instant'})", in: nil, in: .defaultClient, completionHandler: nil)
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        NSApp.mainMenu?.performSystemKeyEquivalent(event) == true || super.performKeyEquivalent(with: event)
+    }
+
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
         if result { onFocus?() }

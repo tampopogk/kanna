@@ -145,6 +145,9 @@ figcaption b { display: block; color: var(--text); font-size: 13px; }
 .dot.blocked { background: transparent; border: 1.5px dotted var(--muted); }
 .dot.stale { background: var(--machine); }
 .dot.offline { background: var(--bad); }
+.dot.merging { background: var(--ok); border: 2.5px solid var(--bg); box-shadow: 0 0 0 1.5px var(--ok); }
+.dot.failed { background: var(--bad); }
+.fail { color: var(--bad); font-weight: 500; }
 .dim80 { opacity: .55; }
 
 .hero { padding: 12px 16px 10px; border-bottom: 1px solid var(--line); }
@@ -399,8 +402,8 @@ const CONN = [
 
 const SHELFS = [
   { id: "shelf-list", name: "The repo's tasks", tab: "shelf", nav: nav(), d: [6],
-    cap: "All of the repo's tasks, as <code>kanna task list</code> has them: each Desk's, then the Shelf's, oldest first. A row always says its state in words beside the dot. There's no hover on a phone, so the machine goes on the line too. No New Task button: you ask the planner.",
-    body: `<div class="fill"><div class="search">${I("search")}Find a task</div><div class="gh"><b>studio's Desk</b><span>2 of 3</span></div>${row("working", "Keep terminal output", "working · 12m · dev-1")}${row("needs", "Review build output", `<span class="need">needs you</span> · 40m · tests-1`)}<div class="gh"><b>mbp's Desk</b><span>3 of 3</span></div>${row("idle", "Restore task tabs", "idle · 2h · mbp")}<div class="gh"><b>Shelf</b><span>6</span></div>${row("working", "Polish project search", "working · 4m · studio")}${row("ready", "Agent prompts setting", "ready · merges after Task events")}${row("stale", "Pane titles in tooltips", "stale · behind Restore task tabs")}${row("stopped", "Document reconnect behavior", "stopped · yesterday · dev-1")}${row("waiting", "Native diff viewer", "not started")}${row("blocked", "Check tab restoration", "blocked by Restore task tabs")}<div class="row" style="border:0;color:var(--muted)"><div class="t">5 done lately</div>${I("right")}</div></div>` },
+    cap: "All of the repo's tasks, as <code>kanna task list</code> has them: each Desk's, those in the merge queue in queue order, then the Shelf's, oldest first. A row always says its state in words beside the dot. There's no hover on a phone, so the machine goes on the line too. No New Task button: you ask the planner.",
+    body: `<div class="fill"><div class="search">${I("search")}Find a task</div><div class="gh"><b>studio's Desk</b><span>2 of 3</span></div>${row("working", "Keep terminal output", "working · 12m · dev-1")}${row("needs", "Review build output", `<span class="need">needs you</span> · 40m · tests-1`)}<div class="gh"><b>mbp's Desk</b><span>3 of 3</span></div>${row("idle", "Restore task tabs", "idle · 2h · mbp")}<div class="gh"><b>Merging</b><span>2</span></div>${row("merging", "Stats in local time", "testing · 1st in line")}${row("merging", "Phone status bar", "queued · 2nd in line, after Stats in local time")}<div class="gh"><b>Shelf</b><span>7</span></div>${row("failed", "Quiz score badge", `<span class="fail">merge failed</span> · test failed: quiz_rounds`)}${row("working", "Polish project search", "working · 4m · studio")}${row("ready", "Agent prompts setting", "ready · merges after Task events")}${row("stale", "Pane titles in tooltips", "stale · behind Restore task tabs")}${row("stopped", "Document reconnect behavior", "stopped · yesterday · dev-1")}${row("waiting", "Native diff viewer", "not started")}${row("blocked", "Check tab restoration", "blocked by Restore task tabs")}<div class="row" style="border:0;color:var(--muted)"><div class="t">5 done lately</div>${I("right")}</div></div>` },
   { id: "task-new", name: "A task on the Shelf", tab: "shelf", nav: title("Shelf"), d: [6],
     comp: comp("Message this task"),
     cap: "Pick for a Desk moves it there and starts it. There's no Start button, nor any way to finish, merge or stop a task: you ask the planner in Chat.",

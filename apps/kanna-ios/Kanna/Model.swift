@@ -148,7 +148,7 @@ struct ChatItem: Identifiable {
 }
 
 enum Status {
-    case working, needs, idle, ready, conflicts, stale, stopped, waiting, blocked
+    case working, needs, idle, ready, conflicts, stale, stopped, waiting, blocked, merging, failed
 
     init(wire: String) {
         switch wire {
@@ -160,6 +160,8 @@ enum Status {
         case "stale": self = .stale
         case "waiting": self = .waiting
         case "blocked": self = .blocked
+        case "merging": self = .merging
+        case "failed": self = .failed
         default: self = .stopped
         }
     }
@@ -190,6 +192,8 @@ struct WorkItem: Identifiable {
     var thread: [Message] = []
     var unreachable = false
     var picking = false
+    var queue: QueueSpot?
+    var failed: String?
 }
 
 enum AppTab { case chat, shelf, quiz, stats, machines }
@@ -207,6 +211,7 @@ struct Repo: Identifiable {
     var tasks: [WorkItem] = []
     var desks: [Desk] = []
     var done: [String] = []
+    var landed: [String] = []
     var down = false
     var lastSeen = ""
     var map: [SubsystemTile] = []
