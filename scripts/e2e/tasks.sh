@@ -1701,6 +1701,81 @@ assert b["candidates"][0]["places"] == [1, 2, 3, 4] and b["candidates"][0]["tip"
   check test "$(sort "$tested" | uniq -d | grep -vc "^$broken_main$")" == 0 || { echo "$me: a commit was tested twice:"; sort "$tested" | uniq -c; return 1; }
 }
 
+scenario merge_queue_batches_own_tests M4
+merge_queue_batches_own_tests() {
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/owntests" fake="$KANNA_STATE_DIR/agents" me=merge_queue_batches_own_tests
+  mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  python3 -c 'import json, sys; p = sys.argv[1]; c = json.load(open(p)); c["pipelines"] = {"agents": {"claude": sys.argv[2]}}; json.dump(c, open(p, "w"))' "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$fake/claude" || { echo "$me line $LINENO"; return 1; }
+  start_daemon && start_app || { echo "$me line $LINENO"; return 1; }
+  mkdir -p "$repo/.kanna/prompts" "$repo/.kanna/pipelines" && git -C "$repo" init -q -b main || { echo "$me line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
+  cat >"$repo/.kanna/pipelines/merge-queue.kojo" <<'KOJO'
+batch   = 4
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
+resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
+test    = run sh -c "$KANNA_MERGE_TEST" label "testing"
+judge   = agent prompt merge-judge verdict label "judging a failure"
+settle  = settle by halves label "narrowing"
+merge   -[pass]-> test
+merge   -[fail]-> resolve
+resolve -[pass]-> test
+test    -[pass]-> settle
+test    -[fail]-> judge
+judge   -> settle
+settle  -[fail, max 5]-> merge
+settle  -> done
+KOJO
+  printf 'mkdir -p .kanna/tmp\ngit rev-parse HEAD >>.kanna/tmp/tested\nfor f in broken-*; do [ -e "$f" ] && { echo "test $f ... FAILED"; exit 101; }; done\necho "test result: ok."\n' >"$repo/test.sh"
+  printf 'echo "$KANNA_MERGE_ENTRIES" >.kanna/tmp/entries-path\ncp "$KANNA_MERGE_ENTRIES" .kanna/tmp/entries-seen\nprintf "broken fails\\n" >"$KANNA_ANSWER"\nexec "$KANNA_CLI" run done fail\n' >"$repo/judge.sh"
+  printf 'printf "cannot resolve\\n" >"$KANNA_ANSWER"\nexec "$KANNA_CLI" run done fail\n' >"$repo/resolve.sh"
+  printf 'Judge the batch.\nmock: run sh judge.sh\n' >"$repo/.kanna/prompts/merge-judge.md"
+  printf 'Resolve the merge.\nmock: run sh resolve.sh\n' >"$repo/.kanna/prompts/merge-resolve.md"
+  printf 'target/\n.kanna/tmp/\n' >"$repo/.gitignore"
+  printf '{"version": 1, "merge": {"test": "sh test.sh"}, "tasks": {"timeout": 5}}\n' >"$repo/.kanna/config.json"
+  git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "$me line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  local n count=5
+  for n in $(seq $count); do in_repo task new "T$n" "say hi" --agent "$fake/claude" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
+  for n in $(seq $count); do kanna task start "$(tid "$n")" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
+  local ids=(""); for n in $(seq $count); do ids+=("$(tid "$n")"); done
+  wt() { echo "$repo/.kanna-worktrees/${ids[$1]}"; }
+  check wait_for 60 eval '[[ -d "$(wt 1)" && -d "$(wt '"$count"')" ]]' || { echo "$me: the tasks didn't start"; return 1; }
+  work() { local w; w="$(wt "$1")"; shift; (cd "$w" && "$@" && git add -A && git commit -qm "work"); }
+  db() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "$1"; }
+  qstate() { db "select state from merge_queue where task = '${ids[$1]}' order by queued_at desc limit 1"; }
+  why() { db "select json_extract(doc, '$.why') from merge_queue where task = '${ids[$1]}' order by queued_at desc limit 1"; }
+  merge() { local said; said="$(in_repo task merge "${ids[$1]}" -m "t$1: add it" 2>&1)" || { echo "$me: T$1 didn't go into the queue: $said"; return 1; }; }
+  states() { local n out=""; for n in "$@"; do out="$out$(qstate "$n") "; done; echo "${out% }"; }
+  dump() { tail -40 "$out/daemon.log"; db "select id, state, doc from merge_batches order by started_at"; db "select task, state, json_extract(doc, '$.why') from merge_queue"; db "select run, stage, instance, kind, verdict from run_stages order by id" | tail -40; }
+  batch_of() { db "select coalesce(json_extract(doc, '$.batch'), json_extract(doc, '$.was')) from merge_queue where task = '${ids[$1]}' order by queued_at desc limit 1"; }
+  local worker="$repo/.kanna-worktrees/merge-queue"
+  local weak='{"version": 1, "merge": {"test": "true"}, "tasks": {"timeout": 5}}' other='{"version": 1, "merge": {"test": "sh other.sh"}, "tasks": {"timeout": 5}}'
+
+  work 1 sh -c "echo '$weak' >.kanna/config.json; echo x >m.txt" && work 2 touch broken-2 || { echo "$me line $LINENO"; return 1; }
+  echo main >"$repo/m.txt" && git -C "$repo" add -A && git -C "$repo" commit -qm "main adds m" || { echo "$me line $LINENO"; return 1; }
+  merge 1 && merge 2 || return 1
+  check wait_for 150 eval '[[ ! "$(states 1 2)" =~ queued|testing|landing ]]' || { echo "$me: T1 and T2 didn't leave the queue: $(states 1 2)"; dump; return 1; }
+  check test "$(states 1 2)" == "failed failed" || { echo "$me: T2, which breaks main's merge.test, was tested under the merge.test of T1, which didn't land: $(states 1 2)"; dump; return 1; }
+  ! git -C "$repo" merge-base --is-ancestor "$(git -C "$(wt 2)" rev-parse HEAD)" main || { echo "$me: T2, which breaks the tests, landed"; return 1; }
+  check test "$(why 1) | $(why 2)" == "cannot resolve | broken fails" || { echo "$me: T1 and T2 were handed back for: $(why 1) | $(why 2)"; dump; return 1; }
+  [[ "$(batch_of 1)" != "$(batch_of 2)" ]] || { echo "$me: T1, which changes merge.test, shared a batch with T2"; dump; return 1; }
+  check test "$(db "select json_array_length(doc, '$.entries') from merge_batches where id = '$(batch_of 1)'")" == 1 || { echo "$me: T1's batch wasn't a batch of one"; dump; return 1; }
+  local entries; entries="$(cat "$worker/.kanna/tmp/entries-path")"
+  [[ "$entries" == "$repo/.git/kanna/merge-queue/entries/$(batch_of 2).tsv" ]] || { echo "$me: KANNA_MERGE_ENTRIES was $entries, not a file under the repo's git folder"; return 1; }
+  grep -qE "^${ids[2]}	[^	]+	[0-9a-f]{40}	[0-9a-f]{40}	candidate$" "$worker/.kanna/tmp/entries-seen" || { echo "$me: the judge didn't read T2's line in the entries file:"; cat "$worker/.kanna/tmp/entries-seen"; return 1; }
+  check test ! -e "$entries" -a ! -e "$worker/.kanna/tmp/merge-entries.tsv" || { echo "$me: an entries file is left behind, or is in the checkout"; return 1; }
+
+  work 3 sh -c 'echo 3 >t3.txt' && work 5 sh -c 'echo 5 >t5.txt' || { echo "$me line $LINENO"; return 1; }
+  work 4 sh -c "echo '$other' >.kanna/config.json; printf 'mkdir -p .kanna/tmp\ngit rev-parse HEAD >>.kanna/tmp/other\n' >other.sh" || { echo "$me line $LINENO"; return 1; }
+  local before; before="$(wc -l <"$worker/.kanna/tmp/tested" | tr -d ' ')"
+  merge 3 && merge 4 && merge 5 || return 1
+  check wait_for 150 eval '[[ "$(states 3 4 5)" == "landed landed landed" ]]' || { echo "$me: T3, T4 (which changes merge.test) and T5 didn't land: $(states 3 4 5)"; dump; return 1; }
+  [[ "$(batch_of 3)" != "$(batch_of 4)" && "$(batch_of 4)" != "$(batch_of 5)" ]] || { echo "$me: T4, which changes merge.test, shared a batch"; dump; return 1; }
+  check test "$(($(wc -l <"$worker/.kanna/tmp/tested" | tr -d ' ') - before)) $(wc -l <"$worker/.kanna/tmp/other" | tr -d ' ')" == "1 2" || { echo "$me: T3 should be tested by main's merge.test, T4 by its own and T5 by T4's, now main's"; cat "$worker/.kanna/tmp/tested" "$worker/.kanna/tmp/other"; dump; return 1; }
+}
+
 scenario task_scripts M4
 task_scripts() {
   start_daemon && start_app || { echo "task_scripts line $LINENO"; return 1; }

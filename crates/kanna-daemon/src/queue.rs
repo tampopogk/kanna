@@ -89,6 +89,8 @@ pub fn pipeline_from(pipeline: Option<String>, config: Option<&str>) -> Option<(
     Some((DEFAULT_PIPELINE.to_string(), format!("the default {PIPELINE}.kojo")))
 }
 
+pub type Tests = (Option<(String, String)>, Option<String>, BTreeMap<String, String>);
+
 pub struct Merging {
     pub merged: Merged,
     pub pipeline: Option<String>,
@@ -113,6 +115,10 @@ impl Merging {
 
     pub fn merge_test(&self) -> Option<String> {
         self.config.as_deref().and_then(merge_test)
+    }
+
+    pub fn tests(&self) -> Tests {
+        (self.pipeline(), self.merge_test(), self.prompts())
     }
 
     pub fn prompts(&self) -> BTreeMap<String, String> {
@@ -966,6 +972,9 @@ impl Queue {
 }
 
 fn copy_readable(from: &str, to: &Path) -> std::io::Result<()> {
+    if !fs::symlink_metadata(from)?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{from} isn't a file")));
+    }
     fs::write(to, readable(&String::from_utf8_lossy(&fs::read(from)?)))
 }
 
