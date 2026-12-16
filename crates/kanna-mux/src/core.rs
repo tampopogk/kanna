@@ -5,7 +5,7 @@ use crate::json::{is_true, json, num, string, Map, Value};
 use crate::layout::{place_request, scope_request, Edge, LayoutHost, LayoutLink, LocalLayout, Placement, Scope, SplitSide};
 use crate::workspace::MAC_APP;
 use crate::model::{fraction, Model};
-use crate::pane::{read_baud, read_line_ending, read_diff_args, read_view, Comment, Pane, PaneState, PaneType, Panes, StopMark, CONTENT_PREFIXES};
+use crate::pane::{read_baud, read_line_ending, read_diff_args, read_view, Comment, Pane, PaneState, PaneType, Panes, StopMark, Visit, CONTENT_PREFIXES};
 use crate::state;
 
 #[path = "tour.rs"]
@@ -1499,19 +1499,47 @@ impl CoreHandle {
         } else {
             None
         };
+        let to = match string(args, "type") {
+            None => None,
+            Some(name) => match PaneType::parse(name) {
+                Some(kind @ (PaneType::Md | PaneType::Code | PaneType::Web)) => Some(kind),
+                _ => return Err(bad_request("type is md, code or web")),
+            },
+        };
+        if to.is_some() && step.is_some() {
+            return Err(bad_request("type is for following a link, not for going back or forward"));
+        }
         let mut changed = pane.clone();
-        if matches!(pane.kind, PaneType::Diff | PaneType::Log) {
+        if let Some(kind) = to.filter(|kind| *kind != pane.kind) {
+            if !matches!(pane.kind, PaneType::Md | PaneType::Code | PaneType::Web) {
+                return Err(KmuxError::new("wrong_type", format!("{} is a {} pane; only markdown, code and web panes follow a link to another type", pane.label(), pane.kind.as_str())));
+            }
+            let base = pane.path.as_deref().unwrap_or_default();
+            let path = string(args, "path").filter(|p| !p.is_empty());
+            let at = match (kind, string(args, "url").filter(|u| !u.is_empty()), path) {
+                (PaneType::Web, Some(url), _) => normalize_url(url),
+                (PaneType::Web, None, Some(path)) => format!("file://{}", resolve(path, base)),
+                (PaneType::Web, None, None) => return Err(bad_request("missing url")),
+                (_, _, None) => return Err(bad_request("missing path")),
+                (PaneType::Code, _, Some(path)) => spot(&resolve(path, base), line_arg(args)?),
+                (_, _, Some(path)) => resolve(path, base),
+            };
+            let mut history = pane.history.clone().unwrap_or_default();
+            history.back.push(here(&pane));
+            history.forward.clear();
+            changed.history = Some(history);
+            land(&mut changed, Visit { kind, at });
+        } else if matches!(pane.kind, PaneType::Diff | PaneType::Log) {
             if step.is_some() {
                 return Err(bad_request(format!("a {} pane keeps no history", pane.kind.as_str())));
             }
             changed.git_args = Some(read_diff_args(args.get("args"))?.unwrap_or_default());
         } else if matches!(pane.kind, PaneType::Md | PaneType::Code) {
-            let code = pane.kind == PaneType::Code;
-            if !code && args.get("line").is_some() {
+            if pane.kind != PaneType::Code && args.get("line").is_some() {
                 return Err(bad_request("line is only for code panes"));
             }
             let mut history = pane.history.clone().unwrap_or_default();
-            let current = spot(pane.path.as_deref().unwrap_or_default(), pane.line);
+            let current = here(&pane);
             let target = if let Some(step) = step {
                 let target = if step == "back" { history.back.pop() } else { history.forward.pop() };
                 let target = target.ok_or_else(|| bad_request(format!("nothing to go {step} to")))?;
@@ -1519,17 +1547,16 @@ impl CoreHandle {
                 target
             } else {
                 let path = string(args, "path").filter(|p| !p.is_empty()).ok_or_else(|| bad_request("missing path"))?;
-                let target = spot(&resolve(path, pane.path.as_deref().unwrap_or_default()), line_arg(args)?);
+                let path = resolve(path, pane.path.as_deref().unwrap_or_default());
+                let target = Visit { kind: pane.kind, at: if pane.kind == PaneType::Code { spot(&path, line_arg(args)?) } else { path } };
                 if target != current {
                     history.back.push(current);
                     history.forward.clear();
                 }
                 target
             };
-            let (path, line) = if code { unspot(&target) } else { (target, None) };
             changed.history = Some(history);
-            changed.path = Some(path);
-            changed.line = line;
+            land(&mut changed, target);
         } else {
             if pane.kind != PaneType::Web {
                 return Err(KmuxError::new(
@@ -1539,13 +1566,13 @@ impl CoreHandle {
             }
             if let Some(step) = step {
                 let mut history = pane.history.clone().ok_or_else(|| bad_request(format!("{} keeps no history; open it with history: true", pane.label())))?;
-                let url = if step == "back" { history.back.pop() } else { history.forward.pop() };
-                let url = url.ok_or_else(|| bad_request(format!("nothing to go {step} to")))?;
-                if let Some(current) = &pane.url {
-                    if step == "back" { history.forward.push(current.clone()) } else { history.back.push(current.clone()) }
+                let target = if step == "back" { history.back.pop() } else { history.forward.pop() };
+                let target = target.ok_or_else(|| bad_request(format!("nothing to go {step} to")))?;
+                if pane.url.is_some() {
+                    if step == "back" { history.forward.push(here(&pane)) } else { history.back.push(here(&pane)) }
                 }
                 changed.history = Some(history);
-                changed.url = Some(url);
+                land(&mut changed, target);
             } else {
                 let url = match (string(args, "url").filter(|u| !u.is_empty()), string(args, "path").filter(|p| p.starts_with('/'))) {
                     (Some(url), _) => normalize_url(url),
@@ -1556,10 +1583,16 @@ impl CoreHandle {
             }
         }
         if let Some(pane) = self.state().panes.get_mut(&pane.id) {
+            pane.kind = changed.kind;
             pane.history = changed.history;
             pane.path = changed.path;
             pane.line = changed.line;
             pane.url = changed.url;
+            pane.title = changed.title;
+            pane.markup = changed.markup;
+            pane.diff_base = changed.diff_base;
+            pane.comment = changed.comment;
+            pane.tour = changed.tour;
             pane.git_args = changed.git_args;
         }
         let snapshot = self.reload(&pane.id, false).await;
@@ -1729,7 +1762,7 @@ fn moved(pane: &mut Pane, url: String) {
     let same = |a: &str, b: &str| a == b || format!("{a}/") == b || a == format!("{b}/");
     if let (Some(history), Some(current)) = (pane.history.as_mut(), pane.url.as_ref()) {
         if !same(current, &url) {
-            history.back.push(current.clone());
+            history.back.push(Visit { kind: PaneType::Web, at: current.clone() });
             history.forward.clear();
         }
     }
@@ -1753,6 +1786,44 @@ fn line_arg(args: &Value) -> Result<Option<u64>, KmuxError> {
             Some(n) if n >= 1.0 && n.fract() == 0.0 => Ok(Some(n as u64)),
             _ => Err(bad_request("line must be a whole number above 0")),
         },
+    }
+}
+
+fn here(pane: &Pane) -> Visit {
+    let at = match pane.kind {
+        PaneType::Web => pane.url.clone().unwrap_or_default(),
+        PaneType::Code => spot(pane.path.as_deref().unwrap_or_default(), pane.line),
+        _ => pane.path.clone().unwrap_or_default(),
+    };
+    Visit { kind: pane.kind, at }
+}
+
+fn land(pane: &mut Pane, stop: Visit) {
+    if pane.kind != stop.kind {
+        pane.markup = false;
+        pane.diff_base = None;
+        pane.title = None;
+        pane.comment = None;
+        pane.tour = None;
+    }
+    pane.kind = stop.kind;
+    match stop.kind {
+        PaneType::Web => {
+            pane.url = Some(stop.at);
+            pane.path = None;
+            pane.line = None;
+        }
+        PaneType::Code => {
+            let (path, line) = unspot(&stop.at);
+            pane.path = Some(path);
+            pane.line = line;
+            pane.url = None;
+        }
+        _ => {
+            pane.path = Some(stop.at);
+            pane.line = None;
+            pane.url = None;
+        }
     }
 }
 

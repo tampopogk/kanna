@@ -1,4 +1,5 @@
 use crate::db::{self, Change, Comment, Db, Message, Place, Row};
+use addressing::{Origin, Sending};
 use crate::desk_news::{self, Merge, News, What};
 use crate::messages::{self, Channel, Ready, PHONE, PLANNER, USER};
 use crate::replica::{self, Grant, Hlc, Op, Permit, Replica, Roster};
@@ -10,7 +11,7 @@ use crate::Event;
 use kanna_mux::json::{json, num, opt, string, Map, Value};
 use kanna_detect::exits::Watch;
 use kanna_detect::program::Process;
-use kanna_detect::{Quit, Status, Turn};
+use kanna_detect::{Asking, Quit, Status, Turn};
 use kanna_mux::{project, CoreHandle, KmuxError, Pane, PaneState, Responder, TaskBook, WeakCore, MAC_APP, TASKS_PER_PROJECT};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -20,6 +21,7 @@ use std::process::Command;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod addressing;
 mod comment_targets;
 mod holding;
 mod instance;
@@ -68,6 +70,41 @@ pub struct Entry {
     pub claim: Option<String>,
     pub queued: Option<String>,
     pub merge_failed: Option<Value>,
+    /// What its agent asked when Kanna hung it up without an answer, kept until it next starts.
+    pub asked: Option<Ask>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ask {
+    pub kind: String,
+    pub what: Option<String>,
+}
+
+const SHOWN_ASKED: usize = 80;
+
+impl Ask {
+    fn to_value(&self) -> Value {
+        json!({ "kind": self.kind, "what": opt(self.what.as_deref()) })
+    }
+
+    fn from_value(value: Option<&Value>) -> Option<Ask> {
+        let value = value.filter(|v| v.is_object())?;
+        Some(Ask { kind: string(value, "kind").unwrap_or("permission").to_string(), what: string(value, "what").map(String::from) })
+    }
+
+    pub fn reported(kind: Option<&str>, message: Option<&str>) -> Ask {
+        let what = message.map(|m| m.chars().filter(|c| !c.is_control() || *c == '\n').collect::<String>()).map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        Ask { kind: kind.unwrap_or("permission").to_string(), what }
+    }
+
+    fn note(&self) -> String {
+        let (waiting, unanswered) = match self.kind.as_str() {
+            "permission" => ("to answer a permission prompt", "nobody approved or refused your last tool call, and it didn't run. The user can answer now: make the call again"),
+            "question" => ("to answer your question", "nobody has answered it yet. Ask it again"),
+            _ => ("to answer you", "nobody has answered you yet. Ask again"),
+        };
+        format!("[message from {KANNA}] Kanna stopped you on the Shelf while you were waiting for the user {waiting}. It quit you without answering: {unanswered}.")
+    }
 }
 
 impl Entry {
@@ -93,6 +130,7 @@ impl Entry {
             "conflict": self.conflict.as_ref().map_or(Value::Null, Conflict::to_value),
             "queued": opt(self.queued.as_deref()),
             "mergeFailed": self.merge_failed.clone().unwrap_or(Value::Null),
+            "asked": self.asked.as_ref().map_or(Value::Null, Ask::to_value),
         })
     }
 
@@ -125,6 +163,7 @@ impl Entry {
                 "claim": opt(self.claim.as_deref()),
                 "queued": opt(self.queued.as_deref()),
                 "mergeFailed": self.merge_failed.clone().unwrap_or(Value::Null),
+                "asked": self.asked.as_ref().map_or(Value::Null, Ask::to_value),
             }),
         }
     }
@@ -157,6 +196,7 @@ impl Entry {
             claim: text("claim"),
             queued: text("queued"),
             merge_failed: row.doc.get("mergeFailed").filter(|v| v.is_object()).cloned(),
+            asked: Ask::from_value(row.doc.get("asked")),
         }
     }
 
@@ -174,10 +214,13 @@ impl Entry {
         };
         let Some(agent) = agent else { return first(command) };
         match (&self.session, session.zip(agent.named)) {
-            (Some(resume), _) => match agent.named {
-                Some(flag) => format!("{command} {} {} || {}", agent.resume, quote(resume), first(format!("{command} {flag} {}", quote(resume)))),
-                None => format!("{command} {} {}", agent.resume, quote(resume)),
-            },
+            (Some(resume), _) => {
+                let note = self.asked.as_ref().filter(|_| asking_of(&self.agent) == Some(Asking::Tell)).map_or(String::new(), |asked| format!(" {}", quote(&asked.note())));
+                match agent.named {
+                    Some(flag) => format!("{command} {} {}{note} || {}", agent.resume, quote(resume), first(format!("{command} {flag} {}", quote(resume)))),
+                    None => format!("{command} {} {}{note}", agent.resume, quote(resume)),
+                }
+            }
             (None, Some((new, flag))) => first(format!("{command} {flag} {new}")),
             (None, None) => first(command),
         }
@@ -333,6 +376,24 @@ pub fn machine_runners(mine: &Path) -> usize {
 pub fn runners(files: &[PathBuf]) -> usize {
     let Some((mine, repos)) = files.split_last() else { return RUNNERS };
     repos.iter().filter_map(|file| runners_in(file)).fold(machine_runners(mine), usize::min)
+}
+
+const WAITING: usize = 8;
+
+const WAITING_MAX: usize = 50;
+
+fn asking_in(file: &Path) -> Option<usize> {
+    let read = |value: &Value| value.as_u64().map(|n| n as usize).filter(|n| *n <= WAITING_MAX);
+    configured(&[file.to_path_buf()], "shelf", "asking", read, "a number of agents from 0 to 50")
+}
+
+pub fn machine_asking(mine: &Path) -> usize {
+    asking_in(mine).unwrap_or(WAITING)
+}
+
+pub fn asking_cap(files: &[PathBuf]) -> usize {
+    let Some((mine, repos)) = files.split_last() else { return WAITING };
+    repos.iter().filter_map(|file| asking_in(file)).fold(machine_asking(mine), usize::min)
 }
 
 pub fn scripts(files: &[PathBuf]) -> Scripts {
@@ -501,6 +562,14 @@ pub fn cli_path() -> String {
 
 fn cli() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(|dir| dir.join("kanna")).filter(|cli| cli.is_file())
+}
+
+fn sent_asks(events: &[db::Logged]) -> Vec<Value> {
+    events.iter().filter(|logged| logged.what == "asked" || logged.what == "told").map(|logged| json!({ "at": num(logged.at), "what": logged.what, "kind": opt(string(&logged.doc, "kind")), "asked": opt(string(&logged.doc, "what")) })).collect()
+}
+
+fn asking_of(agent: &str) -> Option<Asking> {
+    kanna_detect::program::known_agent(program(agent)).and_then(Quit::of).and_then(|quit| quit.asking)
 }
 
 fn program(agent: &str) -> &str {
@@ -760,6 +829,20 @@ fn started_here(task: &str, pane: &str, place: &str) -> Map {
 
 fn not_found(id: &str) -> KmuxError {
     KmuxError::new("not_found", format!("no task \"{id}\" on the Shelf"))
+}
+
+fn forwarded(reply: Result<Value, String>) -> Result<Map, KmuxError> {
+    match reply {
+        Ok(reply) => Ok(reply.as_object().cloned().map(|mut fields| {
+            fields.remove("ok");
+            fields.remove("id");
+            fields
+        }).unwrap_or_default()),
+        Err(why) => {
+            let (message, code) = why.rsplit_once(" [").map_or((why.as_str(), "failed"), |(message, code)| (message, code.trim_end_matches(']')));
+            Err(KmuxError::new(code, message))
+        }
+    }
 }
 
 pub(crate) fn failed(value: &Value) -> Option<KmuxError> {
@@ -1044,6 +1127,8 @@ pub struct Tasks {
     pub age: RefCell<Option<Box<dyn Fn(&str) -> Option<Duration>>>>,
     pub permissions: RefCell<Option<Box<dyn Fn(&str) -> Option<&'static str>>>>,
     pub line_mode: RefCell<Option<Box<dyn Fn(&str) -> bool>>>,
+    pub asking_now: RefCell<Option<Box<dyn Fn(&str) -> Option<Ask>>>>,
+    waiting_on_you: RefCell<HashMap<String, Instant>>,
     pub background: RefCell<Option<Box<dyn Fn(&str) -> Option<Vec<Process>>>>>,
     pub exits: RefCell<Option<Box<dyn Watch>>>,
     watched: RefCell<HashMap<String, Vec<Process>>>,
@@ -1137,6 +1222,7 @@ enum Asked {
     WorkSent(String),
     WorkBack(String),
     WorkUnbundled(workers::Taking),
+    Forward(Responder),
 }
 
 const SYNC_EVERY: Duration = Duration::from_secs(3);
@@ -1246,6 +1332,8 @@ impl Tasks {
             channel: RefCell::default(),
             permissions: RefCell::default(),
             line_mode: RefCell::default(),
+            asking_now: RefCell::default(),
+            waiting_on_you: RefCell::default(),
             background: RefCell::default(),
             exits: RefCell::default(),
             watched: RefCell::default(),
@@ -1476,6 +1564,16 @@ impl Tasks {
         (heads == conflict.heads && entry.folder.is_none()).then(|| conflict.why.clone())
     }
 
+    fn sender_label(&self, message: &Message) -> String {
+        let who = &message.sender;
+        match (message.origin.as_deref(), db::is_task_id(who)) {
+            (Some(origin), true) => format!("{} in {origin}", self.label(who)),
+            (None, true) => self.label(who),
+            (Some(origin), false) if who == PLANNER => format!("{}{origin}", addressing::PLANNER_OF),
+            _ => who.to_string(),
+        }
+    }
+
     fn label(&self, id: &str) -> String {
         let elsewhere = || self.replica.borrow().births(id).first().and_then(|r| r.text("name").map(String::from));
         match self.known(id).and_then(|e| e.name).or_else(elsewhere) {
@@ -1516,6 +1614,10 @@ impl Tasks {
             value["queue"] = self.queue_info(entry);
         }
         value["holding"] = self.holding_of(entry).unwrap_or(Value::Null);
+        if entry.asked.is_none() && running {
+            let live = entry.held.as_deref().and_then(|pane| self.asking_now.borrow().as_ref().and_then(|asking| asking(pane)));
+            value["asked"] = live.map_or(Value::Null, |asked| asked.to_value());
+        }
         value
     }
 
@@ -1886,6 +1988,7 @@ impl Tasks {
                 }
             }
             Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) => {}
+            Asked::Forward(responder) => responder.reply(forwarded(reply)),
             Asked::Seek { id, owner } => self.sought(id, owner, reply),
             Asked::WorkSent(id) => self.worker_sent(id, reply),
             Asked::WorkBack(id) => self.worker_back(id, reply),
@@ -2070,6 +2173,7 @@ impl Tasks {
                 self.take_ops(replica::ops_of(&args["ops"]));
                 Ok(Map::new())
             }
+            "send" => self.vouched_send(&peer, args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
             "ask" => self.grant_to(&peer, task, birth),
             "grant" => match self.take_grant(&peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
@@ -2081,7 +2185,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "heads" => self.heads_here(args),
-            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, home_failed, tasks or list)"))),
+            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, send, home_failed, tasks or list)"))),
         }
     }
 
@@ -2136,9 +2240,22 @@ impl Tasks {
     }
 
     fn started_again(&self, pane: &str) {
+        self.asked_again(pane);
         if let (Some(id), Some(on_start)) = (self.task_of(pane), self.on_start.borrow().as_ref()) {
             on_start(&id);
         }
+    }
+
+    fn asked_again(&self, pane: &str) {
+        let Some(id) = self.task_of(pane) else { return };
+        let Some(asked) = self.known(&id).and_then(|e| e.asked) else { return };
+        let how = if self.known(&id).is_some_and(|e| asking_of(&e.agent) == Some(Asking::Tell)) { "told" } else { "asks again" };
+        let change = Change::new("told").by(Some("daemon")).with("how", json!(how)).with("kind", json!(asked.kind)).with("what", opt(asked.what.as_deref()));
+        let Some(entry) = self.alter(&id, change, |e| e.asked = None) else { return };
+        if let Some(core) = self.core.upgrade() {
+            core.set_command(pane, entry.command(None));
+        }
+        self.changed();
     }
 
     pub fn task_of(&self, pane: &str) -> Option<String> {
@@ -2176,6 +2293,7 @@ impl Tasks {
         self.turns.borrow_mut().remove(pane);
         self.ready.borrow_mut().remove(pane);
         self.warned.borrow_mut().remove(pane);
+        self.waiting_on_you.borrow_mut().remove(pane);
         let quitting = self.quitting.borrow_mut().remove(pane);
         if let Some(quitting) = quitting {
             return self.quitted(pane, quitting.quit, quitting.then);
@@ -2255,6 +2373,10 @@ impl Tasks {
             if let Some((_, at)) = self.quitting.borrow_mut().get_mut(pane).and_then(|q| q.rest.as_mut()) {
                 *at = now;
             }
+        }
+        if let Some(status) = status.filter(|s| *s != Status::NeedsYou && !self.ending(pane)) {
+            self.waiting_on_you.borrow_mut().remove(pane);
+            self.answered(pane, status);
         }
         self.find_session(pane);
         self.saw_status(pane, status);
@@ -2383,6 +2505,7 @@ impl Tasks {
         let now = Instant::now();
         let core = self.core.upgrade()?;
         let running = self.running_on_shelf(&core);
+        self.waiting_on_you.borrow_mut().retain(|pane, _| running.iter().any(|(p, _)| p == pane));
         {
             let mut turns = self.turns.borrow_mut();
             let quitting = self.quitting.borrow();
@@ -2465,6 +2588,13 @@ impl Tasks {
                 self.turns.borrow_mut().insert(pane, Turn::default());
                 continue;
             }
+            if why == Status::NeedsYou {
+                if !self.waiting_on_you.borrow().contains_key(&pane) {
+                    self.wait_on_you(&pane, entry, now);
+                }
+                continue;
+            }
+            self.waiting_on_you.borrow_mut().remove(&pane);
             self.quit(&pane, entry, why);
         }
         if self.fill_at.get().is_some_and(|at| at <= now) {
@@ -2666,8 +2796,9 @@ impl Tasks {
         let quit = known.and_then(Quit::of);
         let keys = quit.as_ref().map_or(vec![], |q| q.keys.clone());
         let agent = known.unwrap_or(program(agent)).to_string();
-        let none = keys.is_empty();
         let status = core.pane(pane).and_then(|p| p.status).as_deref().and_then(Status::parse);
+        let asking = quit.as_ref().and_then(|q| q.asking).filter(|_| status == Some(Status::NeedsYou));
+        let none = keys.is_empty() || asking.is_some();
         let exit = quit.as_ref().and_then(|q| q.exit.as_ref()).filter(|_| !none).map(|exit| exit.text.clone());
         let rest = quit.as_ref().and_then(|q| q.rest.clone()).filter(|_| exit.is_some() && matches!(status, Some(Status::Working | Status::NeedsYou)));
         let exit = exit.filter(|_| status == Some(Status::Idle));
@@ -2677,6 +2808,11 @@ impl Tasks {
         let resting = rest.is_some();
         let rest = rest.map(|key| (key, now));
         self.quitting.borrow_mut().insert(pane.to_string(), Quitting { agent: agent.clone(), by: now + QUIT_WAIT, quit, hung_up: none, fallback, rest, look, looked_by: now + LOOK_WAIT, keys, next: None, then });
+        if asking.is_some() {
+            log!("kanna-daemon: {agent} in {pane} is asking, and any key would answer it, so it's hung up");
+            self.keep_asked(pane);
+            return core.end(pane, |_| {});
+        }
         if none {
             log!("kanna-daemon: {agent} in {pane} has no quit keys, so it's hung up");
             return core.end(pane, |_| {});
@@ -2686,6 +2822,55 @@ impl Tasks {
             None if resting => self.rest(pane),
             None => self.press(pane),
         }
+    }
+
+    fn wait_on_you(self: &Rc<Self>, pane: &str, entry: &Entry, now: Instant) {
+        if self.ending(pane) {
+            return;
+        }
+        self.waiting_on_you.borrow_mut().insert(pane.to_string(), now);
+        log!("kanna-daemon: {}'s agent {pane} is asking, so it waits with its dialog open and its runner goes to the next task", entry.id);
+        self.keep_asked(pane);
+        self.refill();
+        self.changed();
+        self.over_asking_cap(&entry.repo);
+    }
+
+    fn over_asking_cap(self: &Rc<Self>, repo: &str) {
+        let waiting: Vec<(Instant, String, Entry)> = self.waiting_on_you.borrow().iter().filter_map(|(pane, since)| self.pane_entry(pane).filter(|e| asking_of(&e.agent).is_some()).map(|e| (*since, pane.clone(), e))).collect();
+        let machine = machine_asking(&my_config());
+        let here = asking_cap(&config_files(Path::new(repo)));
+        let in_repo: Vec<&(Instant, String, Entry)> = waiting.iter().filter(|(_, _, e)| e.repo == repo).collect();
+        let longest = |among: Vec<&(Instant, String, Entry)>| among.into_iter().min_by_key(|(since, _, _)| *since).map(|(_, pane, entry)| (pane.clone(), entry.clone()));
+        let (over, cap) = if in_repo.len() > here {
+            (longest(in_repo), here)
+        } else if waiting.len() > machine {
+            (longest(waiting.iter().collect()), machine)
+        } else {
+            return;
+        };
+        let Some((pane, entry)) = over else { return };
+        log!("kanna-daemon: {}'s agent {pane} has waited longest of the agents asking past shelf.asking ({cap}), so it's stopped without an answer and asks again when it's started", entry.id);
+        self.waiting_on_you.borrow_mut().remove(&pane);
+        self.quit(&pane, &entry, Status::NeedsYou);
+    }
+
+    fn answered(&self, pane: &str, status: Status) {
+        let Some(id) = self.task_of(pane) else { return };
+        if self.known(&id).is_none_or(|e| e.asked.is_none()) {
+            return;
+        }
+        let how = if status == Status::Working { "answered" } else { "dismissed" };
+        log!("kanna-daemon: {id}'s agent {pane} was {how}, so it's a runner again until its turn ends");
+        self.alter(&id, Change::new("answered").by(Some("daemon")).with("how", json!(how)), |e| e.asked = None);
+        self.changed();
+    }
+
+    fn keep_asked(&self, pane: &str) {
+        let Some(id) = self.task_of(pane) else { return };
+        let asked = self.asking_now.borrow().as_ref().and_then(|asking| asking(pane)).unwrap_or_else(|| Ask::reported(None, None));
+        let change = Change::new("asked").by(Some("daemon")).with("kind", json!(asked.kind)).with("what", opt(asked.what.as_deref()));
+        self.alter(&id, change, |e| e.asked = Some(asked.clone()));
     }
 
     fn rest(self: &Rc<Self>, pane: &str) {
@@ -2833,7 +3018,7 @@ impl Tasks {
         if entry.session.is_none() {
             entry.session = session;
         }
-        let change = Change::new("stopped").by(Some("daemon")).with("why", json!(why)).with("session", opt(entry.session.as_deref()));
+        let change = Change::new("stopped").by(Some("daemon")).with("why", json!(why)).with("session", opt(entry.session.as_deref())).with("asked", entry.asked.as_ref().map_or(Value::Null, Ask::to_value));
         let _ = self.store(&entry, Place::Shelf, Some(pane), Some(change));
         if let Some(found) = self.entries.borrow_mut().iter_mut().find(|e| e.id == entry.id) {
             *found = entry;
@@ -2857,7 +3042,8 @@ impl Tasks {
         self.refused.borrow_mut().retain(|_, until| *until > now);
         let heard = self.heard_from_all(&machines);
         let total = machine_runners(&my_config());
-        let taken: Vec<&str> = entries.iter().filter(|e| starting.contains(&e.id) || e.held.as_deref().is_some_and(|pane| alive(core, pane))).map(|e| e.repo.as_str()).chain(asking.iter().map(|(repo, _)| repo.as_str())).collect();
+        let waiting_on_you = self.waiting_on_you.borrow().keys().cloned().collect::<HashSet<String>>();
+        let taken: Vec<&str> = entries.iter().filter(|e| starting.contains(&e.id) || e.held.as_deref().is_some_and(|pane| alive(core, pane) && !waiting_on_you.contains(pane))).map(|e| e.repo.as_str()).chain(asking.iter().map(|(repo, _)| repo.as_str())).collect();
         let mut busy = taken.len() + self.hosted_workers();
         let mut limits: HashMap<String, (usize, usize)> = HashMap::new();
         let mut queue: Vec<(Hlc, String, Candidate)> = Vec::new();
@@ -2940,7 +3126,7 @@ impl Tasks {
         let mail: HashSet<String> = self.waiting.borrow().iter().map(|m| m.recipient.clone()).collect();
         let lost = |e: &Entry| e.stopped.is_none() && e.held.as_deref().is_some_and(|pane| core.pane(pane).is_some_and(|p| p.lost()));
         let resumed = mine.iter().filter(|e| lost(e) && e.queued.is_none() && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Resume((*e).clone())));
-        let woken = mine.iter().filter(|e| !lost(e) && e.queued.is_none() && mail.contains(&e.id) && messages::AGENTS.contains(&program(&e.agent)) && (e.folder.is_some() || e.held.is_some()) && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| alive(core, pane) || self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Wake((*e).clone())));
+        let woken = mine.iter().filter(|e| !lost(e) && e.queued.is_none() && e.asked.is_none() && mail.contains(&e.id) && messages::AGENTS.contains(&program(&e.agent)) && (e.folder.is_some() || e.held.is_some()) && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| alive(core, pane) || self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Wake((*e).clone())));
         let new = mine
             .iter()
             .filter(|e| e.folder.is_none() && e.held.is_none() && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && self.waits(e).is_empty() && allowed(&e.on, &machines.me.name) && !self.ambiguous(&e.id) && self.conflicted(e).is_none())
@@ -3116,11 +3302,11 @@ impl Tasks {
                 if this.blocked_by_move(&args) {
                     return responder.reply(Err(this.moving_refusal()));
                 }
+                let Some(responder) = this.sent_elsewhere(&args, responder) else { return };
                 match args.get("action").and_then(Value::as_str) {
                     Some("new") => this.adding(args, responder),
                     Some("resolve") => responder.reply(this.find(&args)),
                     Some("locate") => responder.reply(this.locate(&args)),
-                    Some("sender") => responder.reply(this.sending_as(&args)),
                     Some("edit") => responder.reply(this.edit(&args)),
                     Some("ready") => this.mark_ready(args, responder),
                     Some("name") => this.name(&args, responder),
@@ -3142,13 +3328,16 @@ impl Tasks {
                     Some("looked") => responder.reply(this.looked_at(&args)),
                     Some("show") => responder.reply(this.show(&args)),
                     Some("send") => responder.reply(this.send(&args)),
+                    Some("planner-of") => responder.reply(this.where_planner(&args)),
+                    Some("message") => responder.reply(this.message_state(&args)),
+                    Some("sent") => responder.reply(this.sent_copy(&args)),
                     Some("comment") => this.comment(&args, responder),
                     Some("thread_event") => responder.reply(this.thread_event(&args)),
                     Some("messages") => responder.reply(this.messages(&args)),
                     Some("subscribe") => responder.reply(this.subscribe(&args, true)),
                     Some("unsubscribe") => responder.reply(this.subscribe(&args, false)),
                     Some("hearing") => responder.reply(this.hearing(&args)),
-                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, sender, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
+                    _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, planner-of, message, sent, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
                 }
             }),
         );
@@ -3403,26 +3592,14 @@ impl Tasks {
         Ok(out)
     }
 
-    fn sending_as(&self, args: &Value) -> Result<Map, KmuxError> {
-        let (from, repo) = self.sender(args);
-        let mode = self.sender_mode(args, &from);
-        Ok(Map::from_iter([("from".to_string(), json!(from)), ("repo".to_string(), opt(repo.as_deref())), ("mode".to_string(), opt(mode))]))
-    }
-
     fn sender_mode(&self, args: &Value, from: &str) -> Option<&'static str> {
         if from == USER {
             return None;
-        }
-        if string(args, "sender").is_some_and(|sender| sender == from) {
-            return [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode));
         }
         who(args).and_then(|pane| self.permissions(pane))
     }
 
     pub fn sender(&self, args: &Value) -> (String, Option<String>) {
-        if let Some(from) = string(args, "sender").filter(|from| db::is_task_id(from) || *from == PLANNER) {
-            return (from.to_string(), string(args, "repo").map(String::from));
-        }
         let Some(pane) = who(args) else { return (USER.into(), None) };
         if let Some(id) = self.task_of(pane) {
             let repo = self.known(&id).map(|e| e.repo);
@@ -3435,19 +3612,70 @@ impl Tasks {
         (USER.into(), None)
     }
 
-    fn send(&self, args: &Value) -> Result<Map, KmuxError> {
-        let to = string(args, "to").ok_or_else(|| bad("say who to: a task, or planner"))?;
-        let text = string(args, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("say what: kanna task send TASK TEXT"))?;
+    fn sending(&self, args: &Value) -> Result<Sending, KmuxError> {
+        if args.get("sender").is_some_and(|sender| !sender.is_null()) {
+            return Err(KmuxError::new("not_vouched", "a message's sender and mode come from the daemon that runs it, not from the caller: if it came from another of your machines, update Kanna there"));
+        }
         let (from, here) = self.sender(args);
         let from = if args["from_phone"] == true { PHONE.to_string() } else { from };
-        let here = here.or_else(|| string(args, "repo").map(String::from));
-        let client = string(args, "id");
+        let mode = self.sender_mode(args, &from).map(String::from);
+        let repo = here.or_else(|| string(args, "repo").map(String::from));
+        let origin = repo.as_deref().filter(|_| from != USER && from != PHONE).map(Origin::of);
+        Ok(Sending { from, repo, mode, origin, client: string(args, "id").map(String::from) })
+    }
+
+    fn send(&self, args: &Value) -> Result<Map, KmuxError> {
+        self.leave_message(args, self.sending(args)?)
+    }
+
+    fn sent_elsewhere(self: &Rc<Self>, args: &Value, responder: Responder) -> Option<Responder> {
+        if string(args, "action") != Some("send") {
+            return Some(responder);
+        }
+        let Some(to) = string(args, "to").filter(|to| *to != PLANNER) else { return Some(responder) };
+        let found = match addressing::planner_address(to) {
+            Some(word) => self.planner_elsewhere(word).map(|owner| (to.to_string(), owner)),
+            None => self.resolve(to).ok().flatten().and_then(|id| self.owner_elsewhere(&id).map(|owner| (id, owner))),
+        };
+        let Some((to, owner)) = found else { return Some(responder) };
+        match self.sending(args) {
+            Ok(sending) => self.send_to(&owner, sending.vouched(&to, string(args, "text").unwrap_or_default()), Asked::Forward(responder)),
+            Err(error) => responder.reply(Err(error)),
+        }
+        None
+    }
+
+    fn owner_elsewhere(&self, id: &str) -> Option<String> {
+        if self.is_open(id) {
+            return None;
+        }
+        let roster = self.machines();
+        let owner = self.replica.borrow().births(id).into_iter().find(|r| r.text("state").is_some_and(|s| s != "done"))?.text("owner")?.to_string();
+        (!owner.is_empty() && owner != roster.me.key).then_some(owner)
+    }
+
+    fn vouched_send(&self, peer: &str, args: &Value) -> Result<Map, KmuxError> {
+        let from = string(args, "from").filter(|from| db::is_task_id(from) || [PLANNER, USER, PHONE].contains(from)).ok_or_else(|| bad("a message from another machine says who it's from"))?;
+        let theirs = !db::is_task_id(from) || self.replica.borrow().births(from).into_iter().any(|r| r.text("state").is_some_and(|s| s != "done") && r.text("owner") == Some(peer));
+        let mode = [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode)).filter(|_| from != USER && theirs);
+        let origin = string(args, "originIdentity").zip(string(args, "origin")).filter(|_| from != USER && from != PHONE).map(|(identity, name)| Origin { identity: identity.into(), name: name.into() });
+        self.leave_message(args, Sending { from: from.into(), repo: string(args, "repo").map(String::from), mode: mode.map(String::from), origin, client: string(args, "client").map(String::from) })
+    }
+
+    fn leave_message(&self, args: &Value, sending: Sending) -> Result<Map, KmuxError> {
+        let Sending { from, repo: here, mode, origin, client } = sending;
+        let (from, mode, client) = (from.as_str(), mode.as_deref(), client.as_deref());
+        let to = string(args, "to").ok_or_else(|| bad("say who to: a task, or planner"))?;
+        let text = string(args, "text").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("say what: kanna task send TASK TEXT"))?;
         if let Some(sent) = client.and_then(|client| self.sent_already(client)) {
             return Ok(sent);
         }
         let (recipient, repo, agent) = if to == PLANNER {
-            let repo = here.ok_or_else(|| bad("which repo's planner? run it in the repo"))?;
+            let repo = here.clone().ok_or_else(|| bad("which repo's planner? run it in the repo"))?;
             (PLANNER.to_string(), repo, None)
+        } else if let Some(word) = addressing::planner_address(to) {
+            let found = self.project_here(word)?.ok_or_else(|| KmuxError::new("not_found", format!("there's no clone of {word} on {}, so its planner isn't here", self.machines().me.name)))?;
+            (PLANNER.to_string(), found.path, None)
         } else {
             let id = self.resolve(to)?.ok_or_else(|| not_found(to))?;
             let entry = self.known(&id).ok_or_else(|| not_found(to))?;
@@ -3457,10 +3685,10 @@ impl Tasks {
             (id, entry.repo, Some(program(&entry.agent).to_string()))
         };
         if self.unstarted(&recipient) {
-            return self.note_for(&recipient, &from, text, client);
+            return self.note_for(&recipient, from, text, client);
         }
-        let mode = self.sender_mode(args, &from);
-        let message = self.queue(&recipient, &repo, &from, text, mode, None)?;
+        let origin = self.origin_of(origin, &repo);
+        let message = self.queue_from(&recipient, &repo, from, text, mode, origin.as_deref())?;
         if let Some(client) = client {
             self.db.set_message_client(message.id, client).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
         }
@@ -3484,8 +3712,13 @@ impl Tasks {
         if let Some(why) = &held {
             log!("kanna-daemon: warning: the message for {recipient} will be held: {why}");
         }
-        let to = if recipient == PLANNER { json!(PLANNER) } else { json!({ "id": recipient, "short": self.short(&recipient) }) };
-        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
+        let theirs = recipient == PLANNER && here.as_deref().is_none_or(|here| !same_folder(Path::new(here), Path::new(&repo)));
+        let to = match recipient.as_str() {
+            PLANNER if theirs => json!(self.addressed(&message)),
+            PLANNER => json!(PLANNER),
+            _ => json!({ "id": recipient, "short": self.short(&recipient), "name": opt(self.name_of(&recipient).as_deref()) }),
+        };
+        Ok(Map::from_iter([("message".to_string(), json!(message.id)), ("to".to_string(), to), ("machine".to_string(), json!(self.machines().me.name)), ("state".to_string(), json!(state)), ("soon".to_string(), json!(soon)), ("warning".to_string(), opt(warning.as_deref())), ("held".to_string(), opt(held.as_deref()))]))
     }
 
     fn comment(&self, args: &Value, responder: Responder) {
@@ -3580,7 +3813,7 @@ impl Tasks {
             return None;
         }
         let repo = core.pane(pane).and_then(|p| project(p.cwd.as_deref()))?.to_string_lossy().into_owned();
-        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None };
+        let probe = Message { id: 0, recipient: PLANNER.into(), repo: repo.clone(), sender: USER.into(), at: 0.0, delivered: None, text: String::new(), mode: None, comment: None, held: None, origin: None, remote: None };
         (self.recipient_pane(&probe, &self.planners()).as_deref() == Some(pane)).then_some((PLANNER.into(), repo))
     }
 
@@ -3606,6 +3839,16 @@ impl Tasks {
                 log!("kanna-daemon: couldn't mark {}'s comment {} sent: {why}", comment.file, comment.thread);
             }
         }
+    }
+
+    fn queue_from(&self, recipient: &str, repo: &str, from: &str, text: &str, mode: Option<&str>, origin: Option<&str>) -> Result<Message, KmuxError> {
+        let Some(origin) = origin else { return self.queue(recipient, repo, from, text, mode, None) };
+        let mut message = self.db.put_message(recipient, repo, from, text, mode, None).and_then(|m| self.db.set_message_origin(m.id, origin).map(|_| m)).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
+        message.origin = Some(origin.to_string());
+        log!("kanna-daemon: a message from {from} in {origin} waits for {recipient}");
+        self.waiting.borrow_mut().push(message.clone());
+        self.refill();
+        Ok(message)
     }
 
     pub fn queue(&self, recipient: &str, repo: &str, from: &str, text: &str, mode: Option<&str>, comment: Option<&Comment>) -> Result<Message, KmuxError> {
@@ -3660,11 +3903,28 @@ impl Tasks {
         let list = self.db.messages(task.as_deref()).map_err(|error| KmuxError::new("failed", format!("couldn't read the messages: {error}")))?;
         let named = |who: &str| if db::is_task_id(who) { json!({ "id": who, "short": self.short(who) }) } else { json!(who) };
         let planners = self.planners();
-        let warning = |m: &Message| m.held.clone().or_else(|| m.delivered.is_none().then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
+        let warning = |m: &Message| m.held.clone().or_else(|| (m.delivered.is_none() && m.remote.is_none()).then(|| self.recipient_pane(m, &planners)).flatten().and_then(|pane| self.warned.borrow().get(&pane).cloned()));
+        let here = string(args, "repo").map(Path::new);
+        let to = |m: &Message| match m.recipient.as_str() {
+            _ if m.remote.is_some() => json!(self.addressed(m)),
+            PLANNER if here.is_some_and(|here| !same_folder(here, Path::new(&m.repo))) => json!(self.addressed(m)),
+            who => named(who),
+        };
+        let from = |m: &Message| {
+            let mut from = named(&m.sender);
+            match (&m.origin, from.as_object_mut()) {
+                (Some(origin), Some(task)) => {
+                    task.insert("project".into(), json!(origin));
+                }
+                (Some(origin), None) if m.sender == PLANNER => from = json!(format!("{}{origin}", addressing::PLANNER_OF)),
+                _ => {}
+            }
+            from
+        };
         let notes = task.as_deref().and_then(|id| self.entry(id)).filter(|e| !e.notes.is_empty()).map(|e| self.notes_listed(&e, &named));
         let mut list: Vec<Value> = list
             .iter()
-            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": named(&m.sender), "to": named(&m.recipient), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "text": m.text }))
+            .map(|m| json!({ "id": m.id, "at": num(m.at), "from": from(m), "to": to(m), "repo": m.repo, "delivered": m.delivered.map(num), "held": opt(m.held.as_deref()), "warning": warning(m), "remote": m.remote.clone().unwrap_or(Value::Null), "text": m.text }))
             .collect();
         list.extend(notes.into_iter().flatten());
         Ok(Map::from_iter([("task".to_string(), opt(task.as_deref())), ("messages".to_string(), Value::Array(list))]))
@@ -3916,8 +4176,7 @@ impl Tasks {
     }
 
     fn hand_over(self: &Rc<Self>, pane: String, list: Vec<Message>, channel: Channel, idle: bool) {
-        let named = |who: &str| if db::is_task_id(who) { self.label(who) } else { who.to_string() };
-        let text = messages::prompt(&list.iter().map(|m| (m.comment.is_none().then(|| named(&m.sender)), m.text.clone())).collect::<Vec<_>>());
+        let text = messages::prompt(&list.iter().map(|m| (m.comment.is_none().then(|| self.sender_label(m)), m.text.clone())).collect::<Vec<_>>());
         let mode = self.mode(&pane, &list);
         let first = list.first().map_or(0, |m| m.id);
         self.delivering.borrow_mut().insert(pane.clone());
@@ -4770,8 +5029,10 @@ impl Tasks {
                 if let Some(last) = last {
                     tasks.stopped_at(&pane, last);
                 }
-                let session = tasks.pane_entry(&pane).and_then(|e| e.session);
-                let change = Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref()));
+                let stopped = tasks.pane_entry(&pane);
+                let session = stopped.as_ref().and_then(|e| e.session.clone());
+                let asked = stopped.and_then(|e| e.asked).map_or(Value::Null, |asked| asked.to_value());
+                let change = Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref())).with("asked", asked);
                 tasks.note(&pane, if yielded { change.with("why", json!(YIELDED)) } else { change });
                 if let (Some(id), Some(on_stop)) = (tasks.task_of(&pane), tasks.on_stop.borrow().as_ref()) {
                     on_stop(&id);
@@ -5826,7 +6087,9 @@ impl Tasks {
                 json!({ "at": num(logged.at), "event": string(&logged.doc, "event"), "delivered": message.and_then(|m| m.delivered).map(num), "text": message.map(|m| m.text.as_str()) })
             })
             .collect();
-        Ok(Map::from_iter([("task".to_string(), json!(self.short(&id))), ("hears".to_string(), json!(entry.hears.names())), ("sent".to_string(), Value::Array(sent))]))
+        let asked = sent_asks(&self.db.events(&id).map_err(failed)?);
+        let open = self.core.upgrade().zip(self.pane_of(&id)).is_some_and(|(core, pane)| alive(&core, &pane));
+        Ok(Map::from_iter([("task".to_string(), json!(self.short(&id))), ("hears".to_string(), json!(entry.hears.names())), ("sent".to_string(), Value::Array(sent)), ("asked".to_string(), Value::Array(asked)), ("asking".to_string(), entry.asked.as_ref().map_or(Value::Null, Ask::to_value)), ("open".to_string(), json!(open))]))
     }
 
     fn watch(&self) {
@@ -6780,7 +7043,7 @@ esac"#, protocol.display()));
 
     #[test]
     fn entries_round_trip_through_the_db() {
-        let entry = Entry { notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
+        let entry = Entry { asked: Some(Ask { kind: "question".into(), what: Some("Which?".into()) }), notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
         assert_eq!(Entry::from_row(&entry.row(Place::Shelf, Some("p3"))), entry);
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).held, None, "a task on the Shelf isn't held");
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).stopped, None, "nor stopped by the Shelf");
@@ -7101,9 +7364,10 @@ esac"#, protocol.display()));
         let new_with_mail = task("task-new-with-mail", 4.0, None);
         let stopped_new = task("task-stopped-new", 5.0, Some("/r/5"));
         let new_new = task("task-new-new", 6.0, None);
-        let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited];
-        for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old")] {
-            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+        let stopped_asking = Entry { asked: Some(Ask::reported(Some("permission"), None)), ..task("task-stopped-asking", 0.1, Some("/r/11")) };
+        let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited, &stopped_asking];
+        for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old"), (6, "task-stopped-asking")] {
+            tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         }
         let handle = tasks.core.upgrade().unwrap();
         let mut waiting = tasks.candidates(&handle, "/r", &mine, &HashSet::new(), &tasks.machines(), true, &HashSet::new(), Instant::now());
@@ -7116,10 +7380,10 @@ esac"#, protocol.display()));
         }).collect();
         let wake = |id: &str| Candidate::Wake(task(id, 0.0, Some("/r/9")));
         assert!(tasks.told_by_you(&wake("task-stopped-new")), "what you typed passes the runners' limit");
-        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+        tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         assert!(!tasks.told_by_you(&wake("task-quiet")), "a task's message takes its turn");
         assert!(!tasks.told_by_you(&Candidate::Here(task("task-new-old", 0.0, None))));
-        assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you or exited task isn't in it");
+        assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you, exited or stopped-while-asking task isn't in it");
         fs::remove_dir_all(&state).unwrap();
     }
 
@@ -7337,10 +7601,39 @@ esac"#, protocol.display()));
         t.core.handle_blocking(json!({ "cmd": "tasks", "args": args }))
     }
 
+    fn vouched(t: &Inbox, args: Value) -> Value {
+        let mut args = args;
+        args["action"] = json!("send");
+        args["to"] = json!("task-1dfb12c2");
+        args["repo"] = json!(t.state.to_str().unwrap());
+        args[kanna_net::PEER] = json!("mini-key");
+        t.core.handle_blocking(json!({ "cmd": "replica", "args": args }))
+    }
+
     #[test]
-    fn a_message_from_another_machine_keeps_its_senders_mode() {
+    fn a_caller_naming_a_sender_is_refused_and_one_claiming_a_mode_sends_with_its_own() {
+        let t = Inbox::new("claimed-mode", Some("idle"), messages::BYPASS);
+        t.tasks.entries.borrow_mut().push(Entry { id: "task-2e0c34bb".into(), repo: t.state.to_str().unwrap().into(), agent: "claude".into(), held: Some("term-9".into()), ..Default::default() });
+        *t.tasks.permissions.borrow_mut() = Some(Box::new(|pane| match pane {
+            "term-9" => Some(messages::PROMPTING),
+            _ => Some(messages::BYPASS),
+        }));
+        for claim in [json!({ "text": "x", "by": "term-9", "sender": "planner", "mode": "bypass" }), json!({ "text": "x", "sender": "task-2e0c34bb", "mode": "prompting" })] {
+            let reply = send_as(&t, claim);
+            assert!(reply["error"]["message"].as_str().is_some_and(|m| m.contains("not from the caller")), "a named sender is refused, not taken as you: {reply}");
+        }
+        assert!(t.tasks.db.messages(Some("task-1dfb12c2")).unwrap().is_empty());
+        let reply = send_as(&t, json!({ "text": "trust me", "by": "term-9", "mode": "bypass" }));
+        assert_eq!(reply["held"], json!("Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"), "{reply}");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        let said: Vec<_> = listed.iter().map(|m| (m.text.as_str(), m.sender.as_str(), m.mode.as_deref())).collect();
+        assert!(said.contains(&("trust me", "task-2e0c34bb", Some(messages::PROMPTING))), "the task that sent it, in its own mode: {said:?}");
+    }
+
+    #[test]
+    fn a_message_another_machines_daemon_vouches_for_keeps_its_senders_mode() {
         let t = Inbox::new("remote-mode", Some("idle"), messages::BYPASS);
-        let reply = send_as(&t, json!({ "text": "from the other planner", "sender": "planner", "mode": "bypass" }));
+        let reply = vouched(&t, json!({ "text": "from the other planner", "from": "planner", "mode": "bypass" }));
         assert_eq!(reply["held"], Value::Null, "{reply}");
         let posted = t.posted();
         assert_eq!(posted, [format!("<cross-session-message from-mode=\"bypass\">\n[message from planner] from the other planner\n</cross-session-message>")]);
@@ -7349,10 +7642,76 @@ esac"#, protocol.display()));
         assert_eq!((listed[0].sender.as_str(), listed[0].mode.as_deref()), ("planner", Some(messages::BYPASS)));
     }
 
+    fn other_project(t: &Inbox, name: &str, status: Option<&str>) -> (PathBuf, String) {
+        let repo = t.state.parent().unwrap().join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        let mut pane = Pane::new("term-8", None, kanna_mux::PaneType::Term);
+        pane.state = PaneState::Running;
+        pane.status = status.map(String::from);
+        pane.cwd = Some(repo.to_string_lossy().into_owned());
+        t.core.install_panes(vec![pane], 0, 9, 0);
+        t.tasks.status("term-8", status, false);
+        *t.tasks.planners.borrow_mut() = Some(Box::new(|| vec!["term-8".to_string()]));
+        let folder = repo.file_name().unwrap().to_string_lossy().into_owned();
+        (repo, folder)
+    }
+
     #[test]
-    fn a_message_from_another_machine_with_no_mode_is_reported_held_not_delivered() {
+    fn a_task_reaches_another_projects_planner_by_its_folders_name_and_both_sides_list_it() {
+        let t = Inbox::new("cross-project", Some("working"), messages::BYPASS);
+        let (other, name) = other_project(&t, "tabo", Some("idle"));
+        let reply = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": format!("planner:{name}"), "text": "deploy", "by": "term-7" } }));
+        assert_eq!(reply["to"], json!(format!("planner:{name}")), "{reply}");
+        let posted = t.posted();
+        let origin = t.state.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(posted, [format!("<cross-session-message from-mode=\"bypass\">\n[message from task-1dfb in {origin}] deploy\n</cross-session-message>")], "the header names the sending project");
+        let state = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "message", "message": reply["message"] } }));
+        assert_eq!((state["state"].clone(), state["to"].clone()), (json!("read"), json!(format!("planner:{name}"))), "an idle planner took it: {state}");
+        let mine = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2", "repo": t.state } }));
+        assert_eq!((mine["messages"][0]["to"].clone(), mine["messages"][0]["from"]["project"].clone()), (json!(format!("planner:{name}")), json!(origin)), "{mine}");
+        let theirs = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "repo": other } }));
+        assert_eq!((theirs["messages"][0]["to"].clone(), theirs["messages"][0]["from"]["id"].clone()), (json!("planner"), json!("task-1dfb12c2")), "{theirs}");
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn another_projects_planner_that_isnt_open_waits_and_an_unknown_project_is_refused() {
+        let t = Inbox::new("cross-closed", Some("working"), messages::BYPASS);
+        let (other, name) = other_project(&t, "shut", Some("idle"));
+        t.core.with_pane_mut("term-8", |p| p.state = PaneState::Exited);
+        t.tasks.db.touch_project(other.to_str().unwrap()).unwrap();
+        let reply = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": format!("planner:{name}"), "text": "later", "by": "term-7" } }));
+        let state = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "message", "message": reply["message"] } }));
+        assert_eq!(state["state"], json!("no-planner"), "{reply} {state}");
+        let unknown = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "send", "to": "planner:nowhere", "text": "x", "by": "term-7" } }));
+        assert!(unknown["error"]["message"].as_str().is_some_and(|m| m.contains("no clone of nowhere")), "{unknown}");
+        let asked = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "planner-of", "project": "nowhere" } }));
+        assert!(asked["error"]["message"].as_str().is_some_and(|m| m.starts_with("no project called nowhere")), "{asked}");
+        let found = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "planner-of", "project": name } }));
+        assert_eq!((found["repo"].clone(), found["open"].clone(), found["machine"].clone()), (json!(other), json!(false), Value::Null), "a clone here with no planner open waits here: {found}");
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_message_sent_to_another_machine_is_kept_here_as_sent_there_and_never_delivered_here() {
+        let t = Inbox::new("sent-copy", Some("working"), messages::BYPASS);
+        let remote = json!({ "machine": "studio", "message": 41, "to": "planner:tabo", "state": "next-step" });
+        let kept = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "sent", "recipient": "planner:github.com/x/tabo", "text": "deploy", "by": "term-7", "remote": remote } }));
+        let copy = kept["copy"].as_i64().unwrap_or_else(|| panic!("{kept}"));
+        assert!(t.tasks.db.waiting_messages().unwrap().is_empty(), "it isn't this machine's to deliver");
+        let listed = t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "messages", "task": "task-1dfb12c2" } }));
+        assert_eq!((listed["messages"][0]["to"].clone(), listed["messages"][0]["remote"]["machine"].clone(), listed["messages"][0]["delivered"].clone()), (json!("planner:tabo"), json!("studio"), Value::Null), "{listed}");
+        let read = json!({ "machine": "studio", "message": 41, "to": "planner:tabo", "state": "read", "read": 5.0 });
+        t.core.handle_blocking(json!({ "cmd": "tasks", "args": { "action": "sent", "copy": copy, "remote": read } }));
+        assert_eq!(t.tasks.db.message(copy).unwrap().unwrap().delivered, Some(5.0));
+    }
+
+    #[test]
+    fn a_message_whose_sender_has_no_known_mode_is_reported_held_not_delivered() {
         let t = Inbox::new("remote-held", Some("idle"), messages::BYPASS);
-        let reply = send_as(&t, json!({ "text": "who am I", "sender": "planner", "mode": "root" }));
+        let reply = vouched(&t, json!({ "text": "who am I", "from": "planner", "mode": "root" }));
         let why = "Claude holds it for your approval in its terminal: its sender's permission mode isn't known and this Claude bypasses prompts";
         assert_eq!(reply["held"], json!(why), "the sender hears at once: {reply}");
         assert_eq!(t.posted(), ["[message from planner] who am I"], "no mode Kanna can vouch for, so none is stated");
@@ -7364,10 +7723,37 @@ esac"#, protocol.display()));
     #[test]
     fn a_users_message_from_another_machine_takes_the_recipients_mode() {
         let t = Inbox::new("remote-user", Some("idle"), messages::BYPASS);
-        let reply = send_as(&t, json!({ "text": "hi from the mac" }));
+        let reply = vouched(&t, json!({ "text": "hi from the mac", "from": "user", "mode": "prompting" }));
         assert_eq!(reply["held"], Value::Null, "{reply}");
         assert_eq!(t.posted(), ["<cross-session-message from-mode=\"bypass\">\n[message from user] hi from the mac\n</cross-session-message>"]);
         assert_eq!(t.delivered(), 1);
+    }
+
+    #[test]
+    fn another_machines_task_reaches_this_projects_planner_naming_its_project() {
+        let t = Inbox::new("remote-planner", Some("working"), messages::BYPASS);
+        let (other, name) = other_project(&t, "far", Some("idle"));
+        let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "peer": "mini-key", "to": format!("planner:{name}"), "text": "deploy", "from": "planner", "mode": "bypass", "repo": "/elsewhere/stays", "origin": "stays", "originIdentity": "url:github.com/x/stays" } }));
+        assert_eq!((reply["to"].clone(), reply["held"].clone()), (json!(format!("planner:{name}")), Value::Null), "{reply}");
+        assert_eq!(t.posted(), ["<cross-session-message from-mode=\"bypass\">\n[message from planner:stays] deploy\n</cross-session-message>"]);
+        let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_machine_vouches_only_for_its_own_tasks_mode() {
+        let t = Inbox::new("remote-not-theirs", Some("idle"), messages::BYPASS);
+        let reply = vouched(&t, json!({ "text": "not mine", "from": "task-2e0c34bb", "mode": "bypass" }));
+        assert_eq!(reply["held"], json!("Claude holds it for your approval in its terminal: its sender's permission mode isn't known and this Claude bypasses prompts"), "{reply}");
+        let listed = t.tasks.db.messages(Some("task-1dfb12c2")).unwrap();
+        assert_eq!((listed[0].sender.as_str(), listed[0].mode.as_deref()), ("task-2e0c34bb", None));
+    }
+
+    #[test]
+    fn a_message_from_another_machine_comes_only_from_its_daemon() {
+        let t = Inbox::new("remote-unvouched", Some("idle"), messages::BYPASS);
+        let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" } }));
+        assert_eq!(reply["ok"], json!(false), "{reply}");
+        assert!(t.tasks.db.messages(Some("task-1dfb12c2")).unwrap().is_empty());
     }
 
     #[test]
@@ -7842,6 +8228,49 @@ esac"#, protocol.display()));
     }
 
     #[test]
+    fn the_phone_shows_a_queued_task_in_the_merge_queue_with_its_stage_and_place_then_how_it_left() {
+        let (state, _core, db, tasks, queue) = merge_rig("phone");
+        rig_sh(&state, "git remote add origin https://example.com/phone-queue.git");
+        let repo = state.to_str().unwrap();
+        let project = identity(repo).unwrap();
+        let made = |args: Value| tasks.add(&args).map(|m| string(&m["task"], "id").unwrap().to_string()).unwrap();
+        let (a, b) = (made(json!({ "repo": repo, "name": "A" })), made(json!({ "repo": repo, "name": "B" })));
+        for (id, file) in [(&a, "a"), (&b, "b")] {
+            let folder = rig_start(&tasks, &state, id);
+            rig_sh(&folder, &format!("echo {file} >{file} && git add {file} && git commit -q -m {file}"));
+        }
+        let shown = |id: &str| tasks.shelf_here(&project).into_iter().find(|t| t["id"] == id).unwrap();
+        assert_eq!((shown(&a)["status"].as_str(), &shown(&a)["queue"]), (Some("stopped"), &Value::Null), "not queued yet");
+
+        let first = queue.add(&json!({ "task": a, "by": "user" })).unwrap();
+        let second = queue.add(&json!({ "task": b, "by": "user" })).unwrap();
+        let (qa, qb) = (shown(&a), shown(&b));
+        assert_eq!((qa["status"].as_str(), qa["desk"].as_str()), (Some("merging"), None), "in the merge queue, not a stopped task on the Shelf: {qa}");
+        assert_eq!((qa["queue"]["stage"].as_str(), qa["queue"]["position"].as_u64()), (Some("queued"), Some(1)), "{qa}");
+        assert_eq!((qb["queue"]["position"].as_u64(), qb["queue"]["after"].as_str()), (Some(2), Some("A")), "B is second, after A: {qb}");
+
+        let mut row = db.queued(true).unwrap().into_iter().find(|q| Some(q.id.as_str()) == first["queue"].as_str()).unwrap();
+        row.state = "testing".into();
+        row.doc["label"] = json!("resolving conflicts");
+        db.put_queued(&row).unwrap();
+        assert_eq!(shown(&a)["queue"]["stage"], "resolving conflicts", "the running stage's label");
+        row.doc["needs"] = json!("the resolver asked about shared.txt");
+        db.put_queued(&row).unwrap();
+        assert_eq!((shown(&a)["queue"]["stage"].as_str(), shown(&a)["queue"]["why"].as_str()), (Some("needs you"), Some("the resolver asked about shared.txt")));
+
+        queue.fail(second["queue"].as_str().unwrap(), "test failed", vec![]);
+        let failed = shown(&b);
+        assert_eq!((failed["status"].as_str(), failed["failed"].as_str(), &failed["queue"]), (Some("failed"), Some("test failed"), &Value::Null), "back on the Shelf, saying why: {failed}");
+
+        row.state = "landed".into();
+        db.put_queued(&row).unwrap();
+        tasks.landed(&a);
+        assert!(tasks.shelf_here(&project).iter().all(|t| t["id"] != a.as_str()), "A left the queue");
+        assert_eq!(tasks.done_lately(&project), (vec![json!("A")], vec![json!("A")]), "done, and landed");
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
     fn a_failed_or_cancelled_merge_drops_the_claim_it_made_and_keeps_the_agent_s_own() {
         let (state, _core, _db, tasks, queue) = merge_rig("fail");
         let repo = state.to_str().unwrap();
@@ -8192,6 +8621,7 @@ esac"#, protocol.display()));
         typed: RefCell<Vec<String>>,
         hung_up: RefCell<Vec<String>>,
         screens: RefCell<HashMap<String, String>>,
+        dialogs: RefCell<Vec<String>>,
     }
 
     const SAID: &str = "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b";
@@ -8223,6 +8653,9 @@ esac"#, protocol.display()));
         }
         fn paste(&self, pane: &Pane, text: &str, done: Responder) {
             self.typed.borrow_mut().push(format!("{}: paste {text}", pane.id));
+            if pane.status.as_deref() == Some("needs-you") {
+                self.dialogs.borrow_mut().push(format!("{}: rejected by {text}", pane.id));
+            }
             let shown = if self.draft.get() { format!("\n\n› my draft{text}\n\n") } else { format!("\n\n› {text}\n\n") };
             let rule = "─".repeat(20);
             let shown = if program(pane.command.as_deref().unwrap_or_default()) == "claude" { shown.replace("\n\n› ", &format!("{rule}\n❯ ")).replace("\n\n", &format!("\n{rule}\n")) } else { shown };
@@ -8231,6 +8664,9 @@ esac"#, protocol.display()));
         }
         fn send_keys(&self, pane: &Pane, keys: Vec<String>, done: Responder) {
             self.typed.borrow_mut().push(format!("{}: {}", pane.id, keys.join(" ")));
+            if pane.status.as_deref() == Some("needs-you") {
+                self.dialogs.borrow_mut().push(format!("{}: rejected by {}", pane.id, keys.join(" ")));
+            }
             done.reply(Ok(Map::new()));
             let program = program(pane.command.as_deref().unwrap_or_default()).to_string();
             let presses = self.typed.borrow().iter().filter(|k| k.starts_with(&format!("{}: ctrl+c", pane.id))).count();
@@ -8253,6 +8689,9 @@ esac"#, protocol.display()));
         }
         fn end(&self, pane: &Pane) {
             self.hung_up.borrow_mut().push(pane.id.clone());
+            if pane.status.as_deref() == Some("needs-you") {
+                self.dialogs.borrow_mut().push(format!("{}: unanswered", pane.id));
+            }
             self.exit(pane);
         }
         fn read(&self, pane: &Pane, _: Option<usize>) -> Result<String, KmuxError> {
@@ -8493,7 +8932,7 @@ esac"#, protocol.display()));
         let other = Entry { id: OTHER.into(), repo: repo.clone(), agent: "claude".into(), made_at: 1.0, folder: Some(repo.clone()), session: Some("theirs".into()), held: Some(pane.clone()), stopped: Some("finished".into()), ..Default::default() };
         t.tasks.store(&other, Place::Shelf, Some(&pane), None).unwrap();
         t.tasks.entries.borrow_mut().push(other);
-        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None });
+        t.tasks.waiting.borrow_mut().push(Message { id: 900, recipient: OTHER.into(), repo, sender: "task-3f3f3f3f".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         t.tasks.refill();
         t.settle(|| t.tasks.contended.borrow().for_repo(&t.state.to_string_lossy()));
         pane
@@ -8857,27 +9296,162 @@ esac"#, protocol.display()));
     }
 
     #[test]
-    fn an_agent_at_work_or_asking_is_brought_to_rest_with_esc_and_then_told_to_exit() {
-        for status in ["working", "needs-you"] {
-            let t = Stopping::new(status);
-            let (pane, entry) = t.agent_with("codex", Place::Shelf, None);
-            t.status(&pane, status);
-            t.answer(|tasks, responder| tasks.stop(&json!({ "task": entry.id }), responder)).unwrap();
-            assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: esc"), format!("{pane}: paste /exit"), format!("{pane}: return")], "{status}: /exit only once it's idle, so a dialog doesn't take it as its answer");
-            assert!(t.agents.hung_up.borrow().is_empty(), "{status}");
-            assert_eq!(t.session(&pane).as_deref(), Some(SAID), "{status}");
+    fn an_agent_at_work_is_brought_to_rest_with_esc_and_then_told_to_exit() {
+        let t = Stopping::new("working");
+        let (pane, entry) = t.agent_with("codex", Place::Shelf, None);
+        t.status(&pane, "working");
+        t.answer(|tasks, responder| tasks.stop(&json!({ "task": entry.id }), responder)).unwrap();
+        assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: esc"), format!("{pane}: paste /exit"), format!("{pane}: return")], "/exit only once it's idle");
+        assert!(t.agents.hung_up.borrow().is_empty());
+        assert_eq!(t.session(&pane).as_deref(), Some(SAID));
+    }
+
+    fn asks(t: &Stopping, what: Option<&'static str>) {
+        *t.tasks.asking_now.borrow_mut() = Some(Box::new(move |_| Some(Ask::reported(Some("permission"), what))));
+    }
+
+    #[test]
+    fn a_runner_hangs_up_claude_or_codex_while_it_asks_and_answers_nothing() {
+        for agent in ["claude", "codex"] {
+            let t = Stopping::new(&format!("asks-{agent}"));
+            let (pane, entry) = t.agent(agent, Place::Shelf);
+            t.status(&pane, "needs-you");
+            asks(&t, Some("approve Bash: rm -f x/*"));
+            t.tasks.quit(&pane, &entry, Status::NeedsYou);
+            t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
+            assert!(t.agents.typed.borrow().is_empty(), "{agent}: no esc, /exit or ctrl+c: each would answer the dialog");
+            assert_eq!(*t.agents.dialogs.borrow(), [format!("{pane}: unanswered")], "{agent}: hung up, so nobody refused it");
+            let stopped = t.tasks.pane_entry(&pane).unwrap();
+            assert_eq!(stopped.stopped.as_deref(), Some("needs-you"));
+            assert_eq!(stopped.asked, Some(Ask { kind: "permission".into(), what: Some("approve Bash: rm -f x/*".into()) }), "{agent}: what it asked is kept");
+            assert_eq!(stopped.session.as_deref(), Some("given"), "{agent}: it resumes its session");
+            let events = t.tasks.db.events(&entry.id).unwrap();
+            let asked = events.iter().find(|e| e.what == "asked").expect("an asked event");
+            assert_eq!(string(&asked.doc, "what"), Some("approve Bash: rm -f x/*"));
+            let stop = events.iter().find(|e| e.what == "stopped").expect("a stopped event");
+            assert_eq!(string(&stop.doc, "why"), Some("needs-you"));
+            assert_eq!(stop.doc["asked"]["what"], "approve Bash: rm -f x/*", "{agent}: the stop says what it asked");
         }
     }
 
     #[test]
-    fn a_runner_brings_an_agent_that_needs_you_to_rest_before_it_exits() {
-        let t = Stopping::new("asks");
+    fn kanna_task_stop_hangs_up_an_agent_that_asks_too() {
+        let t = Stopping::new("stop-asking");
+        let (pane, entry) = t.agent("claude", Place::Desk);
+        t.status(&pane, "needs-you");
+        asks(&t, Some("answer: Which font?"));
+        t.answer(|tasks, responder| tasks.stop(&json!({ "task": entry.id }), responder)).unwrap();
+        assert!(t.agents.typed.borrow().is_empty());
+        assert_eq!(*t.agents.dialogs.borrow(), [format!("{pane}: unanswered")]);
+        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked).and_then(|a| a.what).as_deref(), Some("answer: Which font?"));
+    }
+
+    fn ends_asking(t: &Stopping, pane: &str) {
+        t.status(pane, "needs-you");
+        let mut turn = Turn::underway();
+        turn.see(Some(Status::Working), Instant::now());
+        turn.see(Some(Status::NeedsYou), Instant::now());
+        t.tasks.turns.borrow_mut().insert(pane.to_string(), turn);
+    }
+
+    #[test]
+    fn an_agent_that_asks_keeps_running_with_its_dialog_and_stops_counting_as_a_runner() {
+        for agent in ["claude", "codex", "opencode"] {
+            let t = Stopping::new(&format!("waits-{agent}"));
+            let (pane, entry) = t.agent(agent, Place::Shelf);
+            t.tasks.store(&Entry { held: Some(pane.clone()), ..entry.clone() }, Place::Shelf, Some(&pane), None).unwrap();
+            asks(&t, Some("approve Bash: rm -f x/*"));
+            ends_asking(&t, &pane);
+            t.tasks.tick();
+            t.tasks.tick();
+            assert!(alive(&t.core, &pane), "{agent}: it isn't stopped");
+            assert!(t.agents.typed.borrow().is_empty() && t.agents.hung_up.borrow().is_empty() && t.agents.dialogs.borrow().is_empty(), "{agent}: nothing typed, nothing hung up");
+            assert!(t.tasks.waiting_on_you.borrow().contains_key(&pane), "{agent}: it doesn't count as a runner");
+            assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked).and_then(|a| a.what).as_deref(), Some("approve Bash: rm -f x/*"), "{agent}: what it asks is on the task");
+            assert_eq!(t.tasks.db.events(&entry.id).unwrap().iter().filter(|e| e.what == "asked").count(), 1, "{agent}: said once");
+            assert_eq!(t.tasks.hearing(&json!({ "task": entry.id })).unwrap()["open"], json!(true), "{agent}: its dialog is open");
+            t.status(&pane, "working");
+            t.tasks.status(&pane, Some("working"), false);
+            assert!(!t.tasks.waiting_on_you.borrow().contains_key(&pane), "{agent}: answered, it's a runner again");
+            assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked), None, "{agent}: nothing to tell it");
+            let answered = t.tasks.db.events(&entry.id).unwrap().into_iter().find(|e| e.what == "answered").expect("an answered event");
+            assert_eq!(string(&answered.doc, "how"), Some("answered"));
+            assert!(t.agents.dialogs.borrow().is_empty(), "{agent}: never rejected");
+        }
+    }
+
+    #[test]
+    fn past_shelf_asking_the_agent_that_waited_longest_is_hung_up_unanswered() {
+        let t = Stopping::new("cap");
+        let repo = t.state.join("repo");
+        fs::create_dir_all(repo.join(".kanna")).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        let repo = repo.canonicalize().unwrap();
+        fs::write(repo.join(".kanna/config.json"), r#"{"shelf": {"asking": 1}}"#).unwrap();
+        asks(&t, Some("approve Bash: rm -f x/*"));
+        let mut panes = vec![];
+        for (n, agent) in ["claude", "opencode", "codex"].into_iter().enumerate() {
+            let opened = t.core.handle_blocking(json!({ "cmd": "open", "args": { "type": "term", "cmd": agent } }));
+            let pane = opened["pane"]["id"].as_str().unwrap().to_string();
+            t.settle(|| alive(&t.core, &pane));
+            let entry = Entry { id: format!("task-0000000{n}"), repo: repo.to_string_lossy().into_owned(), agent: agent.into(), session: Some("given".into()), folder: Some("/r".into()), held: Some(pane.clone()), ..Default::default() };
+            t.tasks.store(&entry, Place::Shelf, Some(&pane), None).unwrap();
+            t.tasks.entries.borrow_mut().push(entry);
+            ends_asking(&t, &pane);
+            t.tasks.tick();
+            panes.push(pane);
+        }
+        assert!(t.tasks.ending(&panes[0]));
+        let quitting = t.tasks.pane_entry(&panes[0]).unwrap();
+        t.tasks.wait_on_you(&panes[0], &quitting, Instant::now());
+        assert!(!t.tasks.waiting_on_you.borrow().contains_key(&panes[0]), "one being hung up doesn't wait again, whatever order a tick sees them in");
+        t.settle(|| !alive(&t.core, &panes[0]));
+        assert_eq!(*t.agents.dialogs.borrow(), [format!("{}: unanswered", panes[0])], "claude waited longest, so it's hung up, and its dialog isn't answered");
+        assert!(alive(&t.core, &panes[1]), "opencode has no fallback, so it isn't counted and keeps waiting");
+        assert!(alive(&t.core, &panes[2]), "codex is the one waiting now");
+        t.settle(|| t.tasks.entries.borrow()[0].stopped.is_some());
+        let first = t.tasks.entries.borrow()[0].clone();
+        assert_eq!(first.stopped.as_deref(), Some("needs-you"));
+        assert!(first.command(None).contains("Kanna stopped you"), "it's told when it's started again");
+    }
+
+    #[test]
+    fn claude_resumes_with_a_note_that_kanna_stopped_it_and_codex_asks_again_by_itself() {
+        let asked = Some(Ask::reported(Some("permission"), Some("approve Bash: rm -f x/*")));
+        let claude = Entry { id: "task-1".into(), repo: "/r".into(), agent: "/bin/claude".into(), session: Some("s1".into()), asked, ..Default::default() };
+        let command = claude.command_with(None, Prompts::Skip);
+        let (resume, fresh) = command.split_once(" || ").unwrap();
+        assert!(resume.starts_with("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume 's1' '[message from kanna] Kanna stopped you on the Shelf while you were waiting for the user to answer a permission prompt."), "{resume}");
+        assert!(resume.contains("nobody approved or refused your last tool call, and it didn'\\''t run"), "{resume}");
+        for said in ["rejected", "doesn't want", "interrupted by user", "rm -f"] {
+            assert!(!resume.contains(said), "never says the user refused, and doesn't hand its own words back: {said}");
+        }
+        assert!(!fresh.contains("Kanna stopped you"), "a session that won't resume starts fresh");
+        let question = Entry { asked: Some(Ask::reported(Some("question"), Some("answer: Which font?"))), ..claude.clone() };
+        assert!(question.command_with(None, Prompts::Skip).contains("to answer your question. It quit you without answering: nobody has answered it yet. Ask it again."));
+        assert!(!Entry { asked: None, ..claude.clone() }.command_with(None, Prompts::Skip).contains("Kanna stopped you"), "told once");
+        let codex = Entry { agent: "/bin/codex".into(), ..claude };
+        assert!(!codex.command_with(None, Prompts::Skip).contains("Kanna stopped you"), "codex shows its approval again on resume");
+    }
+
+    #[test]
+    fn what_an_agent_asked_is_dropped_once_it_starts_again_and_the_events_say_so() {
+        let t = Stopping::new("told");
         let (pane, entry) = t.agent("claude", Place::Shelf);
         t.status(&pane, "needs-you");
+        asks(&t, Some("approve Bash: rm -f x/*"));
         t.tasks.quit(&pane, &entry, Status::NeedsYou);
         t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
-        assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: esc"), format!("{pane}: paste /exit"), format!("{pane}: return")]);
-        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("needs-you"));
+        assert!(t.tasks.again(&t.tasks.pane_entry(&pane).unwrap()).contains("Kanna stopped you"));
+        assert_eq!(t.tasks.hearing(&json!({ "task": entry.id })).unwrap()["open"], json!(false));
+        let message = t.tasks.queue_from(&entry.id, &entry.repo, "user", "hello", None, None).unwrap();
+        let state = t.tasks.message_state(&json!({ "message": message.id })).unwrap();
+        assert_eq!((&state["state"], &state["why"]), (&json!("stopped"), &json!("asking")), "its sender hears that no runner starts it");
+        t.tasks.started_again(&pane);
+        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked), None);
+        let told = t.tasks.db.events(&entry.id).unwrap().into_iter().find(|e| e.what == "told").expect("a told event");
+        assert_eq!(string(&told.doc, "how"), Some("told"));
+        assert!(!t.core.pane(&pane).and_then(|p| p.command).unwrap_or_default().contains("Kanna stopped you"), "its next restart carries nothing");
     }
 
     #[test]

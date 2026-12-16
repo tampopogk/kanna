@@ -4,6 +4,20 @@
   "fallback": "Agent status probe",
   "rules": [
     {
+      "match": "Kanna stopped you",
+      "tool": "mkdir -p sub/x && cd sub && rm -f x/*",
+      "after_tool": [
+        "ASKED_AGAIN_DONE: the user answered the prompt Kanna left unanswered."
+      ]
+    },
+    {
+      "match": "ASK_PERMISSION",
+      "tool": "mkdir -p sub/x && cd sub && rm -f x/*",
+      "after_tool": [
+        "ASK_PERMISSION_DONE"
+      ]
+    },
+    {
       "match": "PLAIN_TURN",
       "text": [
         "PLAIN_DONE: a scripted answer from the local mock model.",

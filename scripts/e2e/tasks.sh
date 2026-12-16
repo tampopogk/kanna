@@ -448,12 +448,15 @@ task_quit_at_rest() {
   ! logs "in $pane didn't" || { echo "task_quit_at_rest: the working agent got its keys"; return 1; }
   machine_runners 1
   id="$(cd "$repo" && kanna task new "Asks" "turn" --agent "$agent" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')"
-  check wait_for 20 eval 'raw "{\"id\":1,\"cmd\":\"tasks\",\"args\":{\"action\":\"events\",\"task\":\"$id\"}}" | grep -q "\"why\": *\"needs-you\""' || { echo "task_quit_at_rest: the asking task wasn't stopped as needs you"; return 1; }
+  check wait_for 20 eval 'logs "is asking, so it waits with its dialog open" >/dev/null' || { echo "task_quit_at_rest: the runner didn't leave the asking task waiting"; return 1; }
   pane="$(pane "Asks" id)"
+  check is "Asks" state running || { echo "task_quit_at_rest: the runner stopped the asking agent"; return 1; }
+  [[ "$(kanna task stop "$id")" == "stopped $id on the Shelf; "* ]] || { echo "task_quit_at_rest: the asking task didn't stop"; return 1; }
   check is "Asks" state exited || { echo "task_quit_at_rest: the asking agent is still running"; return 1; }
-  shows "Asks" "Declined." && unwrapped "Asks" "--resume" || { echo "task_quit_at_rest: Esc didn't answer its question before it quit"; kanna read "Asks"; return 1; }
-  logs "$pane isn't at rest, so it gets esc" >/dev/null && logs "in $pane is at rest, so it's told to exit" >/dev/null || { echo "task_quit_at_rest: the asking agent wasn't brought to rest"; return 1; }
-  ! logs "in $pane didn't" || { echo "task_quit_at_rest: the asking agent got its keys"; return 1; }
+  logs "in $pane is asking, and any key would answer it, so it's hung up" >/dev/null || { echo "task_quit_at_rest: the asking agent wasn't hung up"; return 1; }
+  ! shows "Asks" "Declined." || { echo "task_quit_at_rest: the stop answered its question"; kanna read "Asks"; return 1; }
+  ! logs "$pane isn't at rest, so it gets esc" || { echo "task_quit_at_rest: the asking agent got esc"; return 1; }
+  [[ "$(cd "$repo" && kanna task list "$id")" == *"needs you"* ]] || { echo "task_quit_at_rest: the asking task wasn't stopped as needs you: $(cd "$repo" && kanna task list "$id")"; return 1; }
 }
 
 scenario pick_at_once M4
@@ -963,8 +966,9 @@ shelf_runners() {
   runners() { machine_runners "$1"; }
   shelf() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
 tasks = json.load(sys.stdin)["shelf"]
-for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (t.get("stopped") or "-") if t.get("folder") else "waiting", t.get("held") or "-", t.get("session") or "-")'; }
-  running() { shelf | awk '$2 == "running" { print $1 }' | xargs; }
+for t in tasks: print(t["id"], ("asking" if t.get("asked") else "running") if t.get("running") else "stopped:" + (t.get("stopped") or "-") if t.get("folder") else "waiting", t.get("held") or "-", t.get("session") or "-")'; }
+  running() { shelf | awk '$2 == "running" || $2 == "asking" { print $1 }' | xargs; }
+  counted() { shelf | awk '$2 == "running" { print $1 }' | xargs; }
   of() { shelf | awk -v id="$1" '$1 == id { print $'"$2"' }'; }
   runners 0
   in_repo task new "Work one" "work 3" --agent "$fake/codex" >/dev/null && in_repo task new "Asks" "turn" --agent "$fake/codex" >/dev/null || { echo "shelf_runners line $LINENO"; return 1; }
@@ -978,7 +982,7 @@ for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (
   local seen="" most=0 now t
   for _ in $(seq 400); do
     now="$(running)"
-    (( $(wc -w <<<"$now") > most )) && most=$(wc -w <<<"$now")
+    (( $(wc -w <<<"$(counted)") > most )) && most=$(wc -w <<<"$(counted)")
     for t in $now; do [[ " $seen " == *" $t "* ]] || seen="$seen $t"; done
     [[ "$(of $(tid 6) 2)" == stopped:* && "$(of $(tid 5) 2)" == stopped:* ]] && break
     sleep 0.1
@@ -986,16 +990,15 @@ for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (
   check test "$most" -le 3 || { echo "shelf_runners: $most ran at once"; return 1; }
   check test "${seen# }" == "$(tid 1) $(tid 2) $(tid 4) $(tid 5) $(tid 6)" || { echo "shelf_runners: they started as $seen"; shelf; return 1; }
   check test "$(of $(tid 1) 2)" == stopped:finished || { shelf; return 1; }
-  check test "$(of $(tid 2) 2)" == stopped:needs-you || { echo "shelf_runners: the task that asked didn't stop as needs you"; shelf; return 1; }
+  check test "$(of $(tid 2) 2)" == asking || { echo "shelf_runners: the task that asked doesn't wait with its dialog open"; shelf; return 1; }
   check test "$(of $(tid 6) 2)" == stopped:finished || { shelf; return 1; }
   check test "$(of $(tid 3) 2)" == waiting || { echo "shelf_runners: the blocked task ran"; shelf; return 1; }
   local asks sid; asks="$(of $(tid 2) 3)" sid="$(of $(tid 1) 4)"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ && "$(kanna read "$(of $(tid 1) 3)")" == *$'\n'"session $sid"$'\n'* ]] || { echo "shelf_runners: $(sid 1)'s session isn't the one it started ($sid)"; kanna read "$(of $(tid 1) 3)"; return 1; }
-  sid="$(of $(tid 2) 4)"
-  [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] && unwrapped "$asks" "To continue this session, run: codex resume $sid" || { echo "shelf_runners: the session codex said as it quit wasn't recorded ($sid)"; shelf; kanna read "$asks"; return 1; }
-  check is "$asks" state exited || { echo "shelf_runners: the stopped agent still runs"; return 1; }
-  in_repo task list | placed | grep -qE '^'"$(sid 2)"' +Asks +Shelf +stopped( +codex)?$' || { echo "shelf_runners: task list shows how far a Shelf task got"; in_repo task list; return 1; }
-  raw '{"id":1,"cmd":"tasks","args":{"action":"events","task":"'"$(tid 2)"'"}}' | grep -q '"why": *"needs-you"' || { echo "shelf_runners: why $(sid 2) stopped isn't in its events"; return 1; }
+  local pid; pid="$(pane "$asks" pid)"
+  check is "$asks" state running && shows "$asks" "Would you like to run the following command?" || { echo "shelf_runners: the asking agent isn't waiting at its dialog"; kanna read "$asks"; return 1; }
+  in_repo task list | placed | grep -qE '^'"$(sid 2)"' +Asks +Shelf +needs you: asked for permission( +codex)?$' || { echo "shelf_runners: task list doesn't say the task asks"; in_repo task list; return 1; }
+  raw '{"id":1,"cmd":"tasks","args":{"action":"events","task":"'"$(tid 2)"'"}}' | grep -q '"asked"' || { echo "shelf_runners: that $(sid 2) asked isn't in its events"; return 1; }
   local opened w; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "shelf_runners line $LINENO: $opened"; return 1; }
   w="${BASH_REMATCH[1]}"
   desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$w\"}}" | field "$1"; }
@@ -1006,10 +1009,10 @@ for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (
   check wait_for 10 eval '[[ "$(of $(tid 3) 2)" != waiting ]]' || { echo "shelf_runners: the blocked task didn't run once it was free"; shelf; return 1; }
   [[ "$(kanna task pick $(tid 2))" == "moved $(sid 2) to the Desk: "* ]] || { echo "shelf_runners: the stopped task didn't move to the Shelf"; return 1; }
   check is Asks id "$asks" || { echo "shelf_runners: the started task's pane should keep its ID"; return 1; }
-  check wait_for 10 shows "$asks" "resumed $sid" || { echo "shelf_runners: the stopped task didn't resume its session on the Shelf"; kanna read "$asks"; return 1; }
-  unwrapped "$asks" "args: resume $sid --remote unix://" || { kanna read "$asks"; return 1; }
+  check is "$asks" pid "$pid" && shows "$asks" "Would you like to run the following command?" || { echo "shelf_runners: the asking task didn't move to the Desk as it was, asking"; kanna read "$asks"; return 1; }
+  kanna send-key "$asks" return >/dev/null || { echo "shelf_runners line $LINENO"; return 1; }
   sleep 6
-  check is "$asks" state running || { echo "shelf_runners: a task on the Shelf was stopped"; return 1; }
+  check is "$asks" state running || { echo "shelf_runners: a task on the Desk was stopped"; return 1; }
   [[ "$(kanna task shelve "$asks")" == *"to the Shelf as $(sid 2)"* ]] || { echo "shelf_runners: the resumed task didn't move back to the Shelf"; return 1; }
   check wait_for 15 eval '[[ "$(of $(tid 2) 2)" == stopped:finished ]]' || { echo "shelf_runners: a task moved to the Shelf idle didn't stop"; shelf; return 1; }
   runners 0
@@ -1083,7 +1086,7 @@ print(len(w["tabs"]), w.get("focused"), w.get("zoomed"))' "$presenter"; }
   seen="" most=0
   for _ in $(seq 900); do
     now="$(running)"
-    (( $(wc -w <<<"$now") > most )) && most=$(wc -w <<<"$now")
+    (( $(wc -w <<<"$(counted)") > most )) && most=$(wc -w <<<"$(counted)")
     for t in $now; do [[ " $seen " == *" $t "* ]] || seen="$seen $t"; done
     [[ "$(of $(tid 12) 2)" == stopped:* ]] && break
     sleep 0.1
@@ -1132,7 +1135,7 @@ print(" ".join(p["command"] for e in json.load(sys.stdin)["events"] if e["what"]
   seen="" most=0
   for _ in $(seq 600); do
     now="$(running)"
-    (( $(wc -w <<<"$now") > most )) && most=$(wc -w <<<"$now")
+    (( $(wc -w <<<"$(counted)") > most )) && most=$(wc -w <<<"$(counted)")
     for t in $now; do [[ " $seen " == *" $t "* ]] || seen="$seen $t"; done
     [[ "$(of $(tid 18) 2)" == stopped:* ]] && break
     sleep 0.1
@@ -1320,6 +1323,18 @@ UNIT
   echo one >"$repo/shared.txt"
   echo one >"$repo/clash.txt"
   echo one >"$repo/clash2.txt"
+  mkdir -p "$repo/.kanna/pipelines" && cat >"$repo/.kanna/pipelines/merge-queue.kojo" <<'KOJO'
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
+resolve = agent prompt merge-resolve verdict label "resolving conflicts"
+test    = run sh -c "$KANNA_MERGE_TEST" label "testing"
+judge   = agent prompt merge-judge verdict label "judging a failure"
+merge   -[pass]-> test
+merge   -[fail]-> resolve
+resolve -[pass]-> test
+test    -[pass]-> done
+test    -[fail]-> judge
+judge   -[pass]-> done
+KOJO
   git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "merge_queue line $LINENO"; return 1; }
   in_repo() { (cd "$repo" && kanna "$@"); }
   local n; for n in A B C D E F G H; do in_repo task new "$n" "say hi" --agent "$fake/claude" >/dev/null || { echo "merge_queue line $LINENO"; return 1; }; done
@@ -1497,6 +1512,193 @@ r = json.load(sys.stdin); print(r.get("split"), " ".join(flat(r)))'; }
   check test -z "$(git -C "$repo/.kanna-worktrees/merge-queue" diff --name-only --diff-filter=U)" || { echo "merge_queue: H's half-done merge was left in the queue's worktree"; return 1; }
   machine_runners 3
   check wait_for 30 eval 'shows "$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select terminal from tasks where id = '"'$c'"'")" "message from queue-"' || { echo "merge_queue: C's agent didn't get the queue's message"; local ct; ct="$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select terminal from tasks where id = '$c'")"; echo "terminal $ct"; kanna read "$ct"; in_repo task list; in_repo task messages "$c"; cat "$KANNA_AGENTS_HOME/.kanna-v4/config.json"; return 1; }
+}
+
+scenario merge_queue_batches M4 900
+merge_queue_batches() {
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/batches" fake="$KANNA_STATE_DIR/agents" me=merge_queue_batches
+  mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  python3 -c 'import json, sys; p = sys.argv[1]; c = json.load(open(p)); c["pipelines"] = {"agents": {"claude": sys.argv[2]}}; json.dump(c, open(p, "w"))' "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$fake/claude" || { echo "$me line $LINENO"; return 1; }
+  start_daemon && start_app || { echo "$me line $LINENO"; return 1; }
+  mkdir -p "$repo/.kanna/prompts" "$repo/.kanna/pipelines" "$repo/.kanna/tmp" && git -C "$repo" init -q -b main || { echo "$me line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
+  cat >"$repo/.kanna/pipelines/merge-queue.kojo" <<'KOJO'
+batch   = 4
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
+resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
+test    = run sh test.sh label "testing"
+judge   = agent prompt merge-judge verdict label "judging a failure"
+settle  = settle by halves label "narrowing"
+merge   -[pass]-> test
+merge   -[fail]-> resolve
+resolve -[pass]-> test
+test    -[pass]-> settle
+test    -[fail]-> judge
+judge   -> settle
+settle  -[fail, max 5]-> merge
+settle  -> done
+KOJO
+  cat >"$repo/test.sh" <<'TEST'
+mkdir -p .kanna/tmp
+git rev-parse HEAD >>.kanna/tmp/tested
+if [ -e slow ] && [ ! -e .kanna/tmp/slept ]; then touch .kanna/tmp/slept; sleep 10; fi
+if [ -e slow-3 ] && [ ! -e .kanna/tmp/slept-3 ]; then touch .kanna/tmp/slept-3; sleep 12; fi
+if [ -e slow-again ] && [ ! -e broken-11 ] && [ ! -e .kanna/tmp/slept-again ]; then touch .kanna/tmp/slept-again; sleep 8; fi
+failed=0
+echo "running tests"
+echo "test steady ... ok"
+for f in known-broken broken-*; do [ -e "$f" ] && { echo "test $f ... FAILED"; failed=1; }; done
+if [ "$failed" = 1 ]; then echo "test result: FAILED."; exit 101; fi
+echo "test result: ok."
+TEST
+  cat >"$repo/judge.sh" <<'JUDGE'
+mode="$(cat ../../.kanna/tmp/judge-mode 2>/dev/null || echo none)"
+report="$("$KANNA_CLI" queue batch 2>&1)"
+printf '%s\n' "$report" >.kanna/tmp/batch-report
+if printf '%s\n' "$report" | grep -q 'New: 0\.'; then printf 'tests fail, none of them the batch'"'"'s: they fail on main too\n' >"$KANNA_ANSWER"; exec "$KANNA_CLI" run done pass; fi
+tab="$(printf '\t')"
+case "$mode" in
+  right)
+    while IFS="$tab" read -r task branch head merge state; do
+      [ "$state" = candidate ] && [ "$merge" != - ] || continue
+      if git diff --name-only "$merge^1" "$merge" | grep -q '^broken'; then "$KANNA_CLI" queue putback "$task" "broken fails: $branch added it" >>.kanna/tmp/judge-said 2>&1; fi
+    done <"$KANNA_MERGE_ENTRIES" ;;
+  stall)
+    turn="$(cat .kanna/tmp/stalls 2>/dev/null || echo 0)"; turn=$((turn + 1)); echo "$turn" >.kanna/tmp/stalls
+    case "$turn" in
+      1) set -- 1 3 ;; 2) set -- 2 3 ;; 3) set -- 3 4 ;; 4) set -- 1 2 3 ;; 5) set -- 1 3 4 ;; *) set -- ;;
+    esac
+    [ $# = 0 ] || "$KANNA_CLI" queue pick "$@" >>.kanna/tmp/judge-said 2>&1 ;;
+  wrong)
+    if [ ! -e .kanna/tmp/guessed ]; then touch .kanna/tmp/guessed; "$KANNA_CLI" queue putback 1 "a guess" >>.kanna/tmp/judge-said 2>&1; fi ;;
+esac
+printf 'broken fails: an entry of the batch added it\nIt passes on main.\n' >"$KANNA_ANSWER"
+"$KANNA_CLI" run done fail
+"$KANNA_CLI" queue putback 1 "too late" >>.kanna/tmp/judge-late 2>&1
+exit 0
+JUDGE
+  printf 'Judge the batch.\nmock: run sh judge.sh\n' >"$repo/.kanna/prompts/merge-judge.md"
+  printf 'Resolve the merge.\nmock: run sh resolve.sh\n' >"$repo/.kanna/prompts/merge-resolve.md"
+  printf 'printf "cannot resolve\\n" >"$KANNA_ANSWER"\nexec "$KANNA_CLI" run done fail\n' >"$repo/resolve.sh"
+  printf 'target/\n.kanna/tmp/\n' >"$repo/.gitignore"
+  printf '{"version": 1, "tasks": {"timeout": 5}}\n' >"$repo/.kanna/config.json"
+  git -C "$repo" add -A && git -C "$repo" commit -qm first || { echo "$me line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  local n count=28
+  for n in $(seq $count); do in_repo task new "T$n" "say hi" --agent "$fake/claude" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
+  for n in $(seq $count); do kanna task start "$(tid "$n")" >/dev/null || { echo "$me line $LINENO"; return 1; }; done
+  local ids=(""); for n in $(seq $count); do ids+=("$(tid "$n")"); done
+  wt() { echo "$repo/.kanna-worktrees/${ids[$1]}"; }
+  check wait_for 60 eval '[[ -d "$(wt 1)" && -d "$(wt 10)" && -d "$(wt '"$count"')" ]]' || { echo "$me: the tasks didn't start"; return 1; }
+  work() { local w; w="$(wt "$1")"; shift; (cd "$w" && "$@" && git add -A && git commit -qm "work"); }
+  db() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "$1"; }
+  qstate() { db "select state from merge_queue where task = '${ids[$1]}' order by queued_at desc limit 1"; }
+  merge() { local said; said="$(in_repo task merge "${ids[$1]}" -m "t$1: add it" 2>&1)" || { echo "$me: T$1 didn't go into the queue: $said"; return 1; }; }
+  states() { local n out=""; for n in "$@"; do out="$out$(qstate "$n") "; done; echo "${out% }"; }
+  dump() { tail -40 "$out/daemon.log"; db "select id, state, doc from merge_batches order by started_at"; db "select task, state, json_extract(doc, '$.why') from merge_queue"; db "select run, stage, instance, kind, verdict from run_stages order by id" | tail -40; }
+  local tested="$repo/.kanna-worktrees/merge-queue/.kanna/tmp/tested"
+  tests() { wc -l <"$tested" | tr -d ' '; }
+  batches() { db "select count(*) from merge_batches"; }
+  batch_of() { db "select coalesce(json_extract(doc, '$.batch'), json_extract(doc, '$.was')) from merge_queue where task = '${ids[$1]}' order by queued_at desc limit 1"; }
+  for n in $(seq $count); do work "$n" sh -c "echo $n >t$n.txt" || { echo "$me line $LINENO"; return 1; }; done
+  local base0; base0="$(git -C "$repo" rev-parse main)"
+
+  local opened dw; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "$me line $LINENO: $opened"; return 1; }
+  dw="${BASH_REMATCH[1]}"
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$dw\"}}" | field "$1"; }
+  raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$dw\",\"size\":[1300,900]}}" >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"page\":\"Merge queue\",\"window\":\"$dw\"}}" | grep -q '"ok":true' || { echo "$me: no Merge queue tab to click"; return 1; }
+  work 1 touch slow || { echo "$me line $LINENO"; return 1; }
+  merge 1 && merge 2 && merge 3 && merge 4 || return 1
+  check wait_for 60 test -e "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/slept" || { echo "$me: the first batch's test didn't start"; dump; return 1; }
+  check test "$(states 1 2 3 4)" == "testing testing testing testing" || { echo "$me: the 4 aren't one batch under test: $(states 1 2 3 4)"; dump; return 1; }
+  merge 5 || return 1
+  local said
+  said="$(in_repo queue putback 1 "not the judge" 2>&1)" && { echo "$me: putback was taken from outside the batch's run: $said"; return 1; }
+  [[ "$said" == *"only an agent stage of the batch's run"* ]] || { echo "$me: the refusal of putback said: $said"; return 1; }
+  local listed; listed="$(in_repo queue list)"
+  grep -qE "^batch-[0-9a-f]+  4 tasks on main ${base0:0:8} " <<<"$listed" && grep -qE "in the batch · 3rd of 4" <<<"$listed" || { echo "$me: kanna queue list doesn't show the batch:"; echo "$listed"; return 1; }
+  listed="$(in_repo task list)"
+  grep -qE " T3 +in the batch +3rd of 4 · testing" <<<"$listed" && grep -qE " T5 +queued +next batch, 1st" <<<"$listed" || { echo "$me: kanna task list doesn't place the tasks in the batch and the next:"; echo "$listed"; return 1; }
+  in_repo --json queue list | python3 -c 'import json, sys
+b = json.load(sys.stdin)["batches"][0]
+assert b["state"] == "open" and len(b["entries"]) == 4 and [e["in"] for e in b["entries"]] == ["candidate"] * 4, b
+assert b["candidates"][0]["places"] == [1, 2, 3, 4] and b["candidates"][0]["tip"], b["candidates"]' || { echo "$me: kanna queue list --json has no batch with its candidate"; in_repo --json queue list; return 1; }
+  check wait_for 10 eval '[[ "$(desk queueBatch.chain)" == '"'"'["candidate", "candidate", "candidate", "candidate"]'"'"' && "$(desk queueBatch.tally)" == "test 1 of at most 6" && "$(desk queueBatch.candidates.0.shown)" == "all 4" ]]' || { echo "$me: the Merge queue tab doesn't show the batch: $(desk queueBatch)"; return 1; }
+  local tester; tester="$(db "select terminal from run_stages where stage = 'test' order by id desc limit 1")"
+  check wait_for 10 eval '[[ -n "$tester" && "$(desk queueTerminal)" == "$tester" ]]' || { echo "$me: the tab doesn't show the batch's test terminal $tester: $(desk queueTerminal)"; return 1; }
+  snap "$dw" merge-queue-batch >/dev/null
+  check wait_for 90 eval '[[ "$(states 1 2 3 4)" == "landed landed landed landed" ]]' || { echo "$me: the batch of 4 didn't land: $(states 1 2 3 4)"; dump; return 1; }
+  check test "$(git -C "$repo" log --first-parent --format=%s "$base0..main" | tail -4 | tr '\n' '|')" == "Merge branch '${ids[4]}': t4: add it|Merge branch '${ids[3]}': t3: add it|Merge branch '${ids[2]}': t2: add it|Merge branch '${ids[1]}': t1: add it|" || { echo "$me: main doesn't hold the 4 merge commits:"; git -C "$repo" log --first-parent --format=%s main; return 1; }
+  check wait_for 90 eval '[[ "$(qstate 5)" == landed ]]' || { echo "$me: T5, which joined during the test, didn't land in the next batch: $(qstate 5)"; dump; return 1; }
+  check test "$(batches) $(tests)" == "2 2" || { echo "$me: 5 entries took $(batches) batches and $(tests) tests, not 2 and 2"; dump; return 1; }
+  [[ "$(batch_of 5)" != "$(batch_of 1)" && "$(batch_of 1)" == "$(batch_of 4)" ]] || { echo "$me: T5 was in the first batch"; dump; return 1; }
+
+  touch "$repo/known-broken" && git -C "$repo" add -A && git -C "$repo" commit -qm "main breaks a test" || { echo "$me line $LINENO"; return 1; }
+  local broken_main; broken_main="$(git -C "$repo" rev-parse main)"
+  merge 6 && merge 7 || return 1
+  check wait_for 120 eval '[[ "$(states 6 7)" == "landed landed" ]]' || { echo "$me: with a test broken on main, the batch the judge passed didn't land: $(states 6 7)"; dump; return 1; }
+  check test "$(grep -c "^$broken_main$" "$tested")" == 1 || { echo "$me: main was tested $(grep -c "^$broken_main$" "$tested") times, not once"; cat "$tested"; return 1; }
+  check test "$(db "select count(*) from run_stages where instance = 'main' and stage = 'test' and verdict = 'fail'")" == 1 || { echo "$me: no testing main visit"; dump; return 1; }
+  check test "$(db "select count(*) from queue_tests where tested = '$broken_main' and verdict = 'fail'")" == 1 || { echo "$me: main's failure isn't on record by commit"; db "select * from queue_tests"; return 1; }
+  local before; before="$(tests)"
+  merge 8 || return 1
+  check wait_for 120 eval '[[ "$(qstate 8)" == landed ]]' || { echo "$me: T8 didn't land on a main whose failure is on record: $(qstate 8)"; dump; return 1; }
+  check test "$(($(tests) - before))" == 1 || { echo "$me: T8's batch ran $(($(tests) - before)) tests, not 1 (main is on record)"; cat "$tested"; dump; return 1; }
+  git -C "$repo" rm -q known-broken && git -C "$repo" commit -qm "main is fixed" || { echo "$me line $LINENO"; return 1; }
+
+  echo right >"$repo/.kanna/tmp/judge-mode"
+  work 11 touch broken-11 || { echo "$me line $LINENO"; return 1; }
+  work 9 touch slow-again || { echo "$me line $LINENO"; return 1; }
+  before="$(tests)"
+  merge 9 && merge 10 && merge 11 && merge 12 || return 1
+  check wait_for 60 eval '[[ "$(desk queueBatch.chain)" == '"'"'["candidate", "candidate", "putback", "candidate"]'"'"' && "$(desk queueBatch.note)" == "the judge put the 3rd back" ]]' || { echo "$me: the tab doesn't show the judge's putback: $(desk queueBatch)"; dump; return 1; }
+  snap "$dw" merge-queue-putback >/dev/null
+  check wait_for 150 eval '[[ "$(states 9 10 11 12)" == "landed landed failed landed" ]]' || { echo "$me: the judge's putback didn't land 3 and hand the 3rd back: $(states 9 10 11 12)"; dump; return 1; }
+  local fixed_main; fixed_main="$(git -C "$repo" rev-parse "main^{/main is fixed}")"
+  check test "$(($(tests) - before)) $(grep -c "^$fixed_main$" "$tested")" == "3 1" || { echo "$me: the putback batch ran $(($(tests) - before)) tests, not 2 and one of main, which had no record"; cat "$tested"; dump; return 1; }
+  ! git -C "$repo" merge-base --is-ancestor "$(git -C "$(wt 11)" rev-parse HEAD)" main || { echo "$me: T11, which breaks the tests, landed"; return 1; }
+  grep -qE " T11 +merge-failed +(claude +)?broken fails: task-[0-9a-f]+ added it" <<<"$(in_repo task list)" || { echo "$me: T11 isn't merge-failed with the judge's reason:"; in_repo task list; return 1; }
+  check test "$(db "select count(*) from messages where recipient = '${ids[11]}' and sender like 'queue-%' and text like '%broken fails: task-% added it%It was the 3rd of 4 in a batch.%The tests failed on all 4%and passed on %without it%which landed.%'")" == 1 || { echo "$me: T11's message doesn't tell of the batch:"; db "select text from messages where recipient = '${ids[11]}'"; return 1; }
+  grep -q "only an agent stage of the batch's run" "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/judge-late" || { echo "$me: a putback after the judge reported wasn't refused:"; cat "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/judge-late"; return 1; }
+
+  echo none >"$repo/.kanna/tmp/judge-mode"
+  work 15 touch broken-15 || { echo "$me line $LINENO"; return 1; }
+  before="$(tests)"
+  merge 13 && merge 14 && merge 15 && merge 16 || return 1
+  check wait_for 200 eval '[[ "$(states 13 14 15 16)" == "landed landed failed landed" ]]' || { echo "$me: halving didn't find the 3rd: $(states 13 14 15 16)"; dump; return 1; }
+  check test "$(($(tests) - before))" == 4 || { echo "$me: halving and the 4th's own batch ran $(($(tests) - before)) tests, not 3 and 1"; cat "$tested"; dump; return 1; }
+  [[ "$(batch_of 16)" != "$(batch_of 13)" ]] || { echo "$me: T16 landed in the batch that was narrowed"; dump; return 1; }
+  check test "$(db "select group_concat(json_extract(c.value, '$.by') || ':' || json_extract(c.value, '$.verdict'), ' ') from merge_batches b, json_each(b.doc, '$.candidates') c where b.id = '$(batch_of 13)'")" == "start:fail halves:pass halves:fail" || { echo "$me: the narrowed batch's candidates"; dump; return 1; }
+
+  echo wrong >"$repo/.kanna/tmp/judge-mode"
+  work 19 touch broken-19 || { echo "$me line $LINENO"; return 1; }
+  merge 17 && merge 18 && merge 19 && merge 20 || return 1
+  check wait_for 240 eval '[[ "$(states 17 18 19 20)" == "landed landed failed landed" ]]' || { echo "$me: a wrong putback didn't end with the 3rd handed back and the rest landed: $(states 17 18 19 20)"; dump; return 1; }
+  check test "$(db "select group_concat(json_extract(c.value, '$.by') || ':' || json_array_length(c.value, '$.entries') || ':' || json_extract(c.value, '$.verdict'), ' ') from merge_batches b, json_each(b.doc, '$.candidates') c where b.id = '$(batch_of 19)'")" == "start:4:fail judge:3:fail halves:1:pass halves:1:fail" || { echo "$me: the wrongly put back batch's candidates"; dump; return 1; }
+  [[ "$(batch_of 17)" != "$(batch_of 19)" && "$(batch_of 17)" == "$(batch_of 20)" ]] || { echo "$me: the wrongly put back T17 and T20 didn't land together in the next batch"; dump; return 1; }
+  check test "$(db "select count(*) from messages where recipient = '${ids[17]}' and sender like 'queue-%'")" == 0 || { echo "$me: T17, wrongly put back, was blamed"; return 1; }
+
+  work 21 sh -c 'echo a >s.txt; touch slow-3' && work 22 sh -c 'echo b >s.txt' && work 23 sh -c 'echo x >m.txt' || { echo "$me line $LINENO"; return 1; }
+  echo main >"$repo/m.txt" && git -C "$repo" add -A && git -C "$repo" commit -qm "main adds m" || { echo "$me line $LINENO"; return 1; }
+  merge 21 && merge 22 && merge 23 && merge 24 || return 1
+  check wait_for 120 test -e "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/slept-3" || { echo "$me: the conflicts batch's test didn't start"; dump; return 1; }
+  check test "$(states 21 22 23 24)" == "testing queued failed testing" || { echo "$me: a conflict with a batch-mate should wait in line and one with main be handed back: $(states 21 22 23 24)"; dump; return 1; }
+  grep -qE "conflicts with .T21. in the batch before it: it merges once that has landed" <<<"$(in_repo queue list)" || { echo "$me: T22 doesn't say what it waits for:"; in_repo queue list; return 1; }
+  stop_daemon; start_daemon || { echo "$me: the daemon didn't come back mid-test"; return 1; }
+  check wait_for 150 eval '[[ "$(states 21 22 23 24)" == "landed failed failed landed" ]]' || { echo "$me: after a restart mid-test the conflicts batch ended: $(states 21 22 23 24)"; dump; return 1; }
+  [[ "$(batch_of 22)" != "$(batch_of 21)" ]] || { echo "$me: T22 wasn't tried again in the next batch"; dump; return 1; }
+  grep -qE " T23 +merge-failed +(claude +)?cannot resolve" <<<"$(in_repo task list)" || { echo "$me: T23 isn't merge-failed with its resolver's answer:"; in_repo task list; return 1; }
+
+  echo stall >"$repo/.kanna/tmp/judge-mode"
+  work 27 touch broken-27 || { echo "$me line $LINENO"; return 1; }
+  merge 25 && merge 26 && merge 27 && merge 28 || return 1
+  check wait_for 300 eval '[[ "$(states 25 26 27 28)" == "landed landed failed landed" ]]' || { echo "$me: with the loop's max spent, the entries didn't run one at a time: $(states 25 26 27 28)"; dump; return 1; }
+  check test "$(db "select group_concat(json_extract(e.value, '$.state'), ' ') from merge_batches b, json_each(b.doc, '$.entries') e where (select count(*) from json_each(b.doc, '$.candidates') c where json_extract(c.value, '$.verdict') = 'fail') = 6")" == "next next next next" || { echo "$me: no batch spent its 6 tests and sent its 4 back to run alone"; dump; return 1; }
+  [[ "$(batch_of 25)" != "$(batch_of 26)" && "$(batch_of 26)" != "$(batch_of 28)" ]] || { echo "$me: the spent batch's entries didn't each run alone"; dump; return 1; }
+  check test "$(sort "$tested" | uniq -d | grep -vc "^$broken_main$")" == 0 || { echo "$me: a commit was tested twice:"; sort "$tested" | uniq -c; return 1; }
 }
 
 scenario task_scripts M4

@@ -7,6 +7,7 @@ extension AppController {
         request("queue", ["action": "list", "repo": .string(path), "recent": 8], on: .some(machine)) { [weak self, weak controller] reply in
             guard let self, let controller, controller.projectRoot == root, let list = reply["queue"]?.array else { return }
             controller.queue = list.map(QueueEntry.init)
+            controller.queueBatch = reply["batches"]?.array?.first { $0["state"]?.string == "open" }.map(QueueBatch.init)
             guard controller.shownPage == WindowController.pages[5] else { return }
             redraw(controller)
             controller.queuePage.motion.caughtUp()
@@ -58,7 +59,7 @@ extension AppController {
         guard controller.page == MergeQueuePage.title else { return }
         controller.queueMachine = controller.projectRoot.flatMap { MachineIDs.split(location: $0).0 }
         if queueTimer == nil { loadQueue(controller) }
-        controller.queuePage.show(controller.queue)
+        controller.queuePage.show(controller.queue, batch: controller.queueBatch)
         let entry = controller.queueEntry
         if let ended = controller.queueEnded { shows(Replay.id(ended.path, on: controller.queueMachine, version: ended.stamp), in: ended.id) }
         guard let path = entry.path else { return }

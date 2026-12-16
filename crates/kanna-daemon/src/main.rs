@@ -426,6 +426,11 @@ fn run() -> Result<(), String> {
     *tasks.age.borrow_mut() = Some(Box::new(move |pane| lifeline::age_of(ages.upgrade()?.program(&run(pane)?)?.pid)));
     let (modes, run) = (Rc::downgrade(&detector), run_of.clone());
     *tasks.line_mode.borrow_mut() = Some(Box::new(move |pane| modes.upgrade().zip(run(pane)).is_some_and(|(detector, terminal)| detector.line_mode(&terminal))));
+    let (asks, run) = (Rc::downgrade(&detector), run_of.clone());
+    *tasks.asking_now.borrow_mut() = Some(Box::new(move |pane| {
+        let reported = asks.upgrade()?.explain(&run(pane)?)?.reported?;
+        (reported.state == kanna_vt::ProgramState::Blocked).then(|| tasks::Ask::reported(reported.need.map(kanna_vt::Need::as_str), Some(reported.message.as_str())))
+    }));
     let (trees, run) = (Rc::downgrade(&detector), run_of.clone());
     *tasks.background.borrow_mut() = Some(Box::new(move |pane| {
         let program = trees.upgrade()?.program(&run(pane)?)?;

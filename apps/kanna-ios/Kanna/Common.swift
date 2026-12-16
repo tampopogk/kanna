@@ -12,6 +12,8 @@ extension Status {
         case .stopped: "Stopped"
         case .waiting: "Not started"
         case .blocked: "Blocked"
+        case .merging: "Merging"
+        case .failed: "Merge failed"
         }
     }
 }
@@ -29,6 +31,8 @@ struct Dot: View {
             case .stale, .conflicts: Circle().fill(K.machine)
             case .stopped, .waiting: Circle().strokeBorder(K.muted, lineWidth: 1.5)
             case .blocked: Circle().strokeBorder(K.muted, style: StrokeStyle(lineWidth: 1.5, dash: [1.5, 1.5]))
+            case .merging: Circle().strokeBorder(K.ok, lineWidth: 1.5).overlay(Circle().fill(K.ok).padding(2.5))
+            case .failed: Circle().fill(K.bad)
             }
         }
         .frame(width: 10, height: 10)
@@ -210,9 +214,10 @@ struct RepoNav<Sub: View>: ViewModifier {
                     Button { store.showRepos = true } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: 3) {
-                                Text(store.repo.name).font(.system(size: 17, weight: .semibold)).foregroundStyle(K.text)
+                                Text(store.repo.name).font(.system(size: 17, weight: .semibold)).foregroundStyle(K.text).lineLimit(1).truncationMode(.tail)
                                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(K.muted)
                             }
+                            .frame(maxWidth: 210, alignment: .leading)
                             sub().font(.system(size: 12)).foregroundStyle(K.muted).lineLimit(1).fixedSize()
                         }
                         .fixedSize()
@@ -303,6 +308,7 @@ struct Banner: View {
 
 struct Row<Lead: View, Trail: View>: View {
     var title: String
+    var styled: AttributedString?
     var sub: AttributedString?
     var divider = true
     @ViewBuilder var lead: () -> Lead
@@ -313,7 +319,7 @@ struct Row<Lead: View, Trail: View>: View {
             HStack(spacing: 11) {
                 lead()
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(K.text).lineLimit(1)
+                    Text(styled ?? AttributedString(title)).font(.system(size: 15, weight: .medium)).foregroundStyle(K.text).lineLimit(1)
                     if let sub { Text(sub).font(.system(size: 13)).foregroundStyle(K.muted).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
@@ -534,15 +540,46 @@ struct Card<Content: View>: View {
 struct RepoSheet: View {
     @Environment(Store.self) private var store
     @Environment(\.demo) private var demo
+    @State private var path: [String] = []
+    @State private var detent = PresentationDetent.large
+
+    static let recent = 4
+    static let allPast = 5
+
+    private var few: Bool { store.repos.count <= Self.allPast }
+    private var shown: [Repo] { few ? store.reposByUse : Array(store.reposByUse.prefix(Self.recent)) }
+    private var height: CGFloat { 64 + CGFloat(shown.count + (few ? 0 : 1)) * 51 + 50 }
+    private var fits: PresentationDetent { .height(height) }
 
     var body: some View {
+        NavigationStack(path: $path) {
+            recent
+                .navigationTitle(few ? "Projects" : "Recent")
+                .toolbarVisibility(.hidden, for: .navigationBar)
+                .navigationDestination(for: String.self) { _ in AllRepos() }
+        }
+        .tint(K.accent)
+        .task { store.refreshBusy() }
+        .onAppear { detent = fits }
+        .onChange(of: path) { detent = path.isEmpty ? fits : .large }
+        .presentationDetents([fits, .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+        .presentationBackground(K.panel)
+    }
+
+    private var recent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Repos").font(.system(size: 17, weight: .bold)).padding(.horizontal, 16).padding(.top, 22)
-            Text("From your machines").font(.system(size: 13)).foregroundStyle(K.muted).padding(.horizontal, 16).padding(.bottom, 6)
-            ForEach(store.repos) { repo in
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(few ? "Projects" : "Recent").font(.system(size: 17, weight: .bold))
+                Text(few ? "From your machines" : "Opened on this phone").font(.system(size: 13)).foregroundStyle(K.muted)
+            }
+            .padding(.horizontal, 16).padding(.top, 22).padding(.bottom, 6)
+            ForEach(shown) { repo in
                 Button { store.selectRepo(repo.id) } label: { RepoRow(repo: repo, check: repo.id == store.currentID) }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("repo-\(repo.id)")
             }
+            if !few { allRow }
             Spacer(minLength: 0)
             Button(store.demo ? "End the demo" : "Pair with another machine") { store.showRepos = false; if store.demo { demo(false) } else { store.forgetPairing() } }
                 .font(.system(size: 15))
@@ -550,32 +587,103 @@ struct RepoSheet: View {
                 .padding(.vertical, 14)
                 .accessibilityIdentifier("pair-again")
         }
-        .presentationDetents([.height(372)])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(K.panel)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(K.panel)
+    }
+
+    private var allRow: some View {
+        let waiting = store.repos.filter { repo in store.needsYou(repo) && !shown.contains { $0.id == repo.id } }
+        var sub = AttributedString(waiting.isEmpty ? "Search or scroll, A to Z" : "\(waiting.map(\.name).joined(separator: ", ")) \(waiting.count == 1 ? "needs" : "need") you")
+        if !waiting.isEmpty { sub.foregroundColor = K.warn }
+        var title = AttributedString("All \(store.repos.count) projects")
+        title.foregroundColor = K.accent
+        return Button { path = ["all"] } label: {
+            Row(title: "", styled: title, sub: sub) { Color.clear.frame(width: 10, height: 10) } trail: { ChevronRight() }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("all-repos")
+    }
+}
+
+struct AllRepos: View {
+    @Environment(Store.self) private var store
+    @State private var query = ""
+
+    private var hits: [Repo] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return store.repos
+            .filter { q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) || $0.plannerMachine.localizedCaseInsensitiveContains(q) }
+            .sorted { ($0.name.lowercased(), $0.plannerMachine) < ($1.name.lowercased(), $1.plannerMachine) }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(hits) { repo in
+                    Button { store.selectRepo(repo.id) } label: { RepoRow(repo: repo, check: repo.id == store.currentID, query: query) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("repo-\(repo.id)")
+                }
+                if hits.isEmpty {
+                    Text("No project or machine matches “\(query)”").font(.system(size: 14)).foregroundStyle(K.muted).padding(16)
+                }
+            }
+        }
+        .background(K.panel)
+        .navigationTitle("All projects")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(K.panel, for: .navigationBar)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(store.repos.count) projects or machines")
+        .onSubmit(of: .search) { if let first = hits.first { store.selectRepo(first.id) } }
     }
 }
 
 struct RepoRow: View {
     var repo: Repo
     var check = false
+    var query = ""
     @Environment(Store.self) private var store
 
     private var current: Bool { repo.plannerKey == store.repo.plannerKey }
     private var down: Bool { current ? store.offline : repo.down }
 
-    private var line: String {
-        if current, store.connecting { return "Connecting to \(repo.plannerMachine)" }
-        if down { return "Offline · \(repo.plannerMachine) last seen \(current ? store.asOf : repo.lastSeen)" }
+    private var title: AttributedString {
+        var name = AttributedString(repo.name)
+        let q = query.trimmingCharacters(in: .whitespaces)
+        if !q.isEmpty, let range = name.range(of: q, options: .caseInsensitive) { name[range].foregroundColor = K.accent }
+        guard store.repos.filter({ $0.name == repo.name }).count > 1 else { return name }
+        var machine = AttributedString(" · \(repo.plannerMachine)")
+        machine.foregroundColor = K.muted
+        machine.font = .system(size: 15)
+        return name + machine
+    }
+
+    private var line: AttributedString {
+        if current, store.connecting { return AttributedString("Connecting to \(repo.plannerMachine)") }
+        if down { return AttributedString("Offline · \(repo.plannerMachine) last seen \(current ? store.asOf : repo.lastSeen)") }
+        let busy = store.busy[repo.id, default: []].sorted { $0.machine < $1.machine }
+        var needs: [String] = []
+        if repo.planner == .asks { needs.append("Planner asks you") }
+        if repo.planner == .blocked { needs.append("Planner needs you") }
+        needs += busy.filter { $0.needs > 0 }.map { "\($0.needs) \($0.needs == 1 ? "needs" : "need") you on \($0.machine)" }
+        let working = busy.filter { $0.working > 0 }.map { "\($0.working) working on \($0.machine)" }
+        if !needs.isEmpty || !working.isEmpty {
+            var warn = AttributedString(needs.joined(separator: " · "))
+            warn.foregroundColor = K.warn
+            let rest = AttributedString(working.joined(separator: " · "))
+            if needs.isEmpty { return rest }
+            if working.isEmpty { return warn }
+            return warn + AttributedString(" · ") + rest
+        }
         if case .working(let d) = repo.planner {
             let m = Int(Date().timeIntervalSince(d)) / 60
-            return m > 0 ? "Working · \(m)m" : "Working"
+            return AttributedString(m > 0 ? "Working · \(m)m" : "Working")
         }
-        return repo.lastLine
+        return AttributedString(repo.lastLine.isEmpty ? "On \(repo.plannerMachine)" : repo.lastLine)
     }
 
     var body: some View {
-        Row(title: repo.name, sub: AttributedString(line)) {
+        Row(title: repo.name, styled: title, sub: line) {
             if down {
                 OfflineDot()
             } else if current, store.connecting {

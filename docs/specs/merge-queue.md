@@ -6,6 +6,8 @@ When you tell a ready task's agent to merge, it runs `kanna task merge`. The tas
 
 A project has one queue, on the machine whose main its kojo says it lands on (`lands = on MACHINE`), and a task on any of your machines joins it; its stages may run on other machines. Proposed in [merge queue across machines](merge-queue-machines.md); until it's built, each machine runs its own queue on its own main checkout.
 
+A pipeline with `batch = N`, as the default has, tests every waiting entry as one candidate, and on a failure its judge puts the entry that breaks back: [merge queue batches](merge-queue-batches.md). What follows is one entry's path, which a pipeline without `batch` still takes.
+
 ![The Merge queue tab: one entry's tests running in their terminal and two entries waiting, then the entries that landed or failed lately](merge-queue.png)
 
 ## Contents

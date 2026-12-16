@@ -31,6 +31,7 @@ final class WindowController: NSObject, NSWindowDelegate {
     static let pages = ["Desk", "Machines", "Builds", "Stats", "Schedules", MergeQueuePage.title]
     var builds: [BuildMac] = []
     var queue: [QueueEntry]?
+    var queueBatch: QueueBatch?
     var stats: StatsReport?
     var statsRoot: String?
     var schedules: [ScheduleRow]?

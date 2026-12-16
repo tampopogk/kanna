@@ -334,7 +334,7 @@ machine_remote_messages() {
   check wait_for 15 heard "peer: \[message from planner\] from the planner on this Mac" || { echo "machine_remote_messages: vm's agent didn't read the planner's message"; vmk read "$pane"; vmk task messages "$task"; return 1; }
 
   sent="$(cd "$repo" && KANNA_TERMINAL="$aterm" kanna task send "$short" "from a prompting task" 2>&1)" || { echo "machine_remote_messages: a prompting task's message to vm: $sent"; return 1; }
-  [[ "$sent" == *"warning: Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"* ]] || { echo "machine_remote_messages: the sender wasn't told vm's Claude holds it: $sent"; return 1; }
+  [[ "$sent" == "held: Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass" ]] || { echo "machine_remote_messages: the sender wasn't told vm's Claude holds it: $sent"; return 1; }
   check wait_for 15 heard "held peer message" || { echo "machine_remote_messages: vm's Claude didn't hold the prompting task's message"; vmk read "$pane"; return 1; }
   ! heard "peer: \[message from task-[0-9a-f]*[^]]*\] from a prompting task" || { echo "machine_remote_messages: vm's Claude read a message it should hold"; return 1; }
   local list; check wait_for 10 eval 'list="$(kanna task messages "$short")"; grep -q "held .*from a prompting task" <<<"$list"' || { echo "machine_remote_messages: task messages doesn't say it's held: $list"; return 1; }
@@ -522,6 +522,12 @@ print(len(v) if isinstance(v, list) else v)' "$1" "$2"; }
   ! rv screenshot spec -o "$vm/spec.png" >/dev/null 2>&1 || { echo "machine_remote_files: a screenshot replaced a file without --force"; return 1; }
   md ',"follow":"other.md"' >/dev/null
   check wait_for 5 eval '[[ "$(md | field name)" == docs/other.md ]] && md | field text | grep -q "Another doc"' || { echo "machine_remote_files: following a link in vm's doc"; md | field name; return 1; }
+  printf '<title>Page</title><p>PAGE ON VM</p>\n' >"$worktree/docs/page.html"
+  md ',"follow":"page.html"' >/dev/null
+  page() { raw "{\"id\":1,\"cmd\":\"debug.web\",\"args\":{\"pane\":\"$spec\"}}"; }
+  check wait_for 10 eval 'page | field text | grep -q "PAGE ON VM"' || { echo "machine_remote_files: a link to vm's page didn't show it in the doc's pane"; page; return 1; }
+  rv navigate spec --back >/dev/null || { echo "machine_remote_files line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(md | field name)" == docs/other.md ]]' || { echo "machine_remote_files: back from vm's page didn't show the doc"; return 1; }
 
   local diffed; diffed="$(rv open md docs/spec.md --diff main --tab --name spec-diff --json | field pane.id)@vm" || { echo "machine_remote_files line $LINENO"; return 1; }
   check wait_for 10 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.md\",\"args\":{\"pane\":\"$diffed\"}}" | field changes)" == 1 ]]' || { echo "machine_remote_files: vm's doc against main"; raw "{\"id\":1,\"cmd\":\"debug.md\",\"args\":{\"pane\":\"$diffed\"}}"; return 1; }

@@ -5,16 +5,20 @@ Status: built. Tested by the merge queue running on this repo. Uses the [default
 This repo, kanna-v4, has its own [`.kanna/pipelines/merge-queue.kojo`](../../.kanna/pipelines/merge-queue.kojo), a copy of the [default pipeline](merge-queue-pipeline.md) whose test stage names the script itself, so the repo sets no `merge.test`:
 
 ```
-merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
-resolve = agent prompt merge-resolve verdict label "resolving conflicts"
+batch   = 8
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
+resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
 test    = run scripts/merge-test.sh label "testing"
 judge   = agent prompt merge-judge verdict label "judging a failure"
+settle  = settle by halves label "narrowing"
 merge   -[pass]-> test
 merge   -[fail]-> resolve
 resolve -[pass]-> test
-test    -[pass]-> done
+test    -[pass]-> settle
 test    -[fail]-> judge
-judge   -[pass]-> done
+judge   -> settle
+settle  -[fail, max 5]-> merge
+settle  -> done
 ```
 
 The resolver and the judge are `tasks.agent`, with Kanna's `merge-resolve` and `merge-judge` prompts. `kanna pipeline check merge-queue` checks the file. The rest of this spec is what the script does, and why the queue's build stays warm.

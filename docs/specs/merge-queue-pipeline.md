@@ -20,7 +20,7 @@ The [merge queue](merge-queue.md) runs each entry through its repo's merge-queue
 
 ## 1. The pipeline
 
-The daemon builds `pipeline.kojo` in and starts it as it is, a plain Kojo file, as the entry's run. `agent` is the repo's `tasks.agent` ([Kojo §2](kojo.md#2-stages)), and the tests are `merge.test`, which the queue passes as `KANNA_MERGE_TEST` ([merge queue §3.2](merge-queue.md#32-the-pipeline-interface)):
+The daemon builds `pipeline.kojo` in and starts it as it is, a plain Kojo file, as the entry's run. `agent` is the repo's `tasks.agent` ([Kojo §2](kojo.md#2-stages)), and the tests are `merge.test`, which the queue passes as `KANNA_MERGE_TEST` ([merge queue §3.2](merge-queue.md#32-the-pipeline-interface)). The file as built also has `batch = 8`, `each entry` on `merge` and `resolve`, and a `settle` stage that `test` and `judge` lead to ([merge queue batches §3](merge-queue-batches.md#3-the-pipeline)); this is the path one entry takes through it:
 
 ```
 merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
@@ -176,11 +176,10 @@ A repo that writes its own `.kanna/pipelines/merge-queue.kojo` replaces this pip
 
 ```
 lands = on gus-macbook-pro
-merge = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD"
 test  = run scripts/merge-test.sh on jeremys-mac-studio, here within 2h
-merge -[pass]-> test
-test  -[pass]-> done
 ```
+
+**Test several entries at once:** the default pipeline has `batch = 8`, `each entry` on the merge and resolve stages, and a `settle` stage that lands what passed and narrows a failure, with the judge able to put an entry back ([merge queue batches §3](merge-queue-batches.md#3-the-pipeline)).
 
 **Fail on a conflict, as the queue did before:**
 

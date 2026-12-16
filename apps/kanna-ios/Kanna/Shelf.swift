@@ -1,9 +1,29 @@
 import SwiftUI
 
+func placeInLine(_ n: Int) -> String {
+    let suffix = switch (n % 10, n % 100) {
+    case (_, 11...13): "th"
+    case (1, _): "st"
+    case (2, _): "nd"
+    case (3, _): "rd"
+    default: "th"
+    }
+    return "\(n)\(suffix) in line"
+}
+
 extension WorkItem {
+    var queuePlace: String {
+        guard let q = queue else { return "" }
+        let place = q.position.map(placeInLine) ?? ""
+        guard q.stage == "queued", let after = q.after else { return place }
+        return "\(place), after \(after)"
+    }
+
     func line(_ overrideNeed: Bool = true) -> AttributedString {
         var parts: [String] = []
         switch status {
+        case .merging: parts = [queue?.stage ?? "queued", queue?.why ?? queuePlace]
+        case .failed: parts = ["merge failed", failed ?? ""]
         case .ready: parts = ["ready"]
         case .conflicts: parts = ["conflicts"]
         case .stale: parts = ["stale", "behind \(after)"]
@@ -15,8 +35,12 @@ extension WorkItem {
         }
         if unreachable { parts = ["as last seen", machine.map { "\($0) can't be reached" } ?? ""] }
         var out = AttributedString(parts.filter { !$0.isEmpty }.joined(separator: " · "))
-        if status == .needs, let r = out.range(of: "needs you") {
+        if status == .needs || status == .merging, let r = out.range(of: "needs you") {
             out[r].foregroundColor = K.warn
+            out[r].font = .system(size: 13, weight: .medium)
+        }
+        if status == .failed, let r = out.range(of: "merge failed") {
+            out[r].foregroundColor = K.bad
             out[r].font = .system(size: 13, weight: .medium)
         }
         return out
@@ -57,7 +81,12 @@ struct ShelfView: View {
                                 ForEach(rows) { TaskRow(item: $0) }
                             }
                         }
-                        let shelf = store.repo.tasks.filter { $0.desk == nil }
+                        let merging = store.repo.tasks.filter { $0.desk == nil && $0.status == .merging }.sorted { ($0.queue?.position ?? .max) < ($1.queue?.position ?? .max) }
+                        if !filtered(merging).isEmpty {
+                            GroupHead(title: "Merging", count: "\(merging.count)")
+                            ForEach(filtered(merging)) { TaskRow(item: $0) }
+                        }
+                        let shelf = store.repo.tasks.filter { $0.desk == nil && $0.status != .merging }
                         GroupHead(title: "Shelf", count: "\(shelf.count)")
                         ForEach(filtered(shelf)) { TaskRow(item: $0) }
                         if query.isEmpty {
@@ -96,7 +125,7 @@ struct DoneList: View {
         ScrollView {
             VStack(spacing: 0) {
                 ForEach(store.repo.done, id: \.self) { name in
-                    Row(title: name, sub: "done") {
+                    Row(title: name, sub: store.repo.landed.contains(name) ? "landed" : "done") {
                         Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(K.ok).frame(width: 10)
                     } trail: { EmptyView() }
                 }
@@ -118,6 +147,7 @@ struct TaskDetail: View {
         var parts = [t.status.words]
         if t.desk == nil && (t.status == .waiting || t.status == .blocked) { parts.append("on the Shelf") }
         if t.status == .working, !t.age.isEmpty { parts.append(t.age) }
+        if t.status == .merging, let stage = t.queue?.stage { parts.append(stage) }
         if t.status != .waiting && t.status != .blocked, let m = t.machine { parts.append(m) }
         parts.append(t.agent)
         return parts.joined(separator: " · ")
@@ -130,6 +160,12 @@ struct TaskDetail: View {
                 OfflineBanner()
                 if t.status == .needs {
                     Banner(icon: "exclamationmark.circle", color: K.warn, background: K.warnTint, title: "Needs you", detail: "Stopped \(t.age) ago, waiting for an answer")
+                }
+                if t.status == .failed {
+                    Banner(icon: "xmark.circle", color: K.bad, background: K.badTint, title: "Merge failed", detail: t.failed ?? "The merge queue didn't land it")
+                }
+                if t.status == .merging, t.queue?.stage == "needs you" {
+                    Banner(icon: "exclamationmark.circle", color: K.warn, background: K.warnTint, title: "The merge queue needs you", detail: t.queue?.why ?? "Ask the planner")
                 }
                 Hero(title: t.name) {
                     HStack(spacing: 6) {
@@ -187,7 +223,9 @@ struct TaskDetail: View {
     }
 
     @ViewBuilder private func deskLine(_ t: WorkItem) -> some View {
-        if let desk = t.desk {
+        if t.status == .merging {
+            Text(t.queuePlace.isEmpty ? "In the merge queue" : "In the merge queue · \(t.queuePlace)").font(.system(size: 13)).foregroundStyle(K.muted)
+        } else if let desk = t.desk {
             let closed = store.repo.desks.first { $0.machine == desk }?.open == false
             Text(closed ? "On \(desk)'s Desk · shows when it next opens" : "On \(desk)'s Desk").font(.system(size: 13)).foregroundStyle(K.muted)
         } else {

@@ -908,3 +908,73 @@ code_text_edge() {
   check wait_for 5 eval '(( $(code judge gutter | cut -d. -f1) > 52 ))' || { echo "the zoom didn't widen the gutter: $(edge judge)"; return 1; }
   check wait_for 5 at_gutter judge || { echo "after a zoom: $(edge judge)"; return 1; }
 }
+
+scenario tab_history_across_types M3
+tab_history_across_types() {
+  start_daemon && start_app || return 1
+  local dir="$KANNA_STATE_DIR/links" doc_id tabs
+  mkdir -p "$dir"
+  dir="$(cd "$dir" && pwd -P)"
+  { printf '# Doc\n\n[the page](page.html) [another doc](other.md) [the picture](pic.svg)\n'; for i in $(seq 120); do printf '\nParagraph %s.\n' "$i"; done; } >"$dir/a.md"
+  printf '# Other doc\n' >"$dir/other.md"
+  printf '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text y="9">pic</text></svg>\n' >"$dir/pic.svg"
+  printf '<title>Page</title><p>tab_history PAGE</p><a id="next" href="next.html">next</a> <a id="doc" href="a.md">doc</a>\n' >"$dir/page.html"
+  printf '<title>Next</title><p>tab_history NEXT</p>\n' >"$dir/next.html"
+  menu() { raw "{\"id\":1,\"cmd\":\"debug.menu\",\"args\":{\"item\":\"$1\"}}"; }
+  enabled() { [[ "$(menu "$1" | field ok)" == True ]]; }
+  disabled() { menu "$1" | grep -q '"code":"disabled"'; }
+  follow() { raw "{\"id\":1,\"cmd\":\"debug.md\",\"args\":{\"pane\":\"doc\",\"follow\":\"$1\"}}" >/dev/null; }
+  click() { raw "{\"id\":1,\"cmd\":\"debug.web\",\"args\":{\"pane\":\"$1\",\"js\":\"document.getElementById('$2').click()\"}}" >/dev/null; }
+  page_shows() { raw "{\"id\":1,\"cmd\":\"debug.web\",\"args\":{\"pane\":\"$1\"}}" | field text | grep -q "$2"; }
+  scrolled() { raw '{"id":1,"cmd":"debug.md","args":{"pane":"doc"}}' | field scroll; }
+  tab_count() { kanna workspace list --all --json | field windows.0.tabs | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'; }
+  kanna open --window new md --name doc "$dir/a.md" >/dev/null || return 1
+  check wait_for 5 doc_text doc "Paragraph 120" || return 1
+  doc_id="$(pane doc id)" tabs="$(tab_count)"
+  check disabled Back || { echo "tab_history_across_types: Back is enabled with nowhere to go"; return 1; }
+  check disabled Forward || return 1
+  shortcut() { raw '{"id":1,"cmd":"debug.menu","args":{}}' | field items | python3 -c 'import json, sys; print([i["shortcut"] for i in json.load(sys.stdin) if i["menu"] == "Pane" and i["item"] == sys.argv[1]][0])' "$1"; }
+  check test "$(shortcut Back) $(shortcut Forward)" == "⌃⌘← ⌃⌘→" || { echo "tab_history_across_types: Back and Forward's shortcuts: $(shortcut Back) $(shortcut Forward)"; return 1; }
+  raw '{"id":1,"cmd":"debug.md","args":{"pane":"doc","scroll":600}}' >/dev/null
+  check wait_for 5 eval '[[ "$(scrolled | cut -d. -f1)" == 600 ]]' || return 1
+  follow page.html
+  check wait_for 5 is doc type web || { echo "tab_history_across_types: a link to a page didn't show it in the doc's pane"; return 1; }
+  check test "$(pane doc id)" == "$doc_id" || return 1
+  check test "$(tab_count)" == "$tabs" || return 1
+  check wait_for 10 page_shows doc "tab_history PAGE" || return 1
+  check disabled Forward || return 1
+  click doc next
+  check wait_for 10 page_shows doc "tab_history NEXT" || { echo "tab_history_across_types: the page's link didn't load"; return 1; }
+  check wait_for 5 is doc url "file://$dir/next.html" || return 1
+  menu Back >/dev/null
+  check wait_for 10 page_shows doc "tab_history PAGE" || { echo "tab_history_across_types: Back didn't return to the page"; return 1; }
+  menu Back >/dev/null
+  check wait_for 5 is doc type md || { echo "tab_history_across_types: Back didn't return to the doc"; return 1; }
+  check wait_for 5 doc_text doc "Paragraph 120" || return 1
+  check wait_for 5 eval '[[ "$(scrolled | cut -d. -f1)" == 600 ]]' || { echo "tab_history_across_types: the doc came back at $(scrolled), not where it was left"; return 1; }
+  check disabled Back || { echo "tab_history_across_types: Back is enabled at the start of the history"; return 1; }
+  menu Forward | grep -q '"ok":true' || { echo "tab_history_across_types: Forward is disabled after Back"; return 1; }
+  check wait_for 10 page_shows doc "tab_history PAGE" || { echo "tab_history_across_types: Forward didn't go to the page again"; return 1; }
+  click doc doc
+  check wait_for 5 is doc type md || { echo "tab_history_across_types: a page's link to a doc didn't show the doc in its pane"; return 1; }
+  check is doc path "$dir/a.md" || return 1
+  menu Back >/dev/null
+  check wait_for 5 is doc type web || return 1
+  menu Back >/dev/null
+  check wait_for 5 is doc type md || return 1
+  follow other.md
+  check wait_for 5 is doc path "$dir/other.md" || return 1
+  follow pic.svg
+  check wait_for 5 is doc type web || { echo "tab_history_across_types: a link to a picture didn't show it in the pane"; return 1; }
+  menu Back >/dev/null
+  check wait_for 5 is doc path "$dir/other.md" || return 1
+  check test "$(tab_count)" == "$tabs" || return 1
+  kanna open --window win-1 web --name site --tab "file://$dir/page.html" >/dev/null || return 1
+  check wait_for 10 page_shows site "tab_history PAGE" || return 1
+  check is site history True || { echo "tab_history_across_types: kanna open web keeps no history"; return 1; }
+  click site next
+  check wait_for 10 page_shows site "tab_history NEXT" || return 1
+  check wait_for 5 is site url "file://$dir/next.html" || return 1
+  menu Back >/dev/null
+  check wait_for 10 page_shows site "tab_history PAGE" || { echo "tab_history_across_types: Back in a page opened by kanna open web did nothing"; return 1; }
+}

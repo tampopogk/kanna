@@ -92,6 +92,17 @@ struct MachineInfo: Codable, Equatable, Identifiable {
     var seen: Double?
 }
 
+struct Busy: Codable, Equatable {
+    var repo: String
+    var machine: String
+    var working: Int
+    var needs: Int
+}
+
+struct BusyPage: Codable, Equatable {
+    var projects: [Busy]
+}
+
 struct MachinesPage: Codable, Equatable {
     var from: String
     var machines: [MachineInfo]
@@ -176,6 +187,15 @@ struct ShelfTask: Codable, Equatable {
     var after: [Named]?
     var message: String?
     var unreachable: Bool?
+    var queue: QueueSpot?
+    var failed: String?
+}
+
+struct QueueSpot: Codable, Equatable {
+    var stage: String
+    var position: Int?
+    var after: String?
+    var why: String?
 }
 
 struct Desk: Codable, Equatable, Identifiable {
@@ -188,6 +208,7 @@ struct ShelfPage: Codable, Equatable {
     var tasks: [ShelfTask]
     var desks: [Desk]
     var done: [String]
+    var landed: [String]?
 }
 
 struct ThreadLine: Codable, Equatable {
@@ -260,6 +281,7 @@ protocol Backend: AnyObject {
     func quizAnswer(round: String, n: Int, pick: Int, again: String?) async throws
     func quizAhead(repo: String, about: String?, again: Bool) async throws
     func machines(repo: String) async throws -> MachinesPage
+    func busy() async throws -> BusyPage
     func stats(repo: String) async throws -> StatsPage
     func move(repo: String, machine: String) async throws -> Moved
     func close()

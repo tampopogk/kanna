@@ -27,7 +27,7 @@ pub use model::Model;
 pub use owner::{prune_state, LayoutOwner};
 pub use saved::LAYOUT_VERSION;
 pub use workspace::{Where, Workspace, MAC_APP};
-pub use pane::{content_prefix, read_baud, pty_number, read_line_ending, terminal_number, Comment, History, Pane, PaneState, PaneType, Panes};
+pub use pane::{content_prefix, read_baud, pty_number, read_line_ending, terminal_number, Comment, History, Pane, PaneState, PaneType, Panes, Visit};
 pub use socket_server::{probe, write_all, Handler, Hold, Probe, SocketServer, Takeover, PROBE};
 pub use state::{pane_record, STATE_VERSION};
 pub use state_file::{Contents, StateFile};
