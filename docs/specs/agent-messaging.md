@@ -85,7 +85,7 @@ sequenceDiagram
 | unknown | now | now, into its queue |
 
 - **Why Claude takes it mid-turn:** Claude keeps a message that arrives during a turn and adds it to its next model request, in order, as sent "while you were working". A long tool call, your draft and an open question are left alone, and it never takes a message as the answer to a prompt.
-- **Why needs you waits:** Claude can't read it until you've answered, and a Shelf runner stops a task at that point: its rest key would cancel the question and start the message as a new turn.
+- **Why needs you waits:** Claude can't read it until you've answered. A Shelf runner stops a task at that point without answering, and a task stopped asking isn't woken for a message: it gets it once you've started it and answered ([an agent that asks](shelf-runners.md#an-agent-that-asks)).
 - **Why approval waits:** Claude's dialog for a message from another permission class opens at once, over the turn, and reports blocked, which ends a Shelf turn. At its prompt the dialog does no harm.
 - **Why Codex's queue:** `thread/queue/add` keeps a message in Codex's own durable queue, and Codex starts a turn with it once the thread is idle: at once at its prompt, after the running turn otherwise. The answer it's streaming, an open approval and your draft are left alone. `turn/start` and `turn/steer` on a busy Codex cancel the response in flight and drop its text. The queue is an experimental API, so Kanna asks for it (`experimentalApi`); a Codex that refuses it gets a `turn/start` at its prompt, and mid-turn the sender is warned and the message tries again.
 - **After Esc:** an interrupted turn leaves Codex's queue where it is. When the queue still holds a message on two looks in a row and the thread is idle, Kanna calls `thread/queue/start`.
@@ -224,13 +224,14 @@ flowchart TD
 | `waiting: tabo's planner is asking the user something; it reads it once that's answered` | Needs you ([§2](#2-delivery)) |
 | `waiting: no planner is open for tabo on studio; it reads it when one opens` | No planner ([above](#7-another-project)) |
 | `waiting: task-5e2c "Spec" is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free` | [Stopped](#3-stopped-tasks); on the Desk, `when the user starts it` |
+| `waiting: Kanna stopped task-5e2c "Spec" while it was asking the user something; it reads it once the user starts it and answers` | Stopped while it asked: no runner starts it for a message ([an agent that asks](shelf-runners.md#an-agent-that-asks)) |
 | `waiting: task-5e2c "Spec" hasn't started; it gets it with its first message` | Not started ([§3](#3-stopped-tasks)) |
 | `held: Claude holds it for your approval in its terminal: …` | Held, with why: Claude's approval, or no door (`agy can't take messages…`) |
 | `waiting: … hasn't taken it yet; \`kanna task messages\` says when it has` | Still being handed over after 6s |
 
 - **Why it waits:** the old reply was what the daemon knew as it queued the message (`queued for task-5e2c: it's at its prompt, so it gets it in a few seconds`), which an agent could misread as not read. Waiting a moment turns it into what happened. A mid-turn Claude can't say it's read until its turn ends, so that reply says when it will.
 - **On another machine,** the same, with `on MACHINE` after who.
-- **Built:** `tasks` action `message` (`Tasks::message_state`, `tasks/addressing.rs`): `read` once delivered, `held` with why, `next-step` while a working Claude holds it (`Tasks::unread`), `queued` while Codex's queue holds it, else from the recipient: `no-planner`, `stopped` (and where), `needs-you`, a warning's `held`, or `handing`, the only one the CLI asks again about. The CLI's `settle` in `commands/task.rs` asks and `sent` words it.
+- **Built:** `tasks` action `message` (`Tasks::message_state`, `tasks/addressing.rs`): `read` once delivered, `held` with why, `next-step` while a working Claude holds it (`Tasks::unread`), `queued` while Codex's queue holds it, else from the recipient: `no-planner`, `stopped` (with `desk`, `shelf` or `asking`), `needs-you`, a warning's `held`, or `handing`, the only one the CLI asks again about. The CLI's `settle` in `commands/task.rs` asks and `sent` words it.
 
 ### How it's built
 

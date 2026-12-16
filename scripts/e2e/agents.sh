@@ -187,6 +187,7 @@ print(sum(1 for l in lines if l.get("turn") and sys.argv[2] in l["prompt"] and (
     ! shows "$agent task" "read-only" || { echo "real_agent_tasks: $agent came back read-only after its restart"; kanna read "$agent task"; return 1; }
     kanna send "$agent task" "RESTART_PROBE $agent" || { echo "real_agent_tasks line $LINENO"; return 1; }
     check wait_for 60 eval '[[ "$(asked "RESTART_PROBE $agent" "$first")" -ge 1 ]]' || { echo "real_agent_tasks: $agent didn't take a prompt after its restart"; kanna read "$agent task"; return 1; }
+    sleep 3
     check wait_for 30 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"status\",\"args\":{\"action\":\"explain\",\"pane\":\"$agent task\"}}" | field status)" == idle ]]' || { echo "real_agent_tasks: $agent didn't go idle after the prompt"; kanna read "$agent task"; return 1; }
     kanna task pick "$id" >/dev/null || { echo "real_agent_tasks: $agent's task didn't move to the Shelf"; return 1; }
     task="$(pane "$agent task" id)"
@@ -854,4 +855,78 @@ print(" ".join(t.get("detail") or "" for t in json.load(sys.stdin)["toasts"] if 
   check wait_for 10 is plain status idle || { echo "agent_too_old: the old claude in a plain terminal didn't run with its reports"; kanna status explain plain; return 1; }
   sleep 2
   check test "$(pane plain state)" == running || { echo "agent_too_old: the plain terminal's agent was refused"; return 1; }
+}
+
+scenario real_agent_asks M4
+real_agent_asks() {
+  local logged; logged="$(cat "$out/daemon.log" 2>/dev/null | wc -l)"
+  local claude="${KANNA_E2E_CLAUDE:-$(command -v claude)}"
+  [[ -x "$claude" ]] || { echo "real_agent_asks: claude isn't installed (or set KANNA_E2E_CLAUDE)"; return 1; }
+  local agents="$KANNA_STATE_DIR/agents" repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" harness="$repo_root/tools/agent-harness"
+  start_daemon && start_app || { echo "real_agent_asks line $LINENO"; return 1; }
+  mkdir -p "$agents" "$repo" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "real_agent_asks line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  machine_runners 1
+  python3 -I "$harness/mock_server.py" --log "$agents/mock.jsonl" >"$agents/port" 2>"$agents/mock.log" &
+  check wait_for 10 eval '[[ -s "$agents/port" ]]' || { echo "real_agent_asks: the mock model didn't start"; return 1; }
+  python3 -I "$harness/isolate.py" --agent claude --real "$claude" --home "$agents/claude-home" --port "$(cat "$agents/port")" --trust "$repo" --out "$agents/bin/claude" || { echo "real_agent_asks line $LINENO"; return 1; }
+  in_repo() { (cd "$repo" && kanna "$@"); }
+  heard() { python3 -c 'import json, sys
+print(sum(1 for l in map(json.loads, open(sys.argv[1])) if sys.argv[2] in l.get("last", "") + l.get("prompt", "")))' "$agents/mock.jsonl" "$1"; }
+  refused() { python3 -c 'import json, sys
+print(sum(1 for l in map(json.loads, open(sys.argv[1])) for r in l.get("results", []) if "rejected" in r or "want to proceed" in r))' "$agents/mock.jsonl"; }
+  answered_by_user() { cat "$agents"/claude-home/.claude/projects/*/*.jsonl 2>/dev/null | grep -c "tool use was rejected\|Request interrupted by user"; }
+  row() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
+t = [t for t in json.load(sys.stdin)["shelf"] if t["id"].startswith(sys.argv[1])]
+print("none" if not t else "running" if t[0].get("running") else "stopped:" + str(t[0].get("stopped")))' "$1"; }
+  local first second third asked="approve Bash: mkdir -p sub/x && cd sub && rm -f x/*" said
+  first="$(in_repo task new "claude asks" "ASK_PERMISSION one" --agent "$agents/bin/claude" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')"
+  [[ "$first" =~ ^task-[0-9a-f]{4,8}$ ]] || { echo "real_agent_asks: the task wasn't added"; return 1; }
+  check wait_for 60 eval '[[ "$(heard "ASK_PERMISSION one")" -ge 1 ]]' || { echo "real_agent_asks: claude's first message didn't reach the mock model"; return 1; }
+  check wait_for 30 is "claude asks" status needs-you || { echo "real_agent_asks: claude didn't ask"; kanna read "claude asks"; return 1; }
+  second="$(in_repo task new "claude next" "PLAIN_TURN two" --agent "$agents/bin/claude" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')"
+  check wait_for 60 eval '[[ "$(heard "PLAIN_TURN two")" -ge 1 ]]' || { echo "real_agent_asks: the next task didn't start on the runner the asking one freed"; tail -5 "$out/daemon.log"; return 1; }
+  [[ "$(row "$first")" == running ]] || { echo "real_agent_asks: the asking task was stopped: $(row "$first")"; return 1; }
+  shows "claude asks" "Do you want to proceed" || { echo "real_agent_asks: its dialog isn't open any more"; kanna read "claude asks"; return 1; }
+  ! tail -n +"$((logged + 1))" "$out/daemon.log" | grep -q "in $(pane "claude asks" id) isn't at rest, so it gets esc" || { echo "real_agent_asks: claude got esc at its prompt"; return 1; }
+  [[ "$(in_repo task list)" == *"needs you: $asked"* ]] || { echo "real_agent_asks: task list doesn't say what it asks: $(in_repo task list)"; return 1; }
+  [[ "$(in_repo task events "$first")" == *"asking: $asked (it waits with its dialog open for your answer)"* ]] || { echo "real_agent_asks: task events doesn't say what it asks: $(in_repo task events "$first")"; return 1; }
+  check wait_for 60 eval '[[ "$(row "$second")" == stopped:finished ]]' || { echo "real_agent_asks: the next task didn't finish: $(row "$second")"; return 1; }
+  stop_app; stop_daemon
+  start_daemon && start_app || { echo "real_agent_asks line $LINENO"; return 1; }
+  check wait_for 10 is "claude asks" status needs-you || { echo "real_agent_asks: after a daemon restart claude isn't asking: $(pane "claude asks" status)"; return 1; }
+  sleep 4
+  [[ "$(row "$first")" == running ]] && shows "claude asks" "Do you want to proceed" || { echo "real_agent_asks: a daemon restart stopped the agent that asks: $(row "$first")"; kanna read "claude asks"; return 1; }
+  sleep 1
+  kanna send-key "claude asks" return >/dev/null || { echo "real_agent_asks line $LINENO"; return 1; }
+  check wait_for 60 shows "claude asks" "ASK_PERMISSION_DONE" || { echo "real_agent_asks: answered, it didn't carry on"; kanna read "claude asks"; return 1; }
+  [[ -n "$(find "$repo/.kanna-worktrees" -maxdepth 3 -path '*/sub/x' -type d | head -1)" ]] || { echo "real_agent_asks: the approved command didn't run"; ls "$repo/.kanna-worktrees"; return 1; }
+  check wait_for 60 eval '[[ "$(row "$first")" == stopped:finished ]]' || { echo "real_agent_asks: answered, its turn didn't end as any other: $(row "$first")"; return 1; }
+  [[ "$(answered_by_user)" == 0 && "$(refused)" == 0 ]] || { echo "real_agent_asks: claude's transcript says the user refused"; return 1; }
+  mkdir -p "$repo/.kanna" && printf '{"shelf": {"asking": 0}}\n' >"$repo/.kanna/config.json" || { echo "real_agent_asks line $LINENO"; return 1; }
+  local capped; capped="$(in_repo task new "claude over the cap" "ASK_PERMISSION four" --agent "$agents/bin/claude" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')"
+  check wait_for 60 eval '[[ "$(row "$capped")" == stopped:needs-you ]]' || { echo "real_agent_asks: with shelf.asking 0 the asking agent wasn't stopped: $(row "$capped")"; return 1; }
+  tail -n +"$((logged + 1))" "$out/daemon.log" | grep -q "past shelf.asking (0)" || { echo "real_agent_asks: the cap wasn't why"; tail -8 "$out/daemon.log"; return 1; }
+  [[ "$(answered_by_user)" == 0 ]] || { echo "real_agent_asks: the cap's hang-up answered the dialog"; return 1; }
+  rm "$repo/.kanna/config.json"
+  third="$(in_repo task new "claude stopped asking" "ASK_PERMISSION three" --agent "$agents/bin/claude" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')"
+  check wait_for 60 is "claude stopped asking" status needs-you || { echo "real_agent_asks: the third task didn't ask"; kanna read "claude stopped asking"; return 1; }
+  in_repo task stop "$third" >/dev/null || { echo "real_agent_asks line $LINENO"; return 1; }
+  check wait_for 20 eval '[[ "$(row "$third")" == stopped:needs-you ]]' || { echo "real_agent_asks: kanna task stop didn't stop it as needs you: $(row "$third")"; return 1; }
+  tail -n +"$((logged + 1))" "$out/daemon.log" | grep -q "is asking, and any key would answer it, so it's hung up" || { echo "real_agent_asks: claude wasn't hung up"; tail -8 "$out/daemon.log"; return 1; }
+  [[ "$(answered_by_user)" == 0 ]] || { echo "real_agent_asks: the stop answered its dialog"; return 1; }
+  [[ "$(in_repo task list)" == *"needs you: $asked"* ]] || { echo "real_agent_asks: a stopped asking task doesn't say what it asked: $(in_repo task list)"; return 1; }
+  said="$(in_repo task send "$third" "PEER_NOTE_ASKS")" || { echo "real_agent_asks line $LINENO"; return 1; }
+  [[ "$said" == "waiting: Kanna stopped "*" while it was asking the user something; it reads it once the user starts it and answers"* ]] || { echo "real_agent_asks: send said: $said"; return 1; }
+  sleep 5
+  [[ "$(row "$third")" == stopped:needs-you ]] || { echo "real_agent_asks: a message woke the task stopped while asking: $(row "$third")"; return 1; }
+  kanna task pick "$third" >/dev/null || { echo "real_agent_asks: the task didn't move to the Desk"; return 1; }
+  check wait_for 60 eval '[[ "$(heard "Kanna stopped you on the Shelf while you were waiting for the user to answer a permission prompt")" -ge 1 ]]' || { echo "real_agent_asks: claude wasn't told Kanna stopped it"; kanna read "claude stopped asking"; return 1; }
+  check wait_for 30 shows "claude stopped asking" "Do you want to proceed" || { echo "real_agent_asks: the prompt isn't there to answer on the Desk"; kanna read "claude stopped asking"; return 1; }
+  check wait_for 10 is "claude stopped asking" status needs-you || { echo "real_agent_asks: claude on the Desk isn't asking: $(pane "claude stopped asking" status)"; return 1; }
+  sleep 1
+  kanna send-key "claude stopped asking" return >/dev/null || { echo "real_agent_asks line $LINENO"; return 1; }
+  check wait_for 60 shows "claude stopped asking" "ASKED_AGAIN_DONE" || { echo "real_agent_asks: the call didn't run once answered"; kanna read "claude stopped asking"; return 1; }
+  check wait_for 60 eval '[[ "$(heard "PEER_NOTE_ASKS")" -ge 1 ]]' || { echo "real_agent_asks: the message waiting for it didn't arrive once it was answered"; return 1; }
+  [[ "$(answered_by_user)" == 0 && "$(refused)" == 0 ]] || { echo "real_agent_asks: claude's transcript says the user refused"; return 1; }
 }

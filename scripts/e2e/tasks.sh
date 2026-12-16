@@ -448,12 +448,15 @@ task_quit_at_rest() {
   ! logs "in $pane didn't" || { echo "task_quit_at_rest: the working agent got its keys"; return 1; }
   machine_runners 1
   id="$(cd "$repo" && kanna task new "Asks" "turn" --agent "$agent" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')"
-  check wait_for 20 eval 'raw "{\"id\":1,\"cmd\":\"tasks\",\"args\":{\"action\":\"events\",\"task\":\"$id\"}}" | grep -q "\"why\": *\"needs-you\""' || { echo "task_quit_at_rest: the asking task wasn't stopped as needs you"; return 1; }
+  check wait_for 20 eval 'logs "is asking, so it waits with its dialog open" >/dev/null' || { echo "task_quit_at_rest: the runner didn't leave the asking task waiting"; return 1; }
   pane="$(pane "Asks" id)"
+  check is "Asks" state running || { echo "task_quit_at_rest: the runner stopped the asking agent"; return 1; }
+  [[ "$(kanna task stop "$id")" == "stopped $id on the Shelf; "* ]] || { echo "task_quit_at_rest: the asking task didn't stop"; return 1; }
   check is "Asks" state exited || { echo "task_quit_at_rest: the asking agent is still running"; return 1; }
-  shows "Asks" "Declined." && unwrapped "Asks" "--resume" || { echo "task_quit_at_rest: Esc didn't answer its question before it quit"; kanna read "Asks"; return 1; }
-  logs "$pane isn't at rest, so it gets esc" >/dev/null && logs "in $pane is at rest, so it's told to exit" >/dev/null || { echo "task_quit_at_rest: the asking agent wasn't brought to rest"; return 1; }
-  ! logs "in $pane didn't" || { echo "task_quit_at_rest: the asking agent got its keys"; return 1; }
+  logs "in $pane is asking, and any key would answer it, so it's hung up" >/dev/null || { echo "task_quit_at_rest: the asking agent wasn't hung up"; return 1; }
+  ! shows "Asks" "Declined." || { echo "task_quit_at_rest: the stop answered its question"; kanna read "Asks"; return 1; }
+  ! logs "$pane isn't at rest, so it gets esc" || { echo "task_quit_at_rest: the asking agent got esc"; return 1; }
+  [[ "$(cd "$repo" && kanna task list "$id")" == *"needs you"* ]] || { echo "task_quit_at_rest: the asking task wasn't stopped as needs you: $(cd "$repo" && kanna task list "$id")"; return 1; }
 }
 
 scenario pick_at_once M4
@@ -963,8 +966,9 @@ shelf_runners() {
   runners() { machine_runners "$1"; }
   shelf() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
 tasks = json.load(sys.stdin)["shelf"]
-for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (t.get("stopped") or "-") if t.get("folder") else "waiting", t.get("held") or "-", t.get("session") or "-")'; }
-  running() { shelf | awk '$2 == "running" { print $1 }' | xargs; }
+for t in tasks: print(t["id"], ("asking" if t.get("asked") else "running") if t.get("running") else "stopped:" + (t.get("stopped") or "-") if t.get("folder") else "waiting", t.get("held") or "-", t.get("session") or "-")'; }
+  running() { shelf | awk '$2 == "running" || $2 == "asking" { print $1 }' | xargs; }
+  counted() { shelf | awk '$2 == "running" { print $1 }' | xargs; }
   of() { shelf | awk -v id="$1" '$1 == id { print $'"$2"' }'; }
   runners 0
   in_repo task new "Work one" "work 3" --agent "$fake/codex" >/dev/null && in_repo task new "Asks" "turn" --agent "$fake/codex" >/dev/null || { echo "shelf_runners line $LINENO"; return 1; }
@@ -978,7 +982,7 @@ for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (
   local seen="" most=0 now t
   for _ in $(seq 400); do
     now="$(running)"
-    (( $(wc -w <<<"$now") > most )) && most=$(wc -w <<<"$now")
+    (( $(wc -w <<<"$(counted)") > most )) && most=$(wc -w <<<"$(counted)")
     for t in $now; do [[ " $seen " == *" $t "* ]] || seen="$seen $t"; done
     [[ "$(of $(tid 6) 2)" == stopped:* && "$(of $(tid 5) 2)" == stopped:* ]] && break
     sleep 0.1
@@ -986,16 +990,15 @@ for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (
   check test "$most" -le 3 || { echo "shelf_runners: $most ran at once"; return 1; }
   check test "${seen# }" == "$(tid 1) $(tid 2) $(tid 4) $(tid 5) $(tid 6)" || { echo "shelf_runners: they started as $seen"; shelf; return 1; }
   check test "$(of $(tid 1) 2)" == stopped:finished || { shelf; return 1; }
-  check test "$(of $(tid 2) 2)" == stopped:needs-you || { echo "shelf_runners: the task that asked didn't stop as needs you"; shelf; return 1; }
+  check test "$(of $(tid 2) 2)" == asking || { echo "shelf_runners: the task that asked doesn't wait with its dialog open"; shelf; return 1; }
   check test "$(of $(tid 6) 2)" == stopped:finished || { shelf; return 1; }
   check test "$(of $(tid 3) 2)" == waiting || { echo "shelf_runners: the blocked task ran"; shelf; return 1; }
   local asks sid; asks="$(of $(tid 2) 3)" sid="$(of $(tid 1) 4)"
   [[ "$sid" =~ ^[0-9a-f-]{36}$ && "$(kanna read "$(of $(tid 1) 3)")" == *$'\n'"session $sid"$'\n'* ]] || { echo "shelf_runners: $(sid 1)'s session isn't the one it started ($sid)"; kanna read "$(of $(tid 1) 3)"; return 1; }
-  sid="$(of $(tid 2) 4)"
-  [[ "$sid" =~ ^[0-9a-f-]{36}$ ]] && unwrapped "$asks" "To continue this session, run: codex resume $sid" || { echo "shelf_runners: the session codex said as it quit wasn't recorded ($sid)"; shelf; kanna read "$asks"; return 1; }
-  check is "$asks" state exited || { echo "shelf_runners: the stopped agent still runs"; return 1; }
-  in_repo task list | placed | grep -qE '^'"$(sid 2)"' +Asks +Shelf +stopped( +codex)?$' || { echo "shelf_runners: task list shows how far a Shelf task got"; in_repo task list; return 1; }
-  raw '{"id":1,"cmd":"tasks","args":{"action":"events","task":"'"$(tid 2)"'"}}' | grep -q '"why": *"needs-you"' || { echo "shelf_runners: why $(sid 2) stopped isn't in its events"; return 1; }
+  local pid; pid="$(pane "$asks" pid)"
+  check is "$asks" state running && shows "$asks" "Would you like to run the following command?" || { echo "shelf_runners: the asking agent isn't waiting at its dialog"; kanna read "$asks"; return 1; }
+  in_repo task list | placed | grep -qE '^'"$(sid 2)"' +Asks +Shelf +needs you: asked for permission( +codex)?$' || { echo "shelf_runners: task list doesn't say the task asks"; in_repo task list; return 1; }
+  raw '{"id":1,"cmd":"tasks","args":{"action":"events","task":"'"$(tid 2)"'"}}' | grep -q '"asked"' || { echo "shelf_runners: that $(sid 2) asked isn't in its events"; return 1; }
   local opened w; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "shelf_runners line $LINENO: $opened"; return 1; }
   w="${BASH_REMATCH[1]}"
   desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$w\"}}" | field "$1"; }
@@ -1006,10 +1009,10 @@ for t in tasks: print(t["id"], "running" if t.get("running") else "stopped:" + (
   check wait_for 10 eval '[[ "$(of $(tid 3) 2)" != waiting ]]' || { echo "shelf_runners: the blocked task didn't run once it was free"; shelf; return 1; }
   [[ "$(kanna task pick $(tid 2))" == "moved $(sid 2) to the Desk: "* ]] || { echo "shelf_runners: the stopped task didn't move to the Shelf"; return 1; }
   check is Asks id "$asks" || { echo "shelf_runners: the started task's pane should keep its ID"; return 1; }
-  check wait_for 10 shows "$asks" "resumed $sid" || { echo "shelf_runners: the stopped task didn't resume its session on the Shelf"; kanna read "$asks"; return 1; }
-  unwrapped "$asks" "args: resume $sid --remote unix://" || { kanna read "$asks"; return 1; }
+  check is "$asks" pid "$pid" && shows "$asks" "Would you like to run the following command?" || { echo "shelf_runners: the asking task didn't move to the Desk as it was, asking"; kanna read "$asks"; return 1; }
+  kanna send-key "$asks" return >/dev/null || { echo "shelf_runners line $LINENO"; return 1; }
   sleep 6
-  check is "$asks" state running || { echo "shelf_runners: a task on the Shelf was stopped"; return 1; }
+  check is "$asks" state running || { echo "shelf_runners: a task on the Desk was stopped"; return 1; }
   [[ "$(kanna task shelve "$asks")" == *"to the Shelf as $(sid 2)"* ]] || { echo "shelf_runners: the resumed task didn't move back to the Shelf"; return 1; }
   check wait_for 15 eval '[[ "$(of $(tid 2) 2)" == stopped:finished ]]' || { echo "shelf_runners: a task moved to the Shelf idle didn't stop"; shelf; return 1; }
   runners 0
@@ -1083,7 +1086,7 @@ print(len(w["tabs"]), w.get("focused"), w.get("zoomed"))' "$presenter"; }
   seen="" most=0
   for _ in $(seq 900); do
     now="$(running)"
-    (( $(wc -w <<<"$now") > most )) && most=$(wc -w <<<"$now")
+    (( $(wc -w <<<"$(counted)") > most )) && most=$(wc -w <<<"$(counted)")
     for t in $now; do [[ " $seen " == *" $t "* ]] || seen="$seen $t"; done
     [[ "$(of $(tid 12) 2)" == stopped:* ]] && break
     sleep 0.1
@@ -1132,7 +1135,7 @@ print(" ".join(p["command"] for e in json.load(sys.stdin)["events"] if e["what"]
   seen="" most=0
   for _ in $(seq 600); do
     now="$(running)"
-    (( $(wc -w <<<"$now") > most )) && most=$(wc -w <<<"$now")
+    (( $(wc -w <<<"$(counted)") > most )) && most=$(wc -w <<<"$(counted)")
     for t in $now; do [[ " $seen " == *" $t "* ]] || seen="$seen $t"; done
     [[ "$(of $(tid 18) 2)" == stopped:* ]] && break
     sleep 0.1

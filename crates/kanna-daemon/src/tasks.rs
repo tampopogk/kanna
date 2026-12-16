@@ -11,7 +11,7 @@ use crate::Event;
 use kanna_mux::json::{json, num, opt, string, Map, Value};
 use kanna_detect::exits::Watch;
 use kanna_detect::program::Process;
-use kanna_detect::{Quit, Status, Turn};
+use kanna_detect::{Asking, Quit, Status, Turn};
 use kanna_mux::{project, CoreHandle, KmuxError, Pane, PaneState, Responder, TaskBook, WeakCore, MAC_APP, TASKS_PER_PROJECT};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -70,6 +70,41 @@ pub struct Entry {
     pub claim: Option<String>,
     pub queued: Option<String>,
     pub merge_failed: Option<Value>,
+    /// What its agent asked when Kanna hung it up without an answer, kept until it next starts.
+    pub asked: Option<Ask>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ask {
+    pub kind: String,
+    pub what: Option<String>,
+}
+
+const SHOWN_ASKED: usize = 80;
+
+impl Ask {
+    fn to_value(&self) -> Value {
+        json!({ "kind": self.kind, "what": opt(self.what.as_deref()) })
+    }
+
+    fn from_value(value: Option<&Value>) -> Option<Ask> {
+        let value = value.filter(|v| v.is_object())?;
+        Some(Ask { kind: string(value, "kind").unwrap_or("permission").to_string(), what: string(value, "what").map(String::from) })
+    }
+
+    pub fn reported(kind: Option<&str>, message: Option<&str>) -> Ask {
+        let what = message.map(|m| m.chars().filter(|c| !c.is_control() || *c == '\n').collect::<String>()).map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        Ask { kind: kind.unwrap_or("permission").to_string(), what }
+    }
+
+    fn note(&self) -> String {
+        let (waiting, unanswered) = match self.kind.as_str() {
+            "permission" => ("to answer a permission prompt", "nobody approved or refused your last tool call, and it didn't run. The user can answer now: make the call again"),
+            "question" => ("to answer your question", "nobody has answered it yet. Ask it again"),
+            _ => ("to answer you", "nobody has answered you yet. Ask again"),
+        };
+        format!("[message from {KANNA}] Kanna stopped you on the Shelf while you were waiting for the user {waiting}. It quit you without answering: {unanswered}.")
+    }
 }
 
 impl Entry {
@@ -95,6 +130,7 @@ impl Entry {
             "conflict": self.conflict.as_ref().map_or(Value::Null, Conflict::to_value),
             "queued": opt(self.queued.as_deref()),
             "mergeFailed": self.merge_failed.clone().unwrap_or(Value::Null),
+            "asked": self.asked.as_ref().map_or(Value::Null, Ask::to_value),
         })
     }
 
@@ -127,6 +163,7 @@ impl Entry {
                 "claim": opt(self.claim.as_deref()),
                 "queued": opt(self.queued.as_deref()),
                 "mergeFailed": self.merge_failed.clone().unwrap_or(Value::Null),
+                "asked": self.asked.as_ref().map_or(Value::Null, Ask::to_value),
             }),
         }
     }
@@ -159,6 +196,7 @@ impl Entry {
             claim: text("claim"),
             queued: text("queued"),
             merge_failed: row.doc.get("mergeFailed").filter(|v| v.is_object()).cloned(),
+            asked: Ask::from_value(row.doc.get("asked")),
         }
     }
 
@@ -176,10 +214,13 @@ impl Entry {
         };
         let Some(agent) = agent else { return first(command) };
         match (&self.session, session.zip(agent.named)) {
-            (Some(resume), _) => match agent.named {
-                Some(flag) => format!("{command} {} {} || {}", agent.resume, quote(resume), first(format!("{command} {flag} {}", quote(resume)))),
-                None => format!("{command} {} {}", agent.resume, quote(resume)),
-            },
+            (Some(resume), _) => {
+                let note = self.asked.as_ref().filter(|_| asking_of(&self.agent) == Some(Asking::Tell)).map_or(String::new(), |asked| format!(" {}", quote(&asked.note())));
+                match agent.named {
+                    Some(flag) => format!("{command} {} {}{note} || {}", agent.resume, quote(resume), first(format!("{command} {flag} {}", quote(resume)))),
+                    None => format!("{command} {} {}{note}", agent.resume, quote(resume)),
+                }
+            }
             (None, Some((new, flag))) => first(format!("{command} {flag} {new}")),
             (None, None) => first(command),
         }
@@ -335,6 +376,24 @@ pub fn machine_runners(mine: &Path) -> usize {
 pub fn runners(files: &[PathBuf]) -> usize {
     let Some((mine, repos)) = files.split_last() else { return RUNNERS };
     repos.iter().filter_map(|file| runners_in(file)).fold(machine_runners(mine), usize::min)
+}
+
+const WAITING: usize = 8;
+
+const WAITING_MAX: usize = 50;
+
+fn asking_in(file: &Path) -> Option<usize> {
+    let read = |value: &Value| value.as_u64().map(|n| n as usize).filter(|n| *n <= WAITING_MAX);
+    configured(&[file.to_path_buf()], "shelf", "asking", read, "a number of agents from 0 to 50")
+}
+
+pub fn machine_asking(mine: &Path) -> usize {
+    asking_in(mine).unwrap_or(WAITING)
+}
+
+pub fn asking_cap(files: &[PathBuf]) -> usize {
+    let Some((mine, repos)) = files.split_last() else { return WAITING };
+    repos.iter().filter_map(|file| asking_in(file)).fold(machine_asking(mine), usize::min)
 }
 
 pub fn scripts(files: &[PathBuf]) -> Scripts {
@@ -503,6 +562,14 @@ pub fn cli_path() -> String {
 
 fn cli() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(|dir| dir.join("kanna")).filter(|cli| cli.is_file())
+}
+
+fn sent_asks(events: &[db::Logged]) -> Vec<Value> {
+    events.iter().filter(|logged| logged.what == "asked" || logged.what == "told").map(|logged| json!({ "at": num(logged.at), "what": logged.what, "kind": opt(string(&logged.doc, "kind")), "asked": opt(string(&logged.doc, "what")) })).collect()
+}
+
+fn asking_of(agent: &str) -> Option<Asking> {
+    kanna_detect::program::known_agent(program(agent)).and_then(Quit::of).and_then(|quit| quit.asking)
 }
 
 fn program(agent: &str) -> &str {
@@ -1060,6 +1127,8 @@ pub struct Tasks {
     pub age: RefCell<Option<Box<dyn Fn(&str) -> Option<Duration>>>>,
     pub permissions: RefCell<Option<Box<dyn Fn(&str) -> Option<&'static str>>>>,
     pub line_mode: RefCell<Option<Box<dyn Fn(&str) -> bool>>>,
+    pub asking_now: RefCell<Option<Box<dyn Fn(&str) -> Option<Ask>>>>,
+    waiting_on_you: RefCell<HashMap<String, Instant>>,
     pub background: RefCell<Option<Box<dyn Fn(&str) -> Option<Vec<Process>>>>>,
     pub exits: RefCell<Option<Box<dyn Watch>>>,
     watched: RefCell<HashMap<String, Vec<Process>>>,
@@ -1263,6 +1332,8 @@ impl Tasks {
             channel: RefCell::default(),
             permissions: RefCell::default(),
             line_mode: RefCell::default(),
+            asking_now: RefCell::default(),
+            waiting_on_you: RefCell::default(),
             background: RefCell::default(),
             exits: RefCell::default(),
             watched: RefCell::default(),
@@ -1543,6 +1614,10 @@ impl Tasks {
             value["queue"] = self.queue_info(entry);
         }
         value["holding"] = self.holding_of(entry).unwrap_or(Value::Null);
+        if entry.asked.is_none() && running {
+            let live = entry.held.as_deref().and_then(|pane| self.asking_now.borrow().as_ref().and_then(|asking| asking(pane)));
+            value["asked"] = live.map_or(Value::Null, |asked| asked.to_value());
+        }
         value
     }
 
@@ -2165,9 +2240,22 @@ impl Tasks {
     }
 
     fn started_again(&self, pane: &str) {
+        self.asked_again(pane);
         if let (Some(id), Some(on_start)) = (self.task_of(pane), self.on_start.borrow().as_ref()) {
             on_start(&id);
         }
+    }
+
+    fn asked_again(&self, pane: &str) {
+        let Some(id) = self.task_of(pane) else { return };
+        let Some(asked) = self.known(&id).and_then(|e| e.asked) else { return };
+        let how = if self.known(&id).is_some_and(|e| asking_of(&e.agent) == Some(Asking::Tell)) { "told" } else { "asks again" };
+        let change = Change::new("told").by(Some("daemon")).with("how", json!(how)).with("kind", json!(asked.kind)).with("what", opt(asked.what.as_deref()));
+        let Some(entry) = self.alter(&id, change, |e| e.asked = None) else { return };
+        if let Some(core) = self.core.upgrade() {
+            core.set_command(pane, entry.command(None));
+        }
+        self.changed();
     }
 
     pub fn task_of(&self, pane: &str) -> Option<String> {
@@ -2205,6 +2293,7 @@ impl Tasks {
         self.turns.borrow_mut().remove(pane);
         self.ready.borrow_mut().remove(pane);
         self.warned.borrow_mut().remove(pane);
+        self.waiting_on_you.borrow_mut().remove(pane);
         let quitting = self.quitting.borrow_mut().remove(pane);
         if let Some(quitting) = quitting {
             return self.quitted(pane, quitting.quit, quitting.then);
@@ -2284,6 +2373,10 @@ impl Tasks {
             if let Some((_, at)) = self.quitting.borrow_mut().get_mut(pane).and_then(|q| q.rest.as_mut()) {
                 *at = now;
             }
+        }
+        if let Some(status) = status.filter(|s| *s != Status::NeedsYou && !self.ending(pane)) {
+            self.waiting_on_you.borrow_mut().remove(pane);
+            self.answered(pane, status);
         }
         self.find_session(pane);
         self.saw_status(pane, status);
@@ -2412,6 +2505,7 @@ impl Tasks {
         let now = Instant::now();
         let core = self.core.upgrade()?;
         let running = self.running_on_shelf(&core);
+        self.waiting_on_you.borrow_mut().retain(|pane, _| running.iter().any(|(p, _)| p == pane));
         {
             let mut turns = self.turns.borrow_mut();
             let quitting = self.quitting.borrow();
@@ -2494,6 +2588,13 @@ impl Tasks {
                 self.turns.borrow_mut().insert(pane, Turn::default());
                 continue;
             }
+            if why == Status::NeedsYou {
+                if !self.waiting_on_you.borrow().contains_key(&pane) {
+                    self.wait_on_you(&pane, entry, now);
+                }
+                continue;
+            }
+            self.waiting_on_you.borrow_mut().remove(&pane);
             self.quit(&pane, entry, why);
         }
         if self.fill_at.get().is_some_and(|at| at <= now) {
@@ -2695,8 +2796,9 @@ impl Tasks {
         let quit = known.and_then(Quit::of);
         let keys = quit.as_ref().map_or(vec![], |q| q.keys.clone());
         let agent = known.unwrap_or(program(agent)).to_string();
-        let none = keys.is_empty();
         let status = core.pane(pane).and_then(|p| p.status).as_deref().and_then(Status::parse);
+        let asking = quit.as_ref().and_then(|q| q.asking).filter(|_| status == Some(Status::NeedsYou));
+        let none = keys.is_empty() || asking.is_some();
         let exit = quit.as_ref().and_then(|q| q.exit.as_ref()).filter(|_| !none).map(|exit| exit.text.clone());
         let rest = quit.as_ref().and_then(|q| q.rest.clone()).filter(|_| exit.is_some() && matches!(status, Some(Status::Working | Status::NeedsYou)));
         let exit = exit.filter(|_| status == Some(Status::Idle));
@@ -2706,6 +2808,11 @@ impl Tasks {
         let resting = rest.is_some();
         let rest = rest.map(|key| (key, now));
         self.quitting.borrow_mut().insert(pane.to_string(), Quitting { agent: agent.clone(), by: now + QUIT_WAIT, quit, hung_up: none, fallback, rest, look, looked_by: now + LOOK_WAIT, keys, next: None, then });
+        if asking.is_some() {
+            log!("kanna-daemon: {agent} in {pane} is asking, and any key would answer it, so it's hung up");
+            self.keep_asked(pane);
+            return core.end(pane, |_| {});
+        }
         if none {
             log!("kanna-daemon: {agent} in {pane} has no quit keys, so it's hung up");
             return core.end(pane, |_| {});
@@ -2715,6 +2822,55 @@ impl Tasks {
             None if resting => self.rest(pane),
             None => self.press(pane),
         }
+    }
+
+    fn wait_on_you(self: &Rc<Self>, pane: &str, entry: &Entry, now: Instant) {
+        if self.ending(pane) {
+            return;
+        }
+        self.waiting_on_you.borrow_mut().insert(pane.to_string(), now);
+        log!("kanna-daemon: {}'s agent {pane} is asking, so it waits with its dialog open and its runner goes to the next task", entry.id);
+        self.keep_asked(pane);
+        self.refill();
+        self.changed();
+        self.over_asking_cap(&entry.repo);
+    }
+
+    fn over_asking_cap(self: &Rc<Self>, repo: &str) {
+        let waiting: Vec<(Instant, String, Entry)> = self.waiting_on_you.borrow().iter().filter_map(|(pane, since)| self.pane_entry(pane).filter(|e| asking_of(&e.agent).is_some()).map(|e| (*since, pane.clone(), e))).collect();
+        let machine = machine_asking(&my_config());
+        let here = asking_cap(&config_files(Path::new(repo)));
+        let in_repo: Vec<&(Instant, String, Entry)> = waiting.iter().filter(|(_, _, e)| e.repo == repo).collect();
+        let longest = |among: Vec<&(Instant, String, Entry)>| among.into_iter().min_by_key(|(since, _, _)| *since).map(|(_, pane, entry)| (pane.clone(), entry.clone()));
+        let (over, cap) = if in_repo.len() > here {
+            (longest(in_repo), here)
+        } else if waiting.len() > machine {
+            (longest(waiting.iter().collect()), machine)
+        } else {
+            return;
+        };
+        let Some((pane, entry)) = over else { return };
+        log!("kanna-daemon: {}'s agent {pane} has waited longest of the agents asking past shelf.asking ({cap}), so it's stopped without an answer and asks again when it's started", entry.id);
+        self.waiting_on_you.borrow_mut().remove(&pane);
+        self.quit(&pane, &entry, Status::NeedsYou);
+    }
+
+    fn answered(&self, pane: &str, status: Status) {
+        let Some(id) = self.task_of(pane) else { return };
+        if self.known(&id).is_none_or(|e| e.asked.is_none()) {
+            return;
+        }
+        let how = if status == Status::Working { "answered" } else { "dismissed" };
+        log!("kanna-daemon: {id}'s agent {pane} was {how}, so it's a runner again until its turn ends");
+        self.alter(&id, Change::new("answered").by(Some("daemon")).with("how", json!(how)), |e| e.asked = None);
+        self.changed();
+    }
+
+    fn keep_asked(&self, pane: &str) {
+        let Some(id) = self.task_of(pane) else { return };
+        let asked = self.asking_now.borrow().as_ref().and_then(|asking| asking(pane)).unwrap_or_else(|| Ask::reported(None, None));
+        let change = Change::new("asked").by(Some("daemon")).with("kind", json!(asked.kind)).with("what", opt(asked.what.as_deref()));
+        self.alter(&id, change, |e| e.asked = Some(asked.clone()));
     }
 
     fn rest(self: &Rc<Self>, pane: &str) {
@@ -2862,7 +3018,7 @@ impl Tasks {
         if entry.session.is_none() {
             entry.session = session;
         }
-        let change = Change::new("stopped").by(Some("daemon")).with("why", json!(why)).with("session", opt(entry.session.as_deref()));
+        let change = Change::new("stopped").by(Some("daemon")).with("why", json!(why)).with("session", opt(entry.session.as_deref())).with("asked", entry.asked.as_ref().map_or(Value::Null, Ask::to_value));
         let _ = self.store(&entry, Place::Shelf, Some(pane), Some(change));
         if let Some(found) = self.entries.borrow_mut().iter_mut().find(|e| e.id == entry.id) {
             *found = entry;
@@ -2886,7 +3042,8 @@ impl Tasks {
         self.refused.borrow_mut().retain(|_, until| *until > now);
         let heard = self.heard_from_all(&machines);
         let total = machine_runners(&my_config());
-        let taken: Vec<&str> = entries.iter().filter(|e| starting.contains(&e.id) || e.held.as_deref().is_some_and(|pane| alive(core, pane))).map(|e| e.repo.as_str()).chain(asking.iter().map(|(repo, _)| repo.as_str())).collect();
+        let waiting_on_you = self.waiting_on_you.borrow().keys().cloned().collect::<HashSet<String>>();
+        let taken: Vec<&str> = entries.iter().filter(|e| starting.contains(&e.id) || e.held.as_deref().is_some_and(|pane| alive(core, pane) && !waiting_on_you.contains(pane))).map(|e| e.repo.as_str()).chain(asking.iter().map(|(repo, _)| repo.as_str())).collect();
         let mut busy = taken.len() + self.hosted_workers();
         let mut limits: HashMap<String, (usize, usize)> = HashMap::new();
         let mut queue: Vec<(Hlc, String, Candidate)> = Vec::new();
@@ -2969,7 +3126,7 @@ impl Tasks {
         let mail: HashSet<String> = self.waiting.borrow().iter().map(|m| m.recipient.clone()).collect();
         let lost = |e: &Entry| e.stopped.is_none() && e.held.as_deref().is_some_and(|pane| core.pane(pane).is_some_and(|p| p.lost()));
         let resumed = mine.iter().filter(|e| lost(e) && e.queued.is_none() && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Resume((*e).clone())));
-        let woken = mine.iter().filter(|e| !lost(e) && e.queued.is_none() && mail.contains(&e.id) && messages::AGENTS.contains(&program(&e.agent)) && (e.folder.is_some() || e.held.is_some()) && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| alive(core, pane) || self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Wake((*e).clone())));
+        let woken = mine.iter().filter(|e| !lost(e) && e.queued.is_none() && e.asked.is_none() && mail.contains(&e.id) && messages::AGENTS.contains(&program(&e.agent)) && (e.folder.is_some() || e.held.is_some()) && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| alive(core, pane) || self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Wake((*e).clone())));
         let new = mine
             .iter()
             .filter(|e| e.folder.is_none() && e.held.is_none() && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && self.waits(e).is_empty() && allowed(&e.on, &machines.me.name) && !self.ambiguous(&e.id) && self.conflicted(e).is_none())
@@ -4872,8 +5029,10 @@ impl Tasks {
                 if let Some(last) = last {
                     tasks.stopped_at(&pane, last);
                 }
-                let session = tasks.pane_entry(&pane).and_then(|e| e.session);
-                let change = Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref()));
+                let stopped = tasks.pane_entry(&pane);
+                let session = stopped.as_ref().and_then(|e| e.session.clone());
+                let asked = stopped.and_then(|e| e.asked).map_or(Value::Null, |asked| asked.to_value());
+                let change = Change::new("stopped").by(by.as_deref()).with("session", opt(session.as_deref())).with("asked", asked);
                 tasks.note(&pane, if yielded { change.with("why", json!(YIELDED)) } else { change });
                 if let (Some(id), Some(on_stop)) = (tasks.task_of(&pane), tasks.on_stop.borrow().as_ref()) {
                     on_stop(&id);
@@ -5928,7 +6087,9 @@ impl Tasks {
                 json!({ "at": num(logged.at), "event": string(&logged.doc, "event"), "delivered": message.and_then(|m| m.delivered).map(num), "text": message.map(|m| m.text.as_str()) })
             })
             .collect();
-        Ok(Map::from_iter([("task".to_string(), json!(self.short(&id))), ("hears".to_string(), json!(entry.hears.names())), ("sent".to_string(), Value::Array(sent))]))
+        let asked = sent_asks(&self.db.events(&id).map_err(failed)?);
+        let open = self.core.upgrade().zip(self.pane_of(&id)).is_some_and(|(core, pane)| alive(&core, &pane));
+        Ok(Map::from_iter([("task".to_string(), json!(self.short(&id))), ("hears".to_string(), json!(entry.hears.names())), ("sent".to_string(), Value::Array(sent)), ("asked".to_string(), Value::Array(asked)), ("asking".to_string(), entry.asked.as_ref().map_or(Value::Null, Ask::to_value)), ("open".to_string(), json!(open))]))
     }
 
     fn watch(&self) {
@@ -6882,7 +7043,7 @@ esac"#, protocol.display()));
 
     #[test]
     fn entries_round_trip_through_the_db() {
-        let entry = Entry { notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
+        let entry = Entry { asked: Some(Ask { kind: "question".into(), what: Some("Which?".into()) }), notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
         assert_eq!(Entry::from_row(&entry.row(Place::Shelf, Some("p3"))), entry);
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).held, None, "a task on the Shelf isn't held");
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).stopped, None, "nor stopped by the Shelf");
@@ -7203,8 +7364,9 @@ esac"#, protocol.display()));
         let new_with_mail = task("task-new-with-mail", 4.0, None);
         let stopped_new = task("task-stopped-new", 5.0, Some("/r/5"));
         let new_new = task("task-new-new", 6.0, None);
-        let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited];
-        for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old")] {
+        let stopped_asking = Entry { asked: Some(Ask::reported(Some("permission"), None)), ..task("task-stopped-asking", 0.1, Some("/r/11")) };
+        let mine = [&new_new, &stopped_new, &running, &new_with_mail, &quiet, &stopped_old, &new_old, &lost, &stopped_by_you, &agent_exited, &stopped_asking];
+        for (id, recipient) in [(1, "task-stopped-new"), (2, "task-running"), (3, "task-new-with-mail"), (4, "task-stopped-old"), (6, "task-stopped-asking")] {
             tasks.waiting.borrow_mut().push(Message { id, recipient: recipient.into(), repo: "/r".into(), sender: "user".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         }
         let handle = tasks.core.upgrade().unwrap();
@@ -7221,7 +7383,7 @@ esac"#, protocol.display()));
         tasks.waiting.borrow_mut().push(Message { id: 5, recipient: "task-quiet".into(), repo: "/r".into(), sender: "task-other".into(), at: 0.0, delivered: None, text: "hello".into(), mode: None, comment: None, held: None, origin: None, remote: None });
         assert!(!tasks.told_by_you(&wake("task-quiet")), "a task's message takes its turn");
         assert!(!tasks.told_by_you(&Candidate::Here(task("task-new-old", 0.0, None))));
-        assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you or exited task isn't in it");
+        assert_eq!(queue, ["wake task-stopped-old", "resume task-lost", "start task-new-old", "start task-new-with-mail", "wake task-stopped-new", "start task-new-new"], "one queue by age, a task's mail doesn't move it up, a task whose agent ended with the keeper takes its turn, and a running, quiet stopped, stopped-by-you, exited or stopped-while-asking task isn't in it");
         fs::remove_dir_all(&state).unwrap();
     }
 
@@ -8459,6 +8621,7 @@ esac"#, protocol.display()));
         typed: RefCell<Vec<String>>,
         hung_up: RefCell<Vec<String>>,
         screens: RefCell<HashMap<String, String>>,
+        dialogs: RefCell<Vec<String>>,
     }
 
     const SAID: &str = "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b";
@@ -8490,6 +8653,9 @@ esac"#, protocol.display()));
         }
         fn paste(&self, pane: &Pane, text: &str, done: Responder) {
             self.typed.borrow_mut().push(format!("{}: paste {text}", pane.id));
+            if pane.status.as_deref() == Some("needs-you") {
+                self.dialogs.borrow_mut().push(format!("{}: rejected by {text}", pane.id));
+            }
             let shown = if self.draft.get() { format!("\n\n› my draft{text}\n\n") } else { format!("\n\n› {text}\n\n") };
             let rule = "─".repeat(20);
             let shown = if program(pane.command.as_deref().unwrap_or_default()) == "claude" { shown.replace("\n\n› ", &format!("{rule}\n❯ ")).replace("\n\n", &format!("\n{rule}\n")) } else { shown };
@@ -8498,6 +8664,9 @@ esac"#, protocol.display()));
         }
         fn send_keys(&self, pane: &Pane, keys: Vec<String>, done: Responder) {
             self.typed.borrow_mut().push(format!("{}: {}", pane.id, keys.join(" ")));
+            if pane.status.as_deref() == Some("needs-you") {
+                self.dialogs.borrow_mut().push(format!("{}: rejected by {}", pane.id, keys.join(" ")));
+            }
             done.reply(Ok(Map::new()));
             let program = program(pane.command.as_deref().unwrap_or_default()).to_string();
             let presses = self.typed.borrow().iter().filter(|k| k.starts_with(&format!("{}: ctrl+c", pane.id))).count();
@@ -8520,6 +8689,9 @@ esac"#, protocol.display()));
         }
         fn end(&self, pane: &Pane) {
             self.hung_up.borrow_mut().push(pane.id.clone());
+            if pane.status.as_deref() == Some("needs-you") {
+                self.dialogs.borrow_mut().push(format!("{}: unanswered", pane.id));
+            }
             self.exit(pane);
         }
         fn read(&self, pane: &Pane, _: Option<usize>) -> Result<String, KmuxError> {
@@ -9124,27 +9296,162 @@ esac"#, protocol.display()));
     }
 
     #[test]
-    fn an_agent_at_work_or_asking_is_brought_to_rest_with_esc_and_then_told_to_exit() {
-        for status in ["working", "needs-you"] {
-            let t = Stopping::new(status);
-            let (pane, entry) = t.agent_with("codex", Place::Shelf, None);
-            t.status(&pane, status);
-            t.answer(|tasks, responder| tasks.stop(&json!({ "task": entry.id }), responder)).unwrap();
-            assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: esc"), format!("{pane}: paste /exit"), format!("{pane}: return")], "{status}: /exit only once it's idle, so a dialog doesn't take it as its answer");
-            assert!(t.agents.hung_up.borrow().is_empty(), "{status}");
-            assert_eq!(t.session(&pane).as_deref(), Some(SAID), "{status}");
+    fn an_agent_at_work_is_brought_to_rest_with_esc_and_then_told_to_exit() {
+        let t = Stopping::new("working");
+        let (pane, entry) = t.agent_with("codex", Place::Shelf, None);
+        t.status(&pane, "working");
+        t.answer(|tasks, responder| tasks.stop(&json!({ "task": entry.id }), responder)).unwrap();
+        assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: esc"), format!("{pane}: paste /exit"), format!("{pane}: return")], "/exit only once it's idle");
+        assert!(t.agents.hung_up.borrow().is_empty());
+        assert_eq!(t.session(&pane).as_deref(), Some(SAID));
+    }
+
+    fn asks(t: &Stopping, what: Option<&'static str>) {
+        *t.tasks.asking_now.borrow_mut() = Some(Box::new(move |_| Some(Ask::reported(Some("permission"), what))));
+    }
+
+    #[test]
+    fn a_runner_hangs_up_claude_or_codex_while_it_asks_and_answers_nothing() {
+        for agent in ["claude", "codex"] {
+            let t = Stopping::new(&format!("asks-{agent}"));
+            let (pane, entry) = t.agent(agent, Place::Shelf);
+            t.status(&pane, "needs-you");
+            asks(&t, Some("approve Bash: rm -f x/*"));
+            t.tasks.quit(&pane, &entry, Status::NeedsYou);
+            t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
+            assert!(t.agents.typed.borrow().is_empty(), "{agent}: no esc, /exit or ctrl+c: each would answer the dialog");
+            assert_eq!(*t.agents.dialogs.borrow(), [format!("{pane}: unanswered")], "{agent}: hung up, so nobody refused it");
+            let stopped = t.tasks.pane_entry(&pane).unwrap();
+            assert_eq!(stopped.stopped.as_deref(), Some("needs-you"));
+            assert_eq!(stopped.asked, Some(Ask { kind: "permission".into(), what: Some("approve Bash: rm -f x/*".into()) }), "{agent}: what it asked is kept");
+            assert_eq!(stopped.session.as_deref(), Some("given"), "{agent}: it resumes its session");
+            let events = t.tasks.db.events(&entry.id).unwrap();
+            let asked = events.iter().find(|e| e.what == "asked").expect("an asked event");
+            assert_eq!(string(&asked.doc, "what"), Some("approve Bash: rm -f x/*"));
+            let stop = events.iter().find(|e| e.what == "stopped").expect("a stopped event");
+            assert_eq!(string(&stop.doc, "why"), Some("needs-you"));
+            assert_eq!(stop.doc["asked"]["what"], "approve Bash: rm -f x/*", "{agent}: the stop says what it asked");
         }
     }
 
     #[test]
-    fn a_runner_brings_an_agent_that_needs_you_to_rest_before_it_exits() {
-        let t = Stopping::new("asks");
+    fn kanna_task_stop_hangs_up_an_agent_that_asks_too() {
+        let t = Stopping::new("stop-asking");
+        let (pane, entry) = t.agent("claude", Place::Desk);
+        t.status(&pane, "needs-you");
+        asks(&t, Some("answer: Which font?"));
+        t.answer(|tasks, responder| tasks.stop(&json!({ "task": entry.id }), responder)).unwrap();
+        assert!(t.agents.typed.borrow().is_empty());
+        assert_eq!(*t.agents.dialogs.borrow(), [format!("{pane}: unanswered")]);
+        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked).and_then(|a| a.what).as_deref(), Some("answer: Which font?"));
+    }
+
+    fn ends_asking(t: &Stopping, pane: &str) {
+        t.status(pane, "needs-you");
+        let mut turn = Turn::underway();
+        turn.see(Some(Status::Working), Instant::now());
+        turn.see(Some(Status::NeedsYou), Instant::now());
+        t.tasks.turns.borrow_mut().insert(pane.to_string(), turn);
+    }
+
+    #[test]
+    fn an_agent_that_asks_keeps_running_with_its_dialog_and_stops_counting_as_a_runner() {
+        for agent in ["claude", "codex", "opencode"] {
+            let t = Stopping::new(&format!("waits-{agent}"));
+            let (pane, entry) = t.agent(agent, Place::Shelf);
+            t.tasks.store(&Entry { held: Some(pane.clone()), ..entry.clone() }, Place::Shelf, Some(&pane), None).unwrap();
+            asks(&t, Some("approve Bash: rm -f x/*"));
+            ends_asking(&t, &pane);
+            t.tasks.tick();
+            t.tasks.tick();
+            assert!(alive(&t.core, &pane), "{agent}: it isn't stopped");
+            assert!(t.agents.typed.borrow().is_empty() && t.agents.hung_up.borrow().is_empty() && t.agents.dialogs.borrow().is_empty(), "{agent}: nothing typed, nothing hung up");
+            assert!(t.tasks.waiting_on_you.borrow().contains_key(&pane), "{agent}: it doesn't count as a runner");
+            assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked).and_then(|a| a.what).as_deref(), Some("approve Bash: rm -f x/*"), "{agent}: what it asks is on the task");
+            assert_eq!(t.tasks.db.events(&entry.id).unwrap().iter().filter(|e| e.what == "asked").count(), 1, "{agent}: said once");
+            assert_eq!(t.tasks.hearing(&json!({ "task": entry.id })).unwrap()["open"], json!(true), "{agent}: its dialog is open");
+            t.status(&pane, "working");
+            t.tasks.status(&pane, Some("working"), false);
+            assert!(!t.tasks.waiting_on_you.borrow().contains_key(&pane), "{agent}: answered, it's a runner again");
+            assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked), None, "{agent}: nothing to tell it");
+            let answered = t.tasks.db.events(&entry.id).unwrap().into_iter().find(|e| e.what == "answered").expect("an answered event");
+            assert_eq!(string(&answered.doc, "how"), Some("answered"));
+            assert!(t.agents.dialogs.borrow().is_empty(), "{agent}: never rejected");
+        }
+    }
+
+    #[test]
+    fn past_shelf_asking_the_agent_that_waited_longest_is_hung_up_unanswered() {
+        let t = Stopping::new("cap");
+        let repo = t.state.join("repo");
+        fs::create_dir_all(repo.join(".kanna")).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        let repo = repo.canonicalize().unwrap();
+        fs::write(repo.join(".kanna/config.json"), r#"{"shelf": {"asking": 1}}"#).unwrap();
+        asks(&t, Some("approve Bash: rm -f x/*"));
+        let mut panes = vec![];
+        for (n, agent) in ["claude", "opencode", "codex"].into_iter().enumerate() {
+            let opened = t.core.handle_blocking(json!({ "cmd": "open", "args": { "type": "term", "cmd": agent } }));
+            let pane = opened["pane"]["id"].as_str().unwrap().to_string();
+            t.settle(|| alive(&t.core, &pane));
+            let entry = Entry { id: format!("task-0000000{n}"), repo: repo.to_string_lossy().into_owned(), agent: agent.into(), session: Some("given".into()), folder: Some("/r".into()), held: Some(pane.clone()), ..Default::default() };
+            t.tasks.store(&entry, Place::Shelf, Some(&pane), None).unwrap();
+            t.tasks.entries.borrow_mut().push(entry);
+            ends_asking(&t, &pane);
+            t.tasks.tick();
+            panes.push(pane);
+        }
+        assert!(t.tasks.ending(&panes[0]));
+        let quitting = t.tasks.pane_entry(&panes[0]).unwrap();
+        t.tasks.wait_on_you(&panes[0], &quitting, Instant::now());
+        assert!(!t.tasks.waiting_on_you.borrow().contains_key(&panes[0]), "one being hung up doesn't wait again, whatever order a tick sees them in");
+        t.settle(|| !alive(&t.core, &panes[0]));
+        assert_eq!(*t.agents.dialogs.borrow(), [format!("{}: unanswered", panes[0])], "claude waited longest, so it's hung up, and its dialog isn't answered");
+        assert!(alive(&t.core, &panes[1]), "opencode has no fallback, so it isn't counted and keeps waiting");
+        assert!(alive(&t.core, &panes[2]), "codex is the one waiting now");
+        t.settle(|| t.tasks.entries.borrow()[0].stopped.is_some());
+        let first = t.tasks.entries.borrow()[0].clone();
+        assert_eq!(first.stopped.as_deref(), Some("needs-you"));
+        assert!(first.command(None).contains("Kanna stopped you"), "it's told when it's started again");
+    }
+
+    #[test]
+    fn claude_resumes_with_a_note_that_kanna_stopped_it_and_codex_asks_again_by_itself() {
+        let asked = Some(Ask::reported(Some("permission"), Some("approve Bash: rm -f x/*")));
+        let claude = Entry { id: "task-1".into(), repo: "/r".into(), agent: "/bin/claude".into(), session: Some("s1".into()), asked, ..Default::default() };
+        let command = claude.command_with(None, Prompts::Skip);
+        let (resume, fresh) = command.split_once(" || ").unwrap();
+        assert!(resume.starts_with("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume 's1' '[message from kanna] Kanna stopped you on the Shelf while you were waiting for the user to answer a permission prompt."), "{resume}");
+        assert!(resume.contains("nobody approved or refused your last tool call, and it didn'\\''t run"), "{resume}");
+        for said in ["rejected", "doesn't want", "interrupted by user", "rm -f"] {
+            assert!(!resume.contains(said), "never says the user refused, and doesn't hand its own words back: {said}");
+        }
+        assert!(!fresh.contains("Kanna stopped you"), "a session that won't resume starts fresh");
+        let question = Entry { asked: Some(Ask::reported(Some("question"), Some("answer: Which font?"))), ..claude.clone() };
+        assert!(question.command_with(None, Prompts::Skip).contains("to answer your question. It quit you without answering: nobody has answered it yet. Ask it again."));
+        assert!(!Entry { asked: None, ..claude.clone() }.command_with(None, Prompts::Skip).contains("Kanna stopped you"), "told once");
+        let codex = Entry { agent: "/bin/codex".into(), ..claude };
+        assert!(!codex.command_with(None, Prompts::Skip).contains("Kanna stopped you"), "codex shows its approval again on resume");
+    }
+
+    #[test]
+    fn what_an_agent_asked_is_dropped_once_it_starts_again_and_the_events_say_so() {
+        let t = Stopping::new("told");
         let (pane, entry) = t.agent("claude", Place::Shelf);
         t.status(&pane, "needs-you");
+        asks(&t, Some("approve Bash: rm -f x/*"));
         t.tasks.quit(&pane, &entry, Status::NeedsYou);
         t.settle(|| t.tasks.pane_entry(&pane).and_then(|e| e.stopped).is_some());
-        assert_eq!(*t.agents.typed.borrow(), [format!("{pane}: esc"), format!("{pane}: paste /exit"), format!("{pane}: return")]);
-        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("needs-you"));
+        assert!(t.tasks.again(&t.tasks.pane_entry(&pane).unwrap()).contains("Kanna stopped you"));
+        assert_eq!(t.tasks.hearing(&json!({ "task": entry.id })).unwrap()["open"], json!(false));
+        let message = t.tasks.queue_from(&entry.id, &entry.repo, "user", "hello", None, None).unwrap();
+        let state = t.tasks.message_state(&json!({ "message": message.id })).unwrap();
+        assert_eq!((&state["state"], &state["why"]), (&json!("stopped"), &json!("asking")), "its sender hears that no runner starts it");
+        t.tasks.started_again(&pane);
+        assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.asked), None);
+        let told = t.tasks.db.events(&entry.id).unwrap().into_iter().find(|e| e.what == "told").expect("a told event");
+        assert_eq!(string(&told.doc, "how"), Some("told"));
+        assert!(!t.core.pane(&pane).and_then(|p| p.command).unwrap_or_default().contains("Kanna stopped you"), "its next restart carries nothing");
     }
 
     #[test]

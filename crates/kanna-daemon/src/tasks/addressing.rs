@@ -173,6 +173,7 @@ impl Tasks {
         } else {
             match self.recipient_pane(&message, &self.planners()) {
                 None if message.recipient == PLANNER => say("no-planner", None),
+                None if self.known(&message.recipient).is_some_and(|e| e.asked.is_some()) => say("stopped", Some("asking".into())),
                 None => say("stopped", Some(if self.is_on_desk(&message.recipient) { "desk" } else { "shelf" }.into())),
                 Some(pane) => match self.warned.borrow().get(&pane).cloned() {
                     Some(why) => say("held", Some(why)),
