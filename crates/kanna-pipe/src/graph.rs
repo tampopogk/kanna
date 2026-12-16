@@ -74,6 +74,7 @@ pub fn who(stage: &Stage) -> String {
         }
         Kind::Ask { .. } => "you".into(),
         Kind::Merge(_) => "git".into(),
+        Kind::Settle { .. } => "the queue".into(),
     };
     match stage.on.as_deref().filter(|on| *on != "here") {
         Some(on) => format!("{what} · {on}"),
@@ -87,6 +88,7 @@ fn kind(stage: &Stage) -> &'static str {
         Kind::Run { .. } => "run",
         Kind::Ask { .. } => "ask",
         Kind::Merge(_) => "merge",
+        Kind::Settle { .. } => "settle",
     }
 }
 
