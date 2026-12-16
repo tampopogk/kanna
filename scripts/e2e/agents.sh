@@ -735,6 +735,7 @@ print(next((t.get("held") or t.get("pane") or "-" for t in l["shelf"] + l["desk"
   kanna send "$planner" "$fake/claude --dangerously-skip-permissions" >/dev/null || { echo "cross_project_messages line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }
   check wait_for 20 joined "$planner" "peer: \[message from $(sid 1) \"Asker\" in stays\] deploy before you open" || { echo "cross_project_messages: tabo's planner didn't get the message that waited for it, naming stays"; kanna read "$planner"; return 1; }
+  check wait_for 10 is "$planner" status working || { echo "cross_project_messages: tabo's planner didn't start a turn on the message that waited for it"; kanna status explain "$planner"; return 1; }
   check wait_for 10 is "$planner" status idle || { echo "cross_project_messages: tabo's planner didn't go back to its prompt"; kanna read "$planner"; return 1; }
   said="$(cd "$stays" && KANNA_TERMINAL="$aterm" kanna task send planner:tabo "deploy now" 2>&1)" || { echo "cross_project_messages: send to tabo's open planner: $said"; return 1; }
   [[ "$said" == "delivered: tabo's planner has read it" ]] || { echo "cross_project_messages: send to tabo's idle planner said: $said"; return 1; }
