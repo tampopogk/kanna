@@ -402,7 +402,9 @@ final class FlowTests: XCTestCase {
         see("no machine is connected")
         shot("demo")
         app.buttons["end-demo"].tap()
-        see("Pair with one of your machines")
+        XCTAssertTrue(app.buttons["scan"].waitForExistence(timeout: 15), "missing: the first screen's pairing button")
+        XCTAssertTrue(app.buttons["demo"].exists, "missing: the first screen's demo button")
+        XCTAssertFalse(app.buttons["chip"].exists)
     }
 
     func testAPhoneTooOldForItsMacSaysToUpdate() {

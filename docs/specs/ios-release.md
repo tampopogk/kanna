@@ -41,7 +41,7 @@ The phone has an app per channel, as the Mac does. `scripts/release-ios.sh` take
 - **The Worker** is `staging` or `production` in `crates/kanna-build/cloud.json` at the tag's commit, the file the Mac's builds read. An empty one leaves the app without the Kanna Cloud card: production's is empty until its Worker is deployed.
 - **Never submitted:** Kanna Staging is signed for development and has no App Store Connect record, so it can't go to TestFlight or the App Store.
 - **The build that soaks isn't the build submitted:** *Kanna* is archived from the candidate's commit at the promote, as the Mac's production build is ([release candidates §8](release-candidates.md#8-same-source-two-builds)).
-- **The demo:** *Try the demo* under *Scan the code* runs the app on a `Store` over `FixtureBackend`, kept beside the live one, which goes on unpaired. Every tab's chip reads *Demo*; its pop-over and the repo sheet end it. Nothing of the demo is kept. Tested by `testTheDemoRunsOnSampleDataAndEnds`.
+- **The demo:** *Try the demo*, the last button of the first screen (under *Scan the code*, or under *Pair with a code instead* in a build with Kanna Cloud, [cloud pairing §1](cloud-pairing.md#1-what-you-see)), runs the app on a `Store` over `FixtureBackend`, kept beside the live one, which goes on unpaired. Every tab's chip reads *Demo*; its pop-over and the repo sheet end it. Ending it returns to the first screen. Nothing of the demo is kept. Tested by `testTheDemoRunsOnSampleDataAndEnds`.
 
 ## 2. From v2 to v4
 
