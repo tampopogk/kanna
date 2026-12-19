@@ -35,7 +35,7 @@ Say back what you understood, in a few lines, before setting anything up.
 
 Make Shelf tasks with `kanna task new "NAME" "FIRST MESSAGE"`, as the `kanna-planning` skill says:
 
-- **The first task sets the project up** (scaffold, build, a test that runs), so the others build on it; say in the others' first messages that they come after it.
+- **The first task sets the project up** (scaffold, build, a test that runs), so the others build on it: make each of the others with `--after` it, since Shelf tasks start by themselves.
 - **Each first message stands alone:** what the project is (the sentence from step 1), what this task does, the decisions you made together, and how to know it's done.
 - **A handful, not everything:** the first working version. More come once it runs.
 
