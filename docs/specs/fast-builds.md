@@ -78,10 +78,11 @@ Biggest gain first. Each step is re-measured against §1 before the next.
 
 ## 4. Other machines
 
-Test shards on the Studio, an iMac and the R720 ([merge queue batches](merge-queue-batches.md)) start warm without a shared compile cache:
+Test shards on the Studio (arm64), the iMac `jeremys-imac` (x86_64, reached through the relay) and the R720 (Linux) ([merge queue batches](merge-queue-batches.md)) start warm without a shared compile cache:
 
 - **Same platform, no compile.** The queue builds the batch's tests once and packs them with `cargo nextest archive`; a shard on another arm64 Mac runs the archive (`cargo nextest run --archive-file`), with the checkout only for fixtures.
-- **Another platform compiles once.** The R720 (Linux) and an Intel iMac each keep one checkout and build folder per repo, started from their own seed, and build their own archive for the batch: step 1 makes that our changed crates only.
+- **Another platform compiles once.** The R720 and the iMac each keep one checkout and build folder per repo, started from their own seed, and build their own archive for the batch: step 1 makes that our changed crates only. An arm64 archive doesn't run on the iMac, and nothing built on it is shared with the arm64 Macs.
+- **Not measured: the iMac's build time.** Its shard is worth having only if compiling our changed crates there and running its tests beats the Mac-only tests' turn on the Studio; time it before the queue counts on it.
 - **Each machine has its own store,** keyed as today (rustc version, triple, profile, `Cargo.lock`), built by its first job after a lock change.
 - **Rejected for now: sccache on shared storage.** It needs hits across folders and paths first (§1: 0 of 11).
 
