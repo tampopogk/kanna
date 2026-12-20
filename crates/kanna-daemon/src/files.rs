@@ -378,7 +378,7 @@ fn work(id: String, doc: PathBuf, kind: Kind, diff: Option<String>, inbox: Recei
     let path = if kind == Kind::Threads { kanna_threads::store_path(&doc) } else { doc.clone() };
     let checks_base = diff.as_deref().is_some_and(|d| range(d).is_none());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event {
+        if let Some(event) = event.ok().filter(crate::fswatch::changed) {
             let _ = changes.send(Control::Changed(event.paths));
         }
     })

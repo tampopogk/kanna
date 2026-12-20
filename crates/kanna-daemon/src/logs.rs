@@ -196,7 +196,7 @@ fn work(id: String, folder: String, args: Vec<String>, mut tasks: Vec<TaskRef>, 
     let common = PathBuf::from(&log.common_dir);
     let _ = events.send(Event::Log { id: id.clone(), log: log.to_json() });
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event {
+        if let Some(event) = event.ok().filter(crate::fswatch::changed) {
             let _ = changes.send(Control::Changed(event.paths));
         }
     })
