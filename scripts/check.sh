@@ -14,7 +14,7 @@ usage: scripts/check.sh [--expect-fail] [--base COMMIT]
                  base with main)
 
 Runs scripts/build.sh (cargo build and the Swift app, so target/Kanna.app is
-there for scripts/e2e-kanna.sh), scripts/merge-test.sh (cargo test, every
+there for scripts/e2e-kanna.sh), scripts/merge-test.sh (cargo nextest, every
 crate, no fail-fast), then swift test. A failed build skips the tests.
 
 Prints one line per step, then what failed first: a `FAILED STEP: NAME` line
@@ -110,8 +110,23 @@ def compile_errors(lines):
 
 
 def cargo_failures(lines):
-    target, found, blocks = "", [], {}
+    status = re.compile(r"\s+([A-Z][A-Z0-9+ -]*?) \[[^\]]*\] (?:\(\s*\d+/\d+\) )?(\S+) (\S.*)$")
+    failing = re.compile(r"(FAIL|TIMEOUT|ABORT|SIG[A-Z0-9]+)\b")
+    target, found, blocks, ran = "", [], {}, {}
     for i, line in enumerate(lines):
+        test = status.match(line)
+        if test and failing.match(test.group(1)):
+            name = f"{test.group(2)} {test.group(3)}"
+            body = []
+            for l in lines[i + 1:]:
+                if status.match(l) or l.startswith("error: ") or l.startswith("\u2500\u2500\u2500\u2500"):
+                    break
+                body.append(l)
+            said = next((n for n, l in enumerate(body) if l.strip().startswith("stderr \u2500")), None)
+            detail = [l.strip() for l in (body[said + 1:] if said is not None else body) if l.strip() and "RUST_BACKTRACE" not in l and not l.strip().startswith(("stdout \u2500", "stderr \u2500"))]
+            if name not in ran or detail:
+                ran[name] = detail
+            continue
         running = re.match(r"\s+(Running|Doc-tests) (.*)", line)
         if running:
             crate = re.search(r"/deps/([A-Za-z0-9_]+)-[0-9a-f]+\)", running.group(2))
@@ -127,7 +142,7 @@ def cargo_failures(lines):
                     break
                 body.append(l)
             blocks[block.group(1)] = [l for l in body if l.strip() and "RUST_BACKTRACE" not in l]
-    return [(f"{target} {name}".strip(), blocks.get(name, []), name.split(" ")[0].split("::")[-1]) for target, name in found]
+    return [(name, detail, name.split(" ")[-1].split("::")[-1]) for name, detail in ran.items()] + [(f"{target} {name}".strip(), blocks.get(name, []), name.split(" ")[0].split("::")[-1]) for target, name in found]
 
 
 def swift_failures(lines):

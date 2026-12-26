@@ -668,7 +668,7 @@ pub fn failure_lines(output: &str) -> Vec<String> {
 }
 
 pub fn failing_tests(lines: &[String]) -> usize {
-    let summary = regex::Regex::new(r"^\s*(test result:|failures:|error: test failed|\d+ (passed|failed)|=+ .* =+$)|\b\d+ (passed|failed)\b").expect("pattern");
+    let summary = regex::Regex::new(r"^\s*(test result:|failures:|error: test (run )?failed|\d+ (passed|failed)|=+ .* =+$)|\b\d+ (passed|failed)\b").expect("pattern");
     lines.iter().filter(|l| !summary.is_match(l)).count()
 }
 
@@ -4158,6 +4158,9 @@ mod tests {
         let output = "test a ... ok\ntest gutter_colors ... FAILED\ntest diff_theme ... FAILED\n\nfailures:\ntest result: FAILED. 3 passed; 2 failed; 0 ignored\nerror: test failed, to rerun pass `-p x`\n";
         let lines = failure_lines(output);
         assert_eq!(failing_tests(&lines), 2, "{lines:?}");
+        let nextest = "        FAIL [   0.009s] (2/3) a tests::bad\n     Summary [   0.011s] 3 tests run: 2 passed, 1 failed, 0 skipped\n    test tests::bad ... FAILED\n    test result: FAILED. 0 passed; 1 failed; 0 ignored\nerror: test run failed\n";
+        let lines = failure_lines(nextest);
+        assert_eq!(failing_tests(&lines), 1, "{lines:?}");
     }
 
     #[test]

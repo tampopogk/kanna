@@ -12,4 +12,10 @@ kanna_ghostty_vt "$repo_root" "$triple"
 kanna_cargo_seed "$repo_root" "$triple" "$macos_target"
 kanna_cargo_stamp "$repo_root" "$macos_target" "$triple"
 kanna_dev_version "$repo_root"
-exec cargo test --manifest-path "$repo_root/Cargo.toml" --workspace --no-fail-fast "$@"
+nextest="$(kanna_nextest "$repo_root")" || exit 1
+status=0
+"$nextest" nextest run --manifest-path "$repo_root/Cargo.toml" --workspace --no-fail-fast "$@" || status=$?
+if [[ $# -eq 0 ]]; then
+  cargo test --manifest-path "$repo_root/Cargo.toml" --workspace --doc --no-fail-fast || status=$?
+fi
+exit "$status"
