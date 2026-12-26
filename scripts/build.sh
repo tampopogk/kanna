@@ -38,6 +38,7 @@ echo "==> kanna, kanna-daemon, kanna-keeper, libkanna_ffi (cargo build --workspa
 kanna_cargo_seed "$repo_root" "$triple" "$macos_target"
 kanna_cargo_stamp "$repo_root" "$macos_target" "$triple"
 kanna_dev_version "$repo_root"
+kanna_trim_build "$rust_dir"
 if [[ "$triple" == "$host" ]]; then
   cargo build --manifest-path "$repo_root/Cargo.toml" --workspace --profile "$cargo_profile"
 else

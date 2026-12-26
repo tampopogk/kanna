@@ -250,6 +250,17 @@ KANNA_SEED_GRACE_MIN=99999999 kanna_store_prune "$wt" 2>/dev/null
 kanna_store_prune "$wt" 2>/dev/null
 [[ -z "$(ls "$store/cargo" | grep -v '\.')" ]] || fail "prune: kept a seed nothing used for a month: $(ls "$store/cargo")"
 
+built="$dir/built/debug" && mkdir -p "$built/deps" "$built/incremental/kanna-old/s-1" "$built/incremental/kanna-now/s-1"
+for o in a-1.s1.c1 a-1.s1.c2 a-1.s2.c1 b-2.s9.c1; do echo o >"$built/deps/$o.rcgu.o"; done
+old "$built/deps/a-1.s1.c1.rcgu.o"; old "$built/deps/a-1.s1.c2.rcgu.o"; old "$built/deps/b-2.s9.c1.rcgu.o"; old "$built/incremental/kanna-old"
+echo lib >"$built/deps/liba-1.rlib" && old "$built/deps/liba-1.rlib"
+kanna_trim_build "$built" 2>"$dir/said"
+[[ "$(ls "$built/deps" | tr '\n' ' ')" == "a-1.s2.c1.rcgu.o b-2.s9.c1.rcgu.o liba-1.rlib " ]] || fail "trim: deps holds $(ls "$built/deps" | tr '\n' ' ')"
+[[ "$(ls "$built/incremental")" == kanna-now ]] || fail "trim: incremental holds $(ls "$built/incremental")"
+grep -q "2 object files of earlier builds, 1 incremental" "$dir/said" || fail "trim: said $(cat "$dir/said")"
+kanna_trim_build "$built" 2>"$dir/said"
+[[ ! -s "$dir/said" ]] || fail "trim: a second pass said $(cat "$dir/said")"
+
 packages="$main/target/kanna-build"
 mkdir -p "$packages/repositories/r" "$packages/checkouts/c"
 printf '{"path": "%s", "scratch": "%s"}\n' "$main/apps/kanna" "$packages/artifacts/sparkle/Sparkle.xcframework" >"$packages/workspace-state.json"

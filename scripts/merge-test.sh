@@ -13,6 +13,7 @@ kanna_cargo_seed "$repo_root" "$triple" "$macos_target"
 if [[ "$(basename "$repo_root")" == merge-queue ]]; then kanna_cargo_seed_ensure "$repo_root" "$triple" "$macos_target"; fi
 kanna_cargo_stamp "$repo_root" "$macos_target" "$triple"
 kanna_dev_version "$repo_root"
+kanna_trim_build "$(kanna_rust_dir "$repo_root" "$triple")"
 nextest="$(kanna_nextest "$repo_root")" || exit 1
 status=0
 "$nextest" nextest run --manifest-path "$repo_root/Cargo.toml" --workspace --no-fail-fast "$@" || status=$?

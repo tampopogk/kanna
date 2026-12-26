@@ -195,6 +195,54 @@ kanna_targets_ready() {
   kanna_evict "$1"
 }
 
+kanna_trim_build() {
+  [ -d "$1/deps" ] || return 0
+  python3 - "$1" "${KANNA_INCREMENTAL_DAYS:-7}" <<'TRIM' || true
+import os, shutil, sys, time
+
+folder, days = sys.argv[1], float(sys.argv[2])
+sets = {}
+with os.scandir(os.path.join(folder, "deps")) as entries:
+    for entry in entries:
+        parts = entry.name.split(".")
+        if len(parts) != 5 or parts[3:] != ["rcgu", "o"]:
+            continue
+        try:
+            at = entry.stat(follow_symlinks=False).st_mtime
+        except OSError:
+            continue
+        sets.setdefault(parts[0], {}).setdefault(parts[1], [at, []])
+        built = sets[parts[0]][parts[1]]
+        built[0] = max(built[0], at)
+        built[1].append(entry.path)
+freed = 0
+for built in sets.values():
+    newest = max(built, key=lambda name: built[name][0])
+    for name, (_, paths) in built.items():
+        if name == newest:
+            continue
+        for path in paths:
+            try:
+                os.unlink(path)
+                freed += 1
+            except OSError:
+                pass
+stale = 0
+incremental = os.path.join(folder, "incremental")
+if days > 0 and os.path.isdir(incremental):
+    with os.scandir(incremental) as entries:
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False) and time.time() - entry.stat(follow_symlinks=False).st_mtime > days * 86400:
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                    stale += 1
+            except OSError:
+                pass
+if freed or stale:
+    print(f"==> Trimmed {folder}: {freed} object files of earlier builds, {stale} incremental folders unused for {days:g} days", file=sys.stderr)
+TRIM
+}
+
 kanna_cargo_family() {
   kanna_store_key "$(rustc -vV)" "$2" "$(kanna_cargo_profile "$1")" | cut -c1-8
 }
