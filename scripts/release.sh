@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(sysctl -n hw.ncpu)}"
 repo="tampopogk/kanna"
 feed_repo="tampopogk/kanna-web"
 release_env="$HOME/.kanna/.env.release.local"

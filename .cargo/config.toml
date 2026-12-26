@@ -2,4 +2,5 @@
 MACOSX_DEPLOYMENT_TARGET = { value = "15.0", force = true }
 
 [build]
+jobs = 5
 rustc-wrapper = "scripts/rustc-wrapper.sh"
