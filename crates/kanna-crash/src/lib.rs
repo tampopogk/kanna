@@ -113,7 +113,7 @@ pub fn build() -> Value {
     json!({
         "id": kanna_build::sibling_daemon_build_id(),
         "channel": kanna_build::Build::current().channel.id(),
-        "commit": kanna_build::COMMIT,
+        "commit": kanna_build::commit(),
         "version": kanna_build::VERSION,
     })
 }

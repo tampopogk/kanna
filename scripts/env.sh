@@ -89,6 +89,13 @@ kanna_cargo_stamp() {
   mkdir -p "$cargo_dir" && echo "$2" > "$cargo_stamp"
 }
 
+kanna_dev_version() {
+  dev_stamp="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)/kanna-dev-version"
+  [ -f "$dev_stamp" ] || return 0
+  dev_last="$(git -C "$1" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -1)"
+  [ -z "$dev_last" ] || [ "$(cat "$dev_stamp")" = "${dev_last#v}-dev" ] || rm -f "$dev_stamp"
+}
+
 kanna_zig_build() {
   arch="$2" os="$3"
   name="zig-$arch-$os-$KANNA_ZIG_VERSION"

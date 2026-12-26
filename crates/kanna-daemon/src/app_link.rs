@@ -441,7 +441,7 @@ impl AppLink {
         if protocol != Some(PROTOCOL) {
             let theirs = protocol.map_or("an older protocol".to_string(), |p| format!("protocol {p}"));
             log!("kanna-daemon: an app speaking {theirs} said hello; this daemon speaks {PROTOCOL}");
-            answer(json!({ "id": id, "ok": false, "error": { "code": "other_protocol", "message": format!("this daemon speaks protocol {PROTOCOL} and the app {theirs}") }, "protocol": PROTOCOL, "commit": kanna_build::COMMIT, "version": kanna_build::VERSION }));
+            answer(json!({ "id": id, "ok": false, "error": { "code": "other_protocol", "message": format!("this daemon speaks protocol {PROTOCOL} and the app {theirs}") }, "protocol": PROTOCOL, "commit": kanna_build::commit(), "version": kanna_build::VERSION }));
             let _ = stream.shutdown(Shutdown::Read);
             return false;
         }
@@ -452,7 +452,7 @@ impl AppLink {
         }
         self.layout.flush();
         let panes = self.core.upgrade().map_or(Value::Array(vec![]), |core| core.with_panes(pane_table));
-        let mut daemon = json!({ "pid": std::process::id(), "build": self.build, "run": self.run, "commit": kanna_build::COMMIT, "version": kanna_build::VERSION, "protocol": PROTOCOL, "machine": null, "capabilities": null });
+        let mut daemon = json!({ "pid": std::process::id(), "build": self.build, "run": self.run, "commit": kanna_build::commit(), "version": kanna_build::VERSION, "protocol": PROTOCOL, "machine": null, "capabilities": null });
         if let Some(describe) = self.machine.borrow().as_ref() {
             let machine = describe();
             daemon["machine"] = machine["name"].clone();

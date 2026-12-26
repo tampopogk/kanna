@@ -17,7 +17,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-case "$channel" in production|staging|dev) export KANNA_CHANNEL="$channel" ;; *) usage ;; esac
+case "$channel" in production|staging) export KANNA_CHANNEL="$channel" ;; dev) unset KANNA_CHANNEL ;; *) usage ;; esac
 macos_target="$(kanna_macos_target "$repo_root")"
 host="$(kanna_host_triple)"
 if [[ -n "$arch" ]]; then triple="$(kanna_arch_triple "$arch")" || usage; else triple="$host"; fi
@@ -42,6 +42,7 @@ fi
 
 kanna_cargo_seed "$repo_root" "" "$macos_target"
 kanna_cargo_stamp "$repo_root" "$macos_target"
+kanna_dev_version "$repo_root"
 if [[ "$triple" == "$host" ]]; then
   (cd "$repo_root" && cargo build --profile "$cargo_profile" -p kanna-ffi -p kanna-daemon -p kanna-keeper -p kanna -p kanna-build)
 else
@@ -51,7 +52,7 @@ else
     cargo build --profile "$cargo_profile" --target "$triple" -p kanna-ffi -p kanna-daemon -p kanna-keeper -p kanna)
 fi
 
-if [[ "$KANNA_CHANNEL" == dev ]]; then configuration="${KANNA_CONFIGURATION:-debug}"; else configuration="${KANNA_CONFIGURATION:-release}"; fi
+if [[ "$channel" == dev ]]; then configuration="${KANNA_CONFIGURATION:-debug}"; else configuration="${KANNA_CONFIGURATION:-release}"; fi
 while IFS='=' read -r key value; do
   case "$key" in
     channel) channel="$value" ;; name) app_name="$value" ;; bundle_id) bundle_id="$value" ;; instance) instance="$value" ;; folder) folder="$value" ;; version) version="$value" ;; commit) commit="$value" ;;

@@ -172,7 +172,7 @@ fn capabilities() -> Value {
 
 pub fn release() -> Value {
     let channel = kanna_build::Build::current().channel.id();
-    json!({ "commit": kanna_build::COMMIT, "version": kanna_build::VERSION, "channel": channel, "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "protocol": kanna_build::PROTOCOL })
+    json!({ "commit": kanna_build::commit(), "version": kanna_build::VERSION, "channel": channel, "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "protocol": kanna_build::PROTOCOL })
 }
 
 fn port() -> Option<u16> {
