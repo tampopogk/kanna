@@ -10,6 +10,7 @@ macos_target="$(kanna_macos_target "$repo_root")"
 triple="$(kanna_host_triple)"
 kanna_ghostty_vt "$repo_root" "$triple"
 kanna_cargo_seed "$repo_root" "$triple" "$macos_target"
+if [[ "$(basename "$repo_root")" == merge-queue ]]; then kanna_cargo_seed_ensure "$repo_root" "$triple" "$macos_target"; fi
 kanna_cargo_stamp "$repo_root" "$macos_target" "$triple"
 kanna_dev_version "$repo_root"
 nextest="$(kanna_nextest "$repo_root")" || exit 1

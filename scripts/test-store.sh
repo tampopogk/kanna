@@ -232,6 +232,24 @@ fresh="$(worktree task-fresh)" && rm -rf "$fresh/target"
 (set -e; kanna_cargo_seed "$fresh" "" 15.0; echo done >"$dir/fresh-seeded") 2>/dev/null
 [[ -f "$dir/fresh-seeded" && -f "$fresh/target/debug/deps/libdep_x.rlib" && ! -e "$fresh/target/debug.seeding" ]] || fail "seed: under set -e, a worktree with no target/ stopped or got nothing: $(ls -R "$fresh/target" 2>&1)"
 
+late="$(worktree task-late)" && (kanna_targets "$late") 2>/dev/null && printf 'lock 3\n' >"$late/Cargo.lock"
+git -C "$late" -c user.email=e@e -c user.name=e commit -q -am "lock 3"
+git -C "$main" merge -q --ff-only task-late
+unbuilding="$(worktree task-unbuilding)" && (kanna_targets "$unbuilding") 2>/dev/null
+KANNA_SEED_BUILD=0 kanna_cargo_seed "$unbuilding" "" 15.0 2>/dev/null
+[[ "$(wc -l <"$dir/cargo-builds" | tr -d ' ')" == 1 && -f "$unbuilding/target/debug/deps/libdep_x.rlib" ]] || fail "seed: setup built a seed, or didn't start from the newest one"
+kanna_cargo_seed_ensure "$late" "" 15.0 2>/dev/null
+[[ "$(wc -l <"$dir/cargo-builds" | tr -d ' ')" == 2 && "$(ls "$store/cargo" | grep -vc '\.')" == 2 ]] || fail "seed: a built-up worktree asked for its Cargo.lock's seed and none was built: $(ls "$store/cargo")"
+kanna_cargo_seed_ensure "$late" "" 15.0 2>/dev/null
+[[ "$(wc -l <"$dir/cargo-builds" | tr -d ' ')" == 2 ]] || fail "seed: built the same seed twice"
+newest="$(cd "$store/cargo" && ls -dt -- *-* | grep -v '\.' | head -1)"
+for seed in "$store/cargo"/*; do old "$seed"; done
+touch -h -t 202001020000 "$store/cargo/$newest"
+KANNA_SEED_GRACE_MIN=99999999 kanna_store_prune "$wt" 2>/dev/null
+[[ "$(ls "$store/cargo" | grep -v '\.')" == "$newest" ]] || fail "prune: the seeds left are $(ls "$store/cargo"), not the newest $newest alone"
+kanna_store_prune "$wt" 2>/dev/null
+[[ -z "$(ls "$store/cargo" | grep -v '\.')" ]] || fail "prune: kept a seed nothing used for a month: $(ls "$store/cargo")"
+
 packages="$main/target/kanna-build"
 mkdir -p "$packages/repositories/r" "$packages/checkouts/c"
 printf '{"path": "%s", "scratch": "%s"}\n' "$main/apps/kanna" "$packages/artifacts/sparkle/Sparkle.xcframework" >"$packages/workspace-state.json"
