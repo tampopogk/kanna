@@ -35,7 +35,7 @@ fn limit(name: &str, otherwise: f64) -> f64 {
 }
 
 fn build() -> String {
-    std::env::var("KANNA_PLANNER_MOVE_BUILD").unwrap_or_else(|_| format!("{} ({})", kanna_build::VERSION, kanna_build::COMMIT))
+    std::env::var("KANNA_PLANNER_MOVE_BUILD").unwrap_or_else(|_| format!("{} ({})", kanna_build::VERSION, kanna_build::commit()))
 }
 
 fn exits_at(step: &str) {
