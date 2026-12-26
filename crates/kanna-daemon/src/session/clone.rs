@@ -132,6 +132,17 @@ pub async fn make(repos: &Path, name: &str, bundle: &Path, main: &Main, url: Opt
     placed
 }
 
+pub fn unmake(repo: &Path) {
+    let heads = git(repo, &["for-each-ref", "--format=%(refname)", "refs/heads"]).unwrap_or_default();
+    let untouched = heads.lines().count() == 1 && git(repo, &["status", "--porcelain", "--ignored"]).is_ok_and(|s| s.is_empty()) && git(repo, &["reflog", "--format=%H"]).is_ok_and(|log| log.lines().count() <= 1);
+    match untouched {
+        true => {
+            let _ = fs::remove_dir_all(repo);
+        }
+        false => log!("kanna-daemon: keeps the clone {} made for a planner that didn't arrive: something in it changed", repo.display()),
+    }
+}
+
 fn fill(staged: &Path, bundle: &Path, main: &Main, url: Option<&str>) -> Result<(), String> {
     fs::create_dir_all(staged).map_err(|e| format!("can't make {}: {e}", staged.display()))?;
     valid(staged, main)?;

@@ -141,7 +141,7 @@ fn handed_over(doc: &Value) -> Option<String> {
 }
 
 impl Tasks {
-    fn peer_named(&self, to: &str) -> Result<Peer, KmuxError> {
+    pub(super) fn peer_named(&self, to: &str) -> Result<Peer, KmuxError> {
         let machines = self.machines();
         if to == machines.me.name || to == machines.me.key {
             return Err(bad(format!("{to} is this machine")));

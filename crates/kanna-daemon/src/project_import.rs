@@ -224,6 +224,10 @@ impl Carried {
     }
 }
 
+fn trusted(projects: &serde_json::Map<String, Value>, path: &Path) -> bool {
+    path.ancestors().any(|folder| projects.get(&*folder.to_string_lossy()).and_then(|p| p.get("hasTrustDialogAccepted")) == Some(&Value::Bool(true)))
+}
+
 impl Stores {
     pub fn here() -> Stores {
         let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -273,7 +277,6 @@ impl Stores {
         };
         let mut config: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let Some(projects) = config.get_mut("projects").and_then(Value::as_object_mut) else { return Ok(false) };
-        let trusted = |projects: &serde_json::Map<String, Value>, path: &Path| path.ancestors().any(|folder| projects.get(&*folder.to_string_lossy()).and_then(|p| p.get("hasTrustDialogAccepted")) == Some(&Value::Bool(true)));
         let was = trusted(projects, from);
         let mut changed = false;
         let carried: Vec<(String, Value)> = projects.iter().filter_map(|(key, entry)| shifted(key, from, to).filter(|new| !projects.contains_key(new)).map(|new| (new, entry.clone()))).collect();
@@ -289,22 +292,40 @@ impl Stores {
             }
         }
         if changed {
-            let file = self.claude_config.canonicalize().unwrap_or_else(|_| self.claude_config.clone());
-            let staged = file.with_extension("json.kanna-import");
-            let out = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-            let mode = fs::metadata(&file).map_or(0o600, |meta| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
-            let _ = fs::remove_file(&staged);
-            let written = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), mode).open(&staged).and_then(|mut f| std::io::Write::write_all(&mut f, out.as_bytes()));
-            if let Err(error) = written {
-                let _ = fs::remove_file(&staged);
-                return Err(error.to_string());
-            }
-            fs::rename(&staged, &file).map_err(|e| {
-                let _ = fs::remove_file(&staged);
-                e.to_string()
-            })?;
+            self.write_claude_config(&config)?;
         }
         Ok(was)
+    }
+
+    pub fn trusts(&self, folder: &Path) -> bool {
+        let config = fs::read_to_string(&self.claude_config).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).unwrap_or(Value::Null);
+        config["projects"].as_object().is_some_and(|projects| trusted(projects, folder))
+    }
+
+    pub fn trust(&self, folder: &Path) -> Result<(), String> {
+        let mut config = match fs::read_to_string(&self.claude_config) {
+            Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(error) => return Err(error.to_string()),
+        };
+        if config["projects"].as_object().is_some_and(|projects| trusted(projects, folder)) {
+            return Ok(());
+        }
+        config["projects"][&*folder.to_string_lossy()]["hasTrustDialogAccepted"] = json!(true);
+        self.write_claude_config(&config)
+    }
+
+    fn write_claude_config(&self, config: &Value) -> Result<(), String> {
+        let file = self.claude_config.canonicalize().unwrap_or_else(|_| self.claude_config.clone());
+        let staged = file.with_extension("json.kanna-import");
+        let out = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+        let mode = fs::metadata(&file).map_or(0o600, |meta| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
+        let _ = fs::remove_file(&staged);
+        let written = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), mode).open(&staged).and_then(|mut f| std::io::Write::write_all(&mut f, out.as_bytes()));
+        written.and_then(|()| fs::rename(&staged, &file)).map_err(|e| {
+            let _ = fs::remove_file(&staged);
+            e.to_string()
+        })
     }
 
     fn codex_rollouts(&self, from: &Path, to: &Path) -> usize {

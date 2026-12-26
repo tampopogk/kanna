@@ -50,7 +50,6 @@ mod run_notice;
 mod runtime;
 mod runs;
 mod schedule;
-#[allow(dead_code)]
 mod session;
 mod settings;
 mod shell;
@@ -69,6 +68,7 @@ mod stacks;
 mod task_events;
 mod task_scripts;
 mod pipelines;
+mod planner_moves;
 mod usage;
 mod terminals;
 mod transfer;

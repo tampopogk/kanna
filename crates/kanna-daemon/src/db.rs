@@ -401,6 +401,16 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
     drop table phone_chat;
     alter table phone_chat_wider rename to phone_chat;
     create unique index phone_chat_once on phone_chat (repo, client) where client is not null;
+"), Step::Sql("
+    create table planner_moves (
+        id text primary key,
+        project text not null,
+        role text not null check (role in ('out', 'in')),
+        peer text not null,
+        state text not null,
+        doc text not null default '{}' check (json_valid(doc)),
+        at real not null
+    );
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -1035,7 +1045,7 @@ impl Db {
     }
 
     pub fn put_planner(&self, path: &str, doc: &Value) -> rusqlite::Result<()> {
-        self.conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
+        put_planner_in(&self.conn, path, doc)
     }
 
     pub fn reports(&self) -> rusqlite::Result<Vec<(String, Value)>> {
@@ -1223,6 +1233,10 @@ impl Db {
         let at = now();
         self.conn.execute("insert into messages (recipient, repo, sender, at, text, remote) values (?1, ?2, ?3, ?4, ?5, ?6)", params![recipient, repo, sender, at, text, remote.to_string()])?;
         Ok(self.message(self.conn.last_insert_rowid())?.expect("the row just inserted"))
+    }
+
+    pub fn passed_on(&self, id: i64, remote: &Value) -> rusqlite::Result<()> {
+        self.conn.execute("update messages set remote = ?2 where id = ?1", params![id, remote.to_string()]).map(|_| ())
     }
 
     pub fn settle_copy(&self, id: i64, remote: &Value, delivered: Option<f64>, held: Option<&str>) -> rusqlite::Result<()> {
@@ -1960,7 +1974,19 @@ pub fn put_row(conn: &Connection, row: &Row, change: Option<&Change>) -> rusqlit
     Ok(())
 }
 
-fn insert_schedule(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<i64> {
+pub fn put_planner_in(conn: &Connection, path: &str, doc: &Value) -> rusqlite::Result<()> {
+    conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
+}
+
+pub fn drop_planner_in(conn: &Connection, path: &str) -> rusqlite::Result<()> {
+    conn.execute("delete from planners where path = ?1", [path]).map(|_| ())
+}
+
+pub fn drop_schedule_in(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("delete from schedules where id = ?1", [id]).map(|_| ())
+}
+
+pub fn insert_schedule(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<i64> {
     conn.execute(
         "insert into schedules (repo, name, target, rule, prompt, next, message, made_at, paused, doc) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, json_patch('{}', ?10))",
         params![schedule.repo, schedule.name, schedule.target, schedule.rule, schedule.prompt, schedule.next, schedule.message, schedule.made_at, schedule.paused, schedule.doc.to_string()],

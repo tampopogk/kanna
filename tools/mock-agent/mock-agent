@@ -169,11 +169,17 @@ def untrusted():
         folder = os.path.dirname(folder)
 
 
+def kept(id):
+    home = os.environ.get("KANNA_AGENTS_HOME") or os.environ.get("HOME", "/nonexistent")
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", os.path.realpath(os.getcwd()))
+    return os.path.join(home, ".claude", "projects", slug, f"{id}.jsonl")
+
+
 def refused(id, resumed):
     if PROGRAM != "claude":
         return None
     path = transcript(id)
-    if path and resumed and not os.path.exists(path):
+    if path and resumed and not os.path.exists(path) and not os.path.exists(kept(id)):
         return f"No conversation found with session ID: {id}"
     if path and not resumed and "--session-id" in sys.argv[1:] and os.path.exists(path):
         return f"Error: Session ID {id} is already in use."
