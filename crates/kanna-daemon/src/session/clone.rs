@@ -32,11 +32,51 @@ pub fn without_secret(url: &str) -> String {
     format!("{scheme}://{host}{}", path.map_or(String::new(), |path| format!("/{path}")))
 }
 
+pub fn plain_url(url: &str) -> bool {
+    let word = |s: &str, more: &str| !s.is_empty() && !s.starts_with(['-', '.']) && s.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c));
+    let (host, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let Some((authority, path)) = rest.split_once('/') else { return false };
+            let (user, host) = authority.rsplit_once('@').map_or((None, authority), |(user, host)| (Some(user), host));
+            let (host, port) = host.split_once(':').map_or((host, None), |(host, port)| (host, Some(port)));
+            let allowed = match scheme {
+                "https" => user.is_none(),
+                "ssh" => user.is_none_or(|user| word(user, "-_.")),
+                _ => false,
+            };
+            if !allowed || port.is_some_and(|port| port.parse::<u16>().is_err()) {
+                return false;
+            }
+            (host, path)
+        }
+        None => {
+            let Some((authority, path)) = url.split_once(':') else { return false };
+            let (user, host) = authority.split_once('@').map_or((None, authority), |(user, host)| (Some(user), host));
+            if user.is_some_and(|user| !word(user, "-_.")) {
+                return false;
+            }
+            (host, path)
+        }
+    };
+    word(host, "-.") && path.split('/').all(|part| word(part, "-_.~+"))
+}
+
+fn inside_another(repos: &Path, place: &Path) -> Option<PathBuf> {
+    place.ancestors().skip(1).take_while(|folder| *folder != repos && folder.starts_with(repos)).find(|folder| fs::symlink_metadata(folder).is_ok_and(|m| !m.is_dir()) || folder.join(".git").symlink_metadata().is_ok()).map(Path::to_path_buf)
+}
+
 pub fn place(repos: &Path, url: Option<&str>, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
         return Err(format!("\"{name}\" isn't a project's name"));
     }
-    Ok(repos.join(place_of(url, name)))
+    if let Some(url) = url.filter(|url| !plain_url(url)) {
+        return Err(format!("its origin isn't one Kanna clones from: {}", url.escape_default()));
+    }
+    let place = repos.join(place_of(url, name));
+    match inside_another(repos, &place) {
+        Some(other) => Err(format!("{} would be inside {}, which isn't a folder of projects", place.display(), other.display())),
+        None => Ok(place),
+    }
 }
 
 pub fn free(place: &Path) -> Result<(), String> {
@@ -68,11 +108,13 @@ fn fetch(repo: &Path, bundle: &Path, main: &Main) -> Result<(), String> {
     }
 }
 
-pub async fn make(place: &Path, bundle: &Path, main: &Main, url: Option<&str>, project: &str) -> Result<(), String> {
+pub async fn make(repos: &Path, name: &str, bundle: &Path, main: &Main, url: Option<&str>, project: &str) -> Result<PathBuf, String> {
+    let place = &place(repos, url, name)?;
     free(place)?;
     let staged = place.with_file_name(format!(".{}.moving", place.file_name().and_then(|n| n.to_str()).unwrap_or("project")));
     let _ = fs::remove_dir_all(&staged);
-    let made = fill(&staged, bundle, main, url);
+    let (into, from, at, origin) = (staged.clone(), bundle.to_path_buf(), main.clone(), url.map(String::from));
+    let made = crate::runtime::off_loop(move || fill(&into, &from, &at, origin.as_deref())).await.unwrap_or_else(|| Err("the clone was cut short".into()));
     let ours = match &made {
         Ok(()) => identity_now(&staged).await,
         Err(_) => None,
@@ -80,7 +122,7 @@ pub async fn make(place: &Path, bundle: &Path, main: &Main, url: Option<&str>, p
     let placed = made.and_then(|()| match ours.as_deref() == Some(project) {
         true => {
             let _ = fs::remove_dir(place);
-            fs::rename(&staged, place).map_err(|e| format!("can't make {}: {e}", place.display()))
+            fs::rename(&staged, place).map(|()| place.clone()).map_err(|e| format!("can't make {}: {e}", place.display()))
         }
         false => Err("what came isn't the project it's named as".into()),
     });
@@ -166,8 +208,8 @@ mod tests {
         out
     }
 
-    fn make_now(place: &Path, bundle: &Path, main: &Main, url: Option<&str>, project: &str) -> Result<(), String> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(make(place, bundle, main, url, project))
+    fn make_now(repos: &Path, name: &str, bundle: &Path, main: &Main, url: Option<&str>, project: &str) -> Result<PathBuf, String> {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(make(repos, name, bundle, main, url, project))
     }
 
     #[test]
@@ -178,18 +220,30 @@ mod tests {
         let sent = bundle(&repo, &[], dir.join("b"));
         let url = without_secret("https://me:secret@example.com/team/notes.git");
         assert_eq!(url, "https://example.com/team/notes.git", "a login in the URL stays behind");
-        let to = place(&dir.join("repos"), Some(&url), "notes").unwrap();
+        let repos = dir.join("repos");
+        let to = make_now(&repos, "notes", &sent, &main, Some(&url), "url:example.com/team/notes").unwrap();
         assert_eq!(to, dir.join("repos/team/notes"));
-        make_now(&to, &sent, &main, Some(&url), "url:example.com/team/notes").unwrap();
         assert_eq!((git(&to, &["rev-parse", "main"]).unwrap(), git(&to, &["status", "--porcelain"]).unwrap()), (main.commit.clone(), String::new()));
         assert_eq!(fs::read_to_string(to.join("one")).unwrap(), "one");
         assert_eq!(git(&to, &["remote", "get-url", "origin"]).unwrap(), url);
-        assert!(make_now(&to, &sent, &main, Some(&url), "url:example.com/team/notes").unwrap_err().contains("there already"));
-        let other = dir.join("repos/team/other");
-        assert!(make_now(&other, &sent, &main, Some(&url), "url:example.com/team/else").is_err());
+        assert!(make_now(&repos, "notes", &sent, &main, Some(&url), "url:example.com/team/notes").unwrap_err().contains("there already"));
+        assert!(make_now(&repos, "other", &sent, &main, Some("https://example.com/team/other.git"), "url:example.com/team/else").is_err());
+        assert!(place(&repos, Some("https://example.com/team/notes/inner.git"), "inner").unwrap_err().contains("would be inside"), "never inside another project");
+        std::os::unix::fs::symlink(&dir, repos.join("linked")).unwrap();
+        assert!(place(&repos, Some("https://example.com/linked/notes.git"), "notes").unwrap_err().contains("would be inside"), "never through a link");
         assert_eq!(fs::read_dir(dir.join("repos/team")).unwrap().count(), 1, "a refusal leaves nothing");
         assert!(place(&dir, None, "../x").is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_plain_https_or_ssh_origin_is_written_to_a_clone() {
+        for url in ["https://github.com/me/notes.git", "https://example.com:8443/me/notes", "git@github.com:me/notes.git", "ssh://git@example.com:22/me/notes.git", "work:me/notes.git"] {
+            assert!(plain_url(url), "{url}");
+        }
+        for url in ["ext::sh -c x", "https://me:pw@example.com/me/notes", "https://a.com?@b.com/me/notes", "https://a.com#@b.com/me/notes", "http://a.com/me/notes", "file:///x/y", "/x/y", "-oProxyCommand=x:me/notes", "ssh://-oProxyCommand=x/me/notes", "git@a.com:../me", "https://a.com/me/no tes", "https://a.com/me\\notes", "https://a.com/me/notes\n", "https://a.com:x/me/notes", ""] {
+            assert!(!plain_url(url), "{url}");
+        }
     }
 
     #[test]
@@ -197,8 +251,7 @@ mod tests {
         let dir = lab("forwarded");
         let repo = source(&dir);
         let old = main_of(&repo).unwrap();
-        let to = dir.join("repos/team/notes");
-        make_now(&to, &bundle(&repo, &[], dir.join("b")), &old, Some("https://example.com/team/notes.git"), "url:example.com/team/notes").unwrap();
+        let to = make_now(&dir.join("repos"), "notes", &bundle(&repo, &[], dir.join("b")), &old, Some("https://example.com/team/notes.git"), "url:example.com/team/notes").unwrap();
         assert_eq!(catch_up(&to, None, &old), Caught::Same);
         commit(&repo, "two");
         let new = main_of(&repo).unwrap();
