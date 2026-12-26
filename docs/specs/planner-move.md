@@ -155,7 +155,7 @@ The project's record already says which machine its planner is on ([which machin
 ```mermaid
 flowchart LR
     M["a message for the planner:<br/>a task, a schedule, the Desk,<br/>the merge queue, the phone"] --> K["kept in this machine's kanna.db"]
-    K --> Q{"where is the planner?"}
+    K --> Q["where is the planner?"]
     Q -->|"here"| P["delivered"]
     Q -->|"moving"| W["waits"]
     Q -->|"moved"| F["sent to that machine,<br/>again until it has it"]
