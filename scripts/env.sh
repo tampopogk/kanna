@@ -355,18 +355,21 @@ kanna_clone() {
 kanna_borrow_swiftpm() {
   borrow_triple="${2:-$(kanna_host_triple)}"
   here="$(kanna_arch_dir "$1" "$borrow_triple")/kanna-build"
-  [ -e "$here" ] && return
+  into="$here"
+  [ -L "$into" ] && into="$(readlink "$into")"
+  [ -e "$into" ] && [ -n "$(ls -A "$into")" ] && return
   main="$(kanna_main_checkout "$1")" || return 0
   from="$main/target/kanna-build"
   [ -f "$from/workspace-state.json" ] && [ -d "$from/checkouts" ] && [ -d "$from/repositories" ] && [ -d "$from/artifacts" ] || return 0
-  mkdir -p "$here.borrowing"
-  if kanna_clone "$from/repositories" "$here.borrowing/repositories" && kanna_clone "$from/checkouts" "$here.borrowing/checkouts" &&
-     kanna_clone "$from/artifacts" "$here.borrowing/artifacts" &&
-     sed -e "s#$main/#$1/#g" -e "s#$1/target/kanna-build/#$here/#g" "$from/workspace-state.json" > "$here.borrowing/workspace-state.json"; then
-    mv "$here.borrowing" "$here"
+  mkdir -p "$into.borrowing"
+  if kanna_clone "$from/repositories" "$into.borrowing/repositories" && kanna_clone "$from/checkouts" "$into.borrowing/checkouts" &&
+     kanna_clone "$from/artifacts" "$into.borrowing/artifacts" &&
+     sed -e "s#$main/#$1/#g" -e "s#$1/target/kanna-build/#$here/#g" "$from/workspace-state.json" > "$into.borrowing/workspace-state.json" &&
+     { [ ! -d "$into" ] || rmdir "$into"; }; then
+    mv "$into.borrowing" "$into"
     echo "Borrowed $from's Swift packages"
   else
-    rm -rf "$here.borrowing"
+    rm -rf "$into.borrowing"
   fi
 }
 

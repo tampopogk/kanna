@@ -275,6 +275,13 @@ borrower="$(worktree task-borrower)"
 [[ "$(cat "$borrower/target/kanna-build/workspace-state.json")" == "{\"path\": \"$borrower/apps/kanna\", \"scratch\": \"$borrower/target/kanna-build/artifacts/sparkle/Sparkle.xcframework\"}" ]] || fail "borrow: state says $(cat "$borrower/target/kanna-build/workspace-state.json")"
 (kanna_borrow_swiftpm "$borrower" other-triple >/dev/null)
 [[ "$(cat "$borrower/target/other-triple/kanna-build/workspace-state.json")" == *"\"$borrower/target/other-triple/kanna-build/artifacts/sparkle/Sparkle.xcframework\""* ]] || fail "borrow: another architecture's state says $(cat "$borrower/target/other-triple/kanna-build/workspace-state.json")"
+linked="$(worktree task-linked)" && (kanna_targets "$linked") 2>/dev/null
+[[ -L "$linked/target/kanna-build" ]] || fail "borrow: the worktree's kanna-build isn't a link to the volume: $(ls -la "$linked/target")"
+(kanna_borrow_swiftpm "$linked" >/dev/null)
+[[ -L "$linked/target/kanna-build" && -d "$linked/target/kanna-build/checkouts/c" && "$(cat "$linked/target/kanna-build/workspace-state.json")" == *"\"$linked/target/kanna-build/artifacts/"* ]] || fail "borrow: a worktree whose kanna-build is on the volume got nothing: $(ls -la "$linked/target/kanna-build/" 2>&1)"
+echo mine >"$linked/target/kanna-build/workspace-state.json"
+(kanna_borrow_swiftpm "$linked" >/dev/null)
+[[ "$(cat "$linked/target/kanna-build/workspace-state.json")" == mine ]] || fail "borrow: replaced a worktree's own packages"
 
 [[ $failed == 0 ]] && echo "store: ok"
 exit "$failed"
