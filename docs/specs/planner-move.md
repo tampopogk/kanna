@@ -56,9 +56,11 @@ sequenceDiagram
 | `unreachable`, `not_found` | the machine is away, or isn't yours |
 | `other_version` | the two run different Kannas. It names both, and which to update. Builds are compared by version and commit, stricter than the [protocol check](machine-versions.md#2-protocols) |
 | `in_the_way` | it has no clone of the project, and another folder is at the project's place (§5) |
-| `agent` | the planner's agent isn't Claude or Codex, or isn't installed or signed in there |
+| `agent` | the planner's agent isn't Claude or Codex, or a terminal there doesn't find it (below) |
 | `busy` | the planner there is working or asking you something (§6) |
 | `moving` | a move is under way already |
+
+**Whether the agent is there** is what the planning terminal there would find: Kanna runs the planner script's own lookup (`planner.sh --has claude`) in the shell, environment and pty a Kanna terminal starts with, so a folder that only `~/.zshrc` puts on PATH counts. The daemon's own PATH doesn't: a served daemon's is bare. A lookup that takes over 10 seconds, or can't run, doesn't refuse the move. An agent that is found but doesn't start, because it isn't signed in for one, leaves the planner here (§4).
 
 **The turn's end:** Kanna waits up to 10 minutes for it. A turn that runs longer calls the move off and is not cut short. Anything you type before the planner quits is a turn it finishes first.
 
@@ -221,7 +223,7 @@ It raises the [protocol](machine-versions.md#2-protocols). The `kanna-planning` 
 **Tests:**
 
 - **Unit:** the package and its checksums (a damaged one is refused), Codex's `cwd`, the clone and its origin, schedule names, the arrival message.
-- **`crates/kanna/tests/machines_planner.rs`,** two private daemons and the mock agent: there and back with no clone there, a message and a schedule following, each once; a planner already there; the terminal it left; another version; an agent that doesn't start; the receiver stopped while it holds the planner and after `go`, and the sender stopped once it's given. After each, one planner runs, or none while the answer is awaited.
+- **`crates/kanna/tests/machines_planner.rs`,** two private daemons and the mock agent: there and back with no clone there, a message and a schedule following, each once; a planner already there; the terminal it left; another version; an agent only `~/.zshrc` puts on PATH, and one no terminal finds; an agent that doesn't start; the receiver stopped while it holds the planner and after `go`, and the sender stopped once it's given. After each, one planner runs, or none while the answer is awaited.
 - **e2e `planner_moves`,** real claude and codex against the mock model, two instances with different home folders: there and back, the next message carrying both machines' turns and no second first message.
 - **By hand, before it ships:** the MacBook Pro and the Studio, both ways, with real accounts.
 

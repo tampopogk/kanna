@@ -393,6 +393,7 @@ fn run() -> Result<(), String> {
     let tasks = Rc::new(tasks::Tasks::open(db.clone(), &state_dir, core.weak(), events.clone()));
     tasks.install(&core);
     *tasks.repos.borrow_mut() = Some(projects::repos());
+    *tasks.terminal_env.borrow_mut() = terminals.env();
     let planners = Rc::downgrade(&layout);
     *tasks.planners.borrow_mut() = Some(Box::new(move || {
         let Some(layout) = planners.upgrade() else { return vec![] };

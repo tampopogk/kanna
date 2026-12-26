@@ -1,8 +1,13 @@
 #!/bin/sh
 
+has() {
+  command -v "$1" >/dev/null 2>&1
+}
+
 kanna= zsh= gh=gh repos="$HOME/.kanna-v4/repos" mine="$HOME/.kanna-v4/config.json"
 while [ $# -gt 0 ]; do
   case $1 in
+    --has) has "$2"; exit ;;
     --kanna) kanna=$2; shift 2 ;;
     --gh) gh=$2; shift 2 ;;
     --zsh) zsh=$2; shift 2 ;;
@@ -353,7 +358,7 @@ nl='
 '
 installed=
 while [ $# -ge 4 ]; do
-  command -v "$2" >/dev/null 2>&1 && installed="$installed$1	$3	$4$nl"
+  has "$2" && installed="$installed$1	$3	$4$nl"
   shift 4
 done
 
