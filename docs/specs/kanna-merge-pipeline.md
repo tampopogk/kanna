@@ -36,7 +36,7 @@ flowchart LR
     S -->|"seed clone, the first time"| F
 ```
 
-The test stage, `scripts/merge-test.sh`, sets up the build the way `build.sh` does: it links `target/` to `ROOT/kanna/merge-queue` on the build volume, links libghostty-vt from the store, starts from main's dependency seed the first time, and uses the compile cache ([build store](build-store.md)). Then it runs every test with cargo-nextest (`cargo nextest run --workspace --no-fail-fast`, each test its own process, ten at a time; the pinned version comes from the build store), and the doctests with `cargo test --doc` ([fast builds §3](fast-builds.md#3-plan)). With arguments it passes them to nextest and skips the doctests: `scripts/merge-test.sh -p kanna-daemon NAME`.
+The test stage, `scripts/merge-test.sh`, sets up the build the way `build.sh` does: it links `target/` to `ROOT/kanna/merge-queue` on the build volume, links libghostty-vt from the store, starts from main's dependency seed the first time, and uses the compile cache ([build store](build-store.md)). Then it runs every test with cargo-nextest (`cargo nextest run --workspace --no-fail-fast`, each test its own process, ten at a time; the pinned version comes from the build store), and the doctests with `cargo test --doc` ([fast builds §3](fast-builds.md#3-built)). With arguments it passes them to nextest and skips the doctests: `scripts/merge-test.sh -p kanna-daemon NAME`.
 
 The daemon knows nothing of this. It only keeps the queue's worktree at the same path for every entry ([merge queue §3.1](merge-queue.md#31-the-queues-worktree)), so cargo's fingerprints stay valid and a run rebuilds only the crates the merge changed.
 

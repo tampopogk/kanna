@@ -1,14 +1,14 @@
 # Fast Builds
 
-**Status:** proposed, nothing built · **Builds on:** [build speed](build-speed.md), [build store](build-store.md), [release](release.md) · **Why:** we build constantly, in every task worktree, the merge queue and each release, several at once on a 16 GB Mac
+**Status:** steps 1 to 7 built (26 Dec 2026); the daemon split and the release changes are proposals · **Builds on:** [build speed](build-speed.md), [build store](build-store.md), [release](release.md) · **Why:** we build constantly, in every task worktree, the merge queue and each release, several at once on a 16 GB Mac
 
-Measured on 20 Dec 2026 (10-core, 16 GB MacBook Pro, other agents building at the same time). Most of the time lost is in four places: our own crates recompile after every commit, the merge queue runs its test binaries one after another, the two shared caches (seed and sccache) are not working, and builds starve each other. The plan fixes those first, in order of gain.
+Measured on 20 Dec 2026 (10-core, 16 GB MacBook Pro, other agents building at the same time). Most of the time lost was in four places: our own crates recompiled after every commit, the merge queue ran its test binaries one after another, the two shared caches (seed and sccache) weren't working, and builds starved each other. §3 says what was built for each and what it measured afterwards.
 
 ## Contents
 
 1. [Measured](#1-measured)
 2. [Causes](#2-causes)
-3. [Plan](#3-plan)
+3. [Built](#3-built)
 4. [Other machines](#4-other-machines)
 5. [Releases](#5-releases)
 6. [Measured and not worth doing](#6-measured-and-not-worth-doing)
@@ -61,27 +61,37 @@ flowchart LR
 - **Builds starve each other.** Each cargo starts 10 compilers. The same 115 CPU-s took 20 s alone and 83 s beside three others; the queue's worst case was 21 min.
 - **Build folders only grow.** Incremental data and old test binaries pile up until eviction removes the whole folder.
 
-## 3. Plan
+## 3. Built
 
-Biggest gain first. Each step is re-measured against §1 before the next.
+Biggest gain first, each measured again after it was built, with other agents building (load 8 to 70).
 
-| # | Step | Gain | Cost |
+| # | What | Before | After |
 |---|---|---|---|
-| 1 | **Built: a dev build watches no git state.** Its commit is read from git when asked (`kanna_build::commit()`); its version stays compiled in and is refreshed by `build.sh` and `merge-test.sh` only when a new `vX.Y.Z` tag changes it ([versions](release.md#versions)). `build.sh` no longer exports `KANNA_CHANNEL=dev` to cargo. A build with `KANNA_VERSION`, `KANNA_COMMIT` or another channel compiles both in as before. | measured: after a commit, `cargo test --no-run` 20 s → **1.0 s**, 0 crates; `build.sh` after `cargo test` 25 s → 12–17 s, 0 crates; back to tests 22 s → 1.3 s | a dev build's commit is the checkout's HEAD when the process first asks, and `unknown` away from its checkout; a plain `cargo build` keeps the old `X.Y.Z-dev` after a release tag until `build.sh` runs. Release builds unchanged (`scripts/test-release.sh` passes) |
-| 2 | **Built: cargo-nextest for the queue and `check.sh`.** `merge-test.sh` runs `cargo nextest run` (0.9.154, pinned and checksummed in `scripts/env.sh`, kept in the store), then `cargo test --doc`. `check.sh` reads its failures. | measured, this Mac busy (load 13–70): the test run 290–349 s → **103–109 s**, 1,277 tests pass; 189 s at five at a time; doctests 3 s | tests run ten at a time, so one that shares a port or folder with another would now fail (none did in three runs); the test log reads `PASS [0.01s] crate::binary name`, with a failing test's output at the end |
-| 3 | **Built: seeds that stay.** Prune keeps the newest seed of each family for 30 days; the merge queue builds the seed for a batch's `Cargo.lock` when the store has none; `tasks.setup` (`scripts/setup.sh`) links a new worktree's build folder, clones the seed into it and links libghostty-vt before the agent starts, so a plain `cargo` starts warm. | measured, load 35–65: setup 2–4 s; first passing test (`cargo test -p kanna-layout`) **7 s**; `cargo test --workspace --no-run` 127 s with 0 dependencies compiled (373 without the seed); `build.sh` after it 99 s. Was 408 s with the seed pruned | 1.7 GB per kept seed; the queue's batch that changes `Cargo.lock` waits for the seed build (9 min at load 60–70); setup never builds, so with no seed in the store a worktree starts cold as before |
-| 4 | **Built, the stopgap: `build.jobs = 5`** in `.cargo/config.toml`, so one cargo runs at most 5 compilers on this Mac's 4 fast and 6 slow cores. `release.sh` keeps all cores (`CARGO_BUILD_JOBS`). **Not built: one limit across every cargo.** A jobserver FIFO shared by all builds loses a token whenever a compiler holding one is killed, and nothing can tell; it needs a process that owns the tokens and takes them back when a holder dies. | measured: rebuilding all our crates' tests, 41 s at 10 jobs and 36 s at 5 (load 8); five crates, 25–26 s at 10 and 27–29 s at 5. Three agents now start at most 15 compilers, not 30 | a cold build of the dependencies alone on an idle Mac is slower (not measured); several agents still add up |
-| 5 | **Built: sccache off.** `KANNA_SCCACHE` defaults to 0 ([compile cache](build-store.md#4-the-compile-cache)). Why the build folder's path reaches its key isn't found. | cold builds stop paying for misses; the 30 GB cache is still on the volume, for the user to delete | dependencies that differ from the seed compile locally, as they did in effect |
-| 6 | **Built: build folders trimmed** by `build.sh` and `merge-test.sh` before they compile (`kanna_trim_build`). Every rebuild leaves a new set of per-unit object files in `deps/` and cargo never deletes the old set: the queue's folder held 535,653 of them, 532,433 more than two days old. The trim keeps each crate's newest set, and drops incremental folders no build has used for 7 days. | the queue's folder: 57 GB, of which the object files and their incremental copies are most; measured after it lands. This task's folder: 108,130 files gone in 22 s, and nothing recompiles after | the first trim of a big folder takes about 20 s; a crate not built for 7 days compiles in full once when next edited |
-| 7 | **SwiftPM packages from the store.** Resolution state becomes a store entry keyed by `Package.resolved`. | 10 s per fresh worktree | small; main's checkout no longer has to be built |
-| 8 | **Split `kanna-daemon`.** Its 54k lines become several crates. | an edit rebuilds one part: 19–25 s → an estimated 5–10 s | weeks of conflicts with every running task; proposed only after 1–4 are measured |
+| 1 | After a commit: `cargo test --no-run` | 20 s idle, 83 s busy | **1.0 s**, 0 crates |
+| 1 | `build.sh` after `cargo test`, nothing changed | 25 s | 12–17 s, 0 crates |
+| 2 | The merge queue's test run | 290–349 s | **103–109 s**, 1,277 tests pass |
+| 3 | Fresh worktree to its first passing test | cold, or 408 s through `build.sh` with the seed pruned | setup 2–4 s, then **7 s** |
+| 3, 7 | Fresh worktree, `scripts/build.sh` | 408 s (127 s with a seed) | **90 s**; the Swift part 48 s → 19 s |
+| 4 | Compilers one cargo starts | 10 | 5 |
+| 6 | Stale object files in the queue's 57 GB folder | 532,433 | dropped at its next run |
+| all | `scripts/check.sh` from an empty build folder | not measured | 4 min 30 s |
+
+1. **A dev build watches no git state.** Its commit is read from git when asked (`kanna_build::commit()`). Its version stays compiled in, and `build.sh` and `merge-test.sh` make it rebuild only when a new `vX.Y.Z` tag changes it ([versions](release.md#versions)). `build.sh` no longer exports `KANNA_CHANNEL=dev` to cargo. A build with `KANNA_VERSION`, `KANNA_COMMIT` or another channel compiles both in as before, so releases are unchanged (`scripts/test-release.sh` passes). Cost: a dev build's commit is the checkout's HEAD when the process first asks, and `unknown` away from its checkout.
+2. **cargo-nextest runs the tests** in `merge-test.sh`, so in the queue and `check.sh`: version 0.9.154, pinned and checksummed in `scripts/env.sh` and kept in the store. Doctests stay on `cargo test --doc` (3 s). `check.sh` reads its failures. Cost: ten tests run at once, so one that shares a port or folder with another would now fail (none did in four runs); the log reads `PASS [0.01s] crate::binary name`, with a failing test's output at the end.
+3. **Seeds stay, and a new worktree starts from one.** Prune keeps the newest seed of each family for 30 days. The queue builds the seed for a batch's `Cargo.lock` when the store has none. `tasks.setup` (`scripts/setup.sh`) links a new worktree's build folder, clones the seed into it and links libghostty-vt before the agent starts, so a plain `cargo` starts warm; it never builds. Cost: 1.7 GB per seed; the batch that changes `Cargo.lock` waits for the seed build (9 min at load 60–70).
+4. **`build.jobs = 5`** in `.cargo/config.toml`: one cargo runs at most 5 compilers on this Mac's 4 fast and 6 slow cores. Rebuilding all our crates' tests took 41 s at 10 jobs and 36 s at 5. `release.sh` keeps every core. This is the stopgap. **Not built: one limit across every cargo.** A jobserver FIFO shared by all builds loses a token whenever a compiler holding one is killed, and nothing can tell; it needs a process that owns the tokens and takes them back when a holder dies.
+5. **sccache is off** unless `KANNA_SCCACHE=1` ([compile cache](build-store.md#4-the-compile-cache)). Why the build folder's path reaches its key wasn't found. Its 30 GB cache is still on the volume.
+6. **Build folders are trimmed** by `build.sh` and `merge-test.sh` before they compile (`kanna_trim_build`). Every rebuild leaves a new set of per-unit object files in `deps/` and cargo never deletes the old one. The trim keeps each crate's newest set and drops incremental folders no build has used for 7 days. Cost: about 20 s the first time on a big folder; a crate not built for 7 days compiles in full once.
+7. **Swift packages are borrowed from main again.** The borrow was skipped whenever the worktree's `kanna-build` link to the volume existed, which was always.
+
+**Proposed, not built: split `kanna-daemon`.** Its 54k lines would become several crates, so an edit rebuilds one part: 19–25 s to an estimated 5–10 s. It costs weeks of conflicts with every running task.
 
 ## 4. Other machines
 
 Test shards on the Studio (arm64), the iMac `jeremys-imac` (x86_64, reached through the relay) and the R720 (Linux) ([merge queue batches](merge-queue-batches.md)) start warm without a shared compile cache:
 
 - **Same platform, no compile.** The queue builds the batch's tests once and packs them with `cargo nextest archive`; a shard on another arm64 Mac runs the archive (`cargo nextest run --archive-file`), with the checkout only for fixtures.
-- **Another platform compiles once.** The R720 and the iMac each keep one checkout and build folder per repo, started from their own seed, and build their own archive for the batch: step 1 makes that our changed crates only. An arm64 archive doesn't run on the iMac, and nothing built on it is shared with the arm64 Macs.
+- **Another platform compiles once.** The R720 and the iMac each keep one checkout and build folder per repo, started from their own seed, and build their own archive for the batch: step 1 of §3 makes that our changed crates only. An arm64 archive doesn't run on the iMac, and nothing built on it is shared with the arm64 Macs.
 - **Not measured: the iMac's build time.** Its shard is worth having only if compiling our changed crates there and running its tests beats the Mac-only tests' turn on the Studio; time it before the queue counts on it.
 - **Each machine has its own store,** keyed as today (rustc version, triple, profile, `Cargo.lock`), built by its first job after a lock change.
 - **Rejected for now: sccache on shared storage.** It needs hits across folders and paths first (§1: 0 of 11).

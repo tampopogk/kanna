@@ -114,7 +114,7 @@ sequenceDiagram
 
 ## 4. The compile cache
 
-**Off since December 2026** ([fast builds §3](fast-builds.md#3-plan)): with sccache 0.14 and cargo 1.99, the same crates compiled into a second build folder got 0 of 11 hits, so the cache cost a lookup and a write per crate and saved nothing. `KANNA_SCCACHE=1` turns it back on, as below.
+**Off since December 2026** ([fast builds §3](fast-builds.md#3-built)): with sccache 0.14 and cargo 1.99, the same crates compiled into a second build folder got 0 of 11 hits, so the cache cost a lookup and a write per crate and saved nothing. `KANNA_SCCACHE=1` turns it back on, as below.
 
 `.cargo/config.toml` sets `build.rustc-wrapper` to `scripts/rustc-wrapper.sh`, so every `cargo` run, scripted or not, goes through it:
 
