@@ -1,5 +1,5 @@
 #!/bin/sh
-case "${KANNA_SCCACHE:-1}" in 0) exec "$@" ;; esac
+case "${KANNA_SCCACHE:-0}" in 1) ;; *) exec "$@" ;; esac
 command -v sccache >/dev/null 2>&1 || exec "$@"
 off="${TMPDIR:-/tmp}/kanna-sccache-off.$PPID"
 [ -e "$off" ] && exec "$@"
