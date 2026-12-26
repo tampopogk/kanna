@@ -411,7 +411,7 @@ fn rewrite(file: &Path, change: impl Fn(&str) -> Option<String>) -> bool {
     true
 }
 
-fn json_paths(text: &str, key: &str, from: &Path, to: &Path) -> Option<String> {
+pub fn json_paths(text: &str, key: &str, from: &Path, to: &Path) -> Option<String> {
     let (old, new) = (from.to_string_lossy(), to.to_string_lossy());
     let mut text = text.to_string();
     let mut changed = false;

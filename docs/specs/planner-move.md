@@ -55,9 +55,8 @@ sequenceDiagram
 | `not_planner` | only the project's planner moves itself, or is [brought back](#9-decided) |
 | `unreachable`, `not_found` | the machine is away, or isn't yours |
 | `other_version` | the two run different Kannas. It names both, and which to update. Builds are compared by version and commit, stricter than the [protocol check](machine-versions.md#2-protocols) |
-| `no_clone` | it has no clone of the project |
+| `in_the_way` | it has no clone of the project, and another folder is at the project's place (§5) |
 | `agent` | the planner's agent isn't Claude or Codex, or isn't installed or signed in there |
-| `untrusted` | the agent there hasn't been told to trust the folder, so it would stop at that question. Open the project there once |
 | `busy` | the planner there is working or asking you something (§6) |
 | `moving` | a move is under way already |
 
@@ -89,7 +88,7 @@ One file over the machines' own link, the `transfer` stream that tasks use: encr
 | Part | On arrival |
 |---|---|
 | The session's files (§2), each with its SHA-256 | Claude's go in the folder named for the repo's path there. Codex's go at the same place under its home, with `cwd` rewritten after the check, as [project import](project-folder.md) does |
-| main's commits that the other clone lacks, as a git bundle | main is fast-forwarded, if it can be (§5) |
+| main's commits that the other clone lacks, as a git bundle: all of them when it has no clone | main is fast-forwarded, if it can be, or the project is cloned (§5) |
 | Messages waiting for the planner | in its queue, in order |
 | The planner's schedules | §7 |
 | What was left behind (§5) | in the arrival message |
@@ -121,7 +120,17 @@ stateDiagram-v2
 
 ## 5. Arriving
 
-**main:** fast-forwarded when the main checkout there is on main, clean and behind. Otherwise it's left alone, and the planner is told why.
+**The project needn't be there, or be open.** You only name the machine.
+
+| On the other machine | Then |
+|---|---|
+| no clone of the project | Kanna makes one from the bundle at the project's place, `~/.kanna-v4/repos/OWNER/NAME`, with main checked out and the same origin URL. It needs no GitHub login there. The planner is told that only main came, not the other branches |
+| a clone, but no Desk open on it | the planner runs with no window until you open one (§8). No window opens by itself |
+| the agent doesn't trust the folder yet | it's trusted there if it was here, as [project import](project-folder.md) does, so the agent doesn't stop at that question with nobody watching |
+
+A clone made for a move that's then called off is removed, unless something in it has changed.
+
+**main,** in a clone that was there already: fast-forwarded when the main checkout there is on main, clean and behind. Otherwise it's left alone, and the planner is told why.
 
 **What doesn't move** is told to the planner in its first message there, from `kanna`:
 
@@ -186,6 +195,7 @@ Open kanna on studio to carry on with it.
 
 With the user, 2026-12-26:
 
+- **A move works when the project isn't checked out or open there** (§5). Rejected: refusing until you clone it and open it once.
 - **main travels with the session,** as a git bundle over the link. It works without a remote, and without GitHub credentials on the other side. The cost: a move doesn't update origin. Rejected: the planner pushes and the other side pulls.
 - **Relayed links are allowed.** A relay sees only ciphertext, as for a task. Rejected: refusing unless the path is direct, which would stop most moves away from home.
 - **Bring it back from here.** The terminal the planner left offers *Bring it back here* (§8), which asks the other machine to run the same move once its planner's turn is over.
@@ -208,12 +218,13 @@ It raises the [protocol](machine-versions.md#2-protocols). The `kanna-planning` 
 **Tests:**
 
 - **Unit:** the package and its checksums, Codex's `cwd`, each state of §4 with either daemon restarted, schedule names, a message ID taken once.
-- **e2e `planner_moves`,** two private instances with different home folders, real claude and codex against the mock model: there and back, the next message carrying both machines' turns and no second first message; a message and a schedule sent mid-move, read once.
+- **e2e `planner_moves`,** two private instances with different home folders, real claude and codex against the mock model: there and back, the next message carrying both machines' turns and no second first message; a message and a schedule sent mid-move, read once; a machine with no clone, and one with a clone and no Desk.
 - **e2e `planner_move_fails`,** the mock agent: a damaged package, a receiver gone before `held`, one gone after `go`, an agent that doesn't start, another version, a planner already there. After each, one planner runs, or none while the answer is awaited.
 - **By hand, before it ships:** the MacBook Pro and the Studio, both ways, with real accounts.
 
 ## 11. Limits
 
 - Claude and Codex only. opencode keeps sessions in one database, and antigravity's can't be found.
+- A clone made by a move has main only: other branches, submodules, Git LFS files and ignored files (`.env`, `node_modules`) don't come.
 - Tasks don't move with the planner; `kanna task move` moves a Shelf task.
 - Claude's own rewind (its saved file versions) doesn't reach back past a move.
