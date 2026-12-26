@@ -721,7 +721,7 @@ impl Tasks {
 
     fn receiving_place(&self, project: &str, url: Option<&str>, name: &str) -> Result<Option<String>, KmuxError> {
         if let Some(repo) = self.clone_of(project) {
-            return Ok(Some(repo));
+            return Ok(Some(fs::canonicalize(&repo).map_or(repo, |real| real.to_string_lossy().into_owned())));
         }
         let refuse = |why: String| KmuxError::new("in_the_way", format!("{} has no clone of the project, and can't make one: {why}", self.machines().me.name));
         if project.starts_with("url:") && url.is_none() {

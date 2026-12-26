@@ -731,3 +731,59 @@ WANT
   local hidden; hidden="$(cd "$rwork" && rk screenshot spec-remote -o "$vm/hidden.png" --json 2>&1)"
   [[ "$(field hidden <<<"$hidden")" == True && "$(head -c 4 "$vm/hidden.png" | tail -c 3)" == PNG ]] || { echo "remote_workspace: a parked pane wasn't drawn off screen: $hidden"; return 1; }
 }
+
+scenario planner_moves M4
+planner_moves() {
+  local claude="${KANNA_E2E_CLAUDE:-$(command -v claude)}" codex="${KANNA_E2E_CODEX:-$(command -v codex)}"
+  [[ -x "$claude" ]] || { echo "planner_moves: claude isn't installed (or set KANNA_E2E_CLAUDE)"; return 1; }
+  [[ -x "$codex" ]] || { echo "planner_moves: codex isn't installed (or set KANNA_E2E_CODEX)"; return 1; }
+  unset CODEX_HOME CLAUDE_CONFIG_DIR
+  local vm vm_pid agents="$KANNA_STATE_DIR/agents" harness="$repo_root/tools/agent-harness" vm_home agent real home side
+  vm_home="$(mktemp -d "$KANNA_STATE_DIR/vm-home.XXXX")" && mkdir -p "$agents" "$vm_home/.kanna-v4" && cp "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$vm_home/.kanna-v4/" || { echo "planner_moves line $LINENO"; return 1; }
+  vm_home="$(cd "$vm_home" && pwd -P)"
+  python3 -I "$harness/mock_server.py" --log "$agents/mock.jsonl" >"$agents/port" 2>"$agents/mock.log" &
+  check wait_for 10 eval '[[ -s "$agents/port" ]]' || { echo "planner_moves: the mock model didn't start"; return 1; }
+  for side in mbp vm; do
+    [[ $side == mbp ]] && home="$(cd "$KANNA_AGENTS_HOME" && pwd -P)" || home="$vm_home"
+    for agent in claude codex; do
+      [[ $agent == claude ]] && real="$claude" || real="$codex"
+      python3 -I "$harness/isolate.py" --agent $agent --real "$real" --home "$home" --port "$(cat "$agents/port")" --trust "$home/.kanna-v4/repos/team/claude-notes" --trust "$home/.kanna-v4/repos/team/codex-notes" --out "$agents/$side/$agent" || { echo "planner_moves line $LINENO"; return 1; }
+    done
+  done
+  export KANNA_PLANNING_AGENTS="$agents/mbp/claude $agents/mbp/codex"
+  machine_paired_vm planner_moves "$vm_home" "$agents/vm/claude $agents/vm/codex" || return 1
+  asked() { python3 -c 'import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1])]
+print(sum(1 for l in lines if l.get("turn") and l["path"].startswith(sys.argv[2]) and sys.argv[3] in l["prompt"] and all(any(w in h for h in l["history"]) for w in sys.argv[4:])))' "$agents/mock.jsonl" "$@"; }
+  lead() { python3 -c 'import json, sys
+reply = json.load(sys.stdin)
+planners = [w["dock"]["pane"] for w in reply["workspaces"] if "planner" in w["where"]]
+print(next((p["id"] + " " + (p.get("status") or "none") for p in reply["panes"] if p["id"] in planners and p["cwd"] == sys.argv[1]), " none"))' "$1"; }
+  here_lead() { raw '{"id":1,"cmd":"list","args":{}}' | lead "$here"; }
+  there_lead() { vraw '{"id":1,"cmd":"list","args":{}}' | lead "$there"; }
+  local role="You are the Kanna planning agent." here there path pane state said
+  for agent in claude codex; do
+    [[ $agent == claude ]] && path=/v1/messages || path=/v1/responses
+    here="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/$agent-notes" there="$vm_home/.kanna-v4/repos/team/$agent-notes"
+    mkdir -p "$here/.kanna" && git -C "$here" init -q -b main && printf '{"version": 1, "planning": {"agent": "%s"}}\n' "$agent" >"$here/.kanna/config.json" && git -C "$here" add -A && git -C "$here" -c user.email=e@e -c user.name=e commit -q -m first && git -C "$here" remote add origin "https://example.com/team/$agent-notes.git" || { echo "planner_moves line $LINENO"; return 1; }
+    here="$(cd "$here" && pwd -P)"
+    raw "{\"id\":1,\"cmd\":\"tasks\",\"args\":{\"action\":\"plan\",\"app\":\"daemon\",\"folder\":\"$here\",\"script\":\"${bin%/Helpers}/Resources/planner.sh\"}}" >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 60 eval '[[ "$(asked "$path" "$role")" == 1 ]]' || { echo "planner_moves: $agent wasn't told it's the planning agent"; read -r pane state <<<"$(here_lead)"; kanna read "$pane"; return 1; }
+    check wait_for 30 eval '[[ "$(here_lead)" == *" idle" ]]' || { echo "planner_moves: $agent isn't idle: $(here_lead)"; return 1; }
+    read -r pane state <<<"$(here_lead)"
+    kanna send "$pane" "NOTE_HERE $agent" >/dev/null && check wait_for 60 eval '[[ "$(asked "$path" "NOTE_HERE $agent" "$role")" -ge 1 ]]' || { echo "planner_moves: $agent didn't take the note"; kanna read "$pane"; return 1; }
+    sleep 3
+    said="$(KANNA_TERMINAL="$pane" kanna planner move vm)" && [[ "$said" == *"Moving to vm when this turn ends"*"clones it"* ]] || { echo "planner_moves: $agent: $said"; return 1; }
+    check wait_for 90 eval '[[ "$(asked "$path" "now, moved from mbp" "$role" "NOTE_HERE $agent")" == 1 ]]' || { echo "planner_moves: $agent on vm wasn't told it moved, in the same conversation"; tail -5 "$out/daemon.log" "$out/daemon-vm.log"; vmk read "$(there_lead | cut -d' ' -f1)"; return 1; }
+    check wait_for 30 eval '[[ "$(there_lead)" == *" idle" ]]' || { echo "planner_moves: $agent on vm isn't idle: $(there_lead)"; return 1; }
+    (cd "$here" && kanna task send planner "SENT_LATE $agent") >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 60 eval '[[ "$(asked "$path" "SENT_LATE $agent" "$role" "NOTE_HERE $agent")" -ge 1 ]]' || { echo "planner_moves: a message left on mbp didn't reach $agent on vm"; (cd "$here" && kanna task messages); return 1; }
+    check wait_for 30 eval '[[ "$(there_lead)" == *" idle" ]]' || { echo "planner_moves: $agent on vm isn't idle: $(there_lead)"; return 1; }
+    sleep 3
+    (cd "$here" && kanna planner move --back) >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 90 eval '[[ "$(asked "$path" "now, moved from vm" "$role" "NOTE_HERE $agent" "SENT_LATE $agent")" == 1 ]]' || { echo "planner_moves: $agent didn't come back with what was said on both"; tail -5 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+    [[ "$(asked "$path" "$role")" == 1 ]] || { echo "planner_moves: $agent was told it's the planner again"; return 1; }
+    check wait_for 20 eval '[[ "$(there_lead)" == " none" ]]' || { echo "planner_moves: a planner is still on vm: $(there_lead)"; return 1; }
+  done
+  stop_tied "$agents" "$KANNA_AGENTS_HOME/.codex" "$vm_home"
+}

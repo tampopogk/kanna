@@ -37,7 +37,7 @@ impl Held {
 }
 
 pub fn valid_id(session: &str) -> bool {
-    !session.is_empty() && session.len() <= 64 && session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    session.len() <= 64 && session.starts_with(|c: char| c.is_ascii_alphanumeric()) && session.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn root(stores: &Stores, agent: &str, repo: &Path) -> Result<PathBuf, String> {
@@ -276,6 +276,14 @@ mod tests {
     impl Drop for Lab {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_session_id_is_never_a_flag_or_a_path() {
+        assert!(valid_id("71cdbd3d-c59e-4961-bfba-2a5fedc00000"));
+        for bad in ["", "-r", "--dangerously-skip-permissions", "../x", "a/b", "a b", "a;b"] {
+            assert!(!valid_id(bad), "{bad}");
         }
     }
 

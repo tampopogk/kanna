@@ -1,6 +1,6 @@
 # Planner Move
 
-**Status:** approved (2026-12-26), being built · **Part of:** [planning terminal](planning-agent.md), [your machines](machines.md) · **Builds on:** [planner resume](planner-resume.md), [task transfer](task-transfer.md), [agent messaging](agent-messaging.md), [project import](project-folder.md) · **Model:** [planner-move](../../references/prototypes/planner-move/README.md)
+**Status:** built (2026-12-26), not yet tried between two real machines · **Part of:** [planning terminal](planning-agent.md), [your machines](machines.md) · **Builds on:** [planner resume](planner-resume.md), [task transfer](task-transfer.md), [agent messaging](agent-messaging.md), [project import](project-folder.md) · **Model:** [planner-move](../../references/prototypes/planner-move/README.md)
 
 You tell the planner "move to studio". It runs `kanna planner move studio` and ends its turn. The same conversation, with its whole history, carries on in that project's planner on the Studio, and the planner here is gone.
 
@@ -77,9 +77,9 @@ Found by running the real agents against a mock model, each "machine" a home fol
 | Through Kanna's start | `claude --resume ID` | [its app-server helper](codex-app-server.md), with the rewritten rollout |
 
 - **A cut-off transcript resumes without an error,** missing its end. So the receiver starts nothing until the checksums match.
-- **A forked session stands alone,** and compacting keeps the session's file. The session of a [parked Claude](agent-messaging.md#6-a-parked-claude) is the job's, which Kanna already keeps; its move is checked in the build.
+- **A forked session stands alone,** and compacting keeps the session's file. The session of a [parked Claude](agent-messaging.md#6-a-parked-claude) is the job's, which Kanna already keeps. Moving one isn't tested.
 - **Size:** this project's planner is 29 MB, 8 MB compressed.
-- **Not checked yet:** two real machines, and machines signed in to different Claude accounts (transcripts record the account). Both are on the build's list (§10).
+- **Not checked yet:** two real machines, and machines signed in to different Claude accounts (transcripts record the account).
 
 ## 3. What travels
 
@@ -89,9 +89,10 @@ One file over the machines' own link, the `transfer` stream that tasks use: encr
 |---|---|
 | The session's files (§2), each with its SHA-256 | Claude's go in the folder named for the repo's path there. Codex's go at the same place under its home, with `cwd` rewritten after the check, as [project import](project-folder.md) does |
 | main's commits that the other clone lacks, as a git bundle: all of them when it has no clone | main is fast-forwarded, if it can be, or the project is cloned (§5) |
-| Messages waiting for the planner | in its queue, in order |
 | The planner's schedules | §7 |
 | What was left behind (§5) | in the arrival message |
+
+Messages waiting for the planner aren't in it: they stay in this machine's queue and are passed on once the planner runs there (§7), so a move that fails has nothing to give back.
 
 The package is readable only by you (`0600`) and deleted on both machines once the move ends.
 
@@ -138,9 +139,10 @@ A clone made for a move that's then called off is removed, unless something in i
 [message from kanna] You're on studio now, moved from mbp. This is the same conversation.
 - Paths: /Users/jeremyhale/… there is /Users/jh/… here.
 - main: 9ba2b162 here, fast-forwarded from 0e0445d1.
-- Left running on mbp, and stopped: `npm run dev`.
-- Left on mbp: your scratch files, and uncommitted changes in docs/notes.md.
-- mbp's Desk tasks still run there. kanna task list shows them.
+- Left running on mbp, and stopped, so don't wait for it: `npm run dev`.
+- Left on mbp: uncommitted changes in docs/notes.md.
+- Left on mbp: your scratch files in .kanna/tmp.
+- mbp's tasks still run there. `kanna task list` shows them.
 Tell the user you're here, and carry on.
 ```
 
@@ -173,7 +175,7 @@ flowchart LR
 
 - **Kept first, then sent.** Each message carries an ID, and the other machine takes an ID once, so a resend isn't read twice. An unreachable machine means a wait, not a refusal. Today `kanna task send planner` never leaves its machine, so this is new.
 - **Schedules** for the planner move with it, since a sleeping laptop would miss them. A name that's taken there gets the old machine's name added (`evening-mbp`), except the built-in `quiz`, which stays single. Schedules for a task stay with the task.
-- **Desk news** from the machine it left still reaches it, each line saying `on mbp`. Today news with no planner here is dropped.
+- **Desk news** from the machine it left still reaches it, starting `On mbp:`. Today news with no planner here is dropped.
 - **The phone** follows the project's record to the new machine, as when [it moves the planner](mobile-machines.md#4-moving-the-planner), and the chat says it's the same conversation. A question it had open loses its buttons; typing the answer works.
 
 ## 8. What you see
@@ -188,7 +190,7 @@ Open kanna on studio to carry on with it.
 
   1  Bring it back here
   2  Start a new planner here
-  3  Resume "Release 4.3" (kept aside 24 Dec)
+  3  Resume claude (kept aside 24 Dec)
 ```
 
 ## 9. Decided
@@ -208,18 +210,19 @@ With the user, 2026-12-26:
 | `kanna planner move MACHINE` | from the planner's terminal: replies `{to, whenTurnEnds, left}` or an error of §1 |
 | `kanna planner move --back` | from any terminal in the project on the machine it left: *Bring it back here* |
 | `kanna planner list`, `kanna planner resume N` | §6 |
-| `replica {action: "planner-ask" \| "planner-go" \| "planner-state"}` | between daemons, on a `sync` stream |
+| `replica {action: "planner-ask" \| "planner-go" \| "planner-drop" \| "planner-back" \| "planner-message"}` | between daemons, on a `sync` stream. `planner-go` can be repeated and answers how far the start is, so it's also the question of §4; `planner-drop` calls off a move that isn't given |
 | a `transfer` stream with `args.planner` | the package; the reply is `held` or why not |
-| `transfers` | a row on each side, as for a task, with the states of §4 |
+| `planner_moves` | a table of its own, a row on each side, with the states of §4 |
+| `planner {action: "page" \| "new"}` | what the terminal of a planner that left shows, and its *Start a new planner here* |
 | `planners.doc` | gains `aside` (the conversations kept) and `gone` (`to`, `at`) |
 
-It raises the [protocol](machine-versions.md#2-protocols). The `kanna-planning` skill gains: *when the user tells you to move to MACHINE, commit or mention what the command says stays behind, run `kanna planner move MACHINE`, say you're moving and end your turn. Only when they ask.*
+It raises the [protocol](machine-versions.md#2-protocols). The `kanna-planning` skill tells the planner to run the command only when the user says to move, to say what stays behind, and to end its turn.
 
 **Tests:**
 
-- **Unit:** the package and its checksums, Codex's `cwd`, each state of §4 with either daemon restarted, schedule names, a message ID taken once.
-- **e2e `planner_moves`,** two private instances with different home folders, real claude and codex against the mock model: there and back, the next message carrying both machines' turns and no second first message; a message and a schedule sent mid-move, read once; a machine with no clone, and one with a clone and no Desk.
-- **e2e `planner_move_fails`,** the mock agent: a damaged package, a receiver gone before `held`, one gone after `go`, an agent that doesn't start, another version, a planner already there. After each, one planner runs, or none while the answer is awaited.
+- **Unit:** the package and its checksums (a damaged one is refused), Codex's `cwd`, the clone and its origin, schedule names, the arrival message.
+- **`crates/kanna/tests/machines_planner.rs`,** two private daemons and the mock agent: there and back with no clone there, a message and a schedule following, each once; a planner already there; the terminal it left; another version; an agent that doesn't start; the receiver stopped while it holds the planner and after `go`, and the sender stopped once it's given. After each, one planner runs, or none while the answer is awaited.
+- **e2e `planner_moves`,** real claude and codex against the mock model, two instances with different home folders: there and back, the next message carrying both machines' turns and no second first message.
 - **By hand, before it ships:** the MacBook Pro and the Studio, both ways, with real accounts.
 
 ## 11. Limits
