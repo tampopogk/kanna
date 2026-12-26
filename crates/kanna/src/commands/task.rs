@@ -413,6 +413,7 @@ fn sent(reply: &Value) -> String {
         (Some("queued"), _) => format!("queued: {who} has it in Codex's queue and reads it once its turn is over"),
         _ if held.is_some() => format!("held: {}", held.unwrap_or_default()),
         (Some("needs-you"), _) => format!("waiting: {who} is asking the user something; it reads it once that's answered"),
+        (Some("no-planner"), Some(away)) => format!("waiting: {away}; it reads it there"),
         (Some("no-planner"), _) => {
             let project = reply["to"].as_str().and_then(|to| to.strip_prefix(crate::route::PLANNER_OF)).unwrap_or("this repo");
             let machine = reply["elsewhere"].as_str().or(settled["machine"].as_str()).filter(|m| !m.is_empty()).map_or(String::new(), |m| format!(" on {m}"));
@@ -933,6 +934,7 @@ mod send_tests {
         assert_eq!(said(with(task.clone(), json!({ "state": "queued" }))), "queued: task-5e2c \"Spec\" has it in Codex's queue and reads it once its turn is over");
         assert_eq!(said(with(json!("planner"), json!({ "state": "needs-you" }))), "waiting: this repo's planner is asking the user something; it reads it once that's answered");
         assert_eq!(said(with(json!("planner:tabo"), json!({ "state": "no-planner", "machine": "mbp" }))), "waiting: no planner is open for tabo on mbp; it reads it when one opens");
+        assert_eq!(said(with(json!("planner"), json!({ "state": "no-planner", "why": "the planner moved to studio" }))), "waiting: the planner moved to studio; it reads it there");
         assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "desk" }))), "waiting: task-5e2c \"Spec\" is stopped on the Desk; it reads it when the user starts it");
         assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "shelf" }))), "waiting: task-5e2c \"Spec\" is stopped on the Shelf; it starts for it and reads it when a Shelf runner is free");
         assert_eq!(said(with(task.clone(), json!({ "state": "stopped", "why": "asking" }))), "waiting: Kanna stopped task-5e2c \"Spec\" while it was asking the user something; it reads it once the user starts it and answers");

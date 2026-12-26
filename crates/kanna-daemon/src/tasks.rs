@@ -28,6 +28,7 @@ mod instance;
 mod merging;
 mod moving;
 mod phone;
+mod planner_moving;
 pub(crate) use phone::tail;
 mod workers;
 
@@ -1115,6 +1116,8 @@ pub struct Tasks {
     fill_at: Cell<Option<Instant>>,
     waiting: RefCell<Vec<Message>>,
     thread_events: RefCell<Vec<ThreadEvent>>,
+    planner_moving: planner_moving::Moving,
+    pub on_schedules: RefCell<Option<Box<dyn Fn(&str)>>>,
     ready: RefCell<HashMap<String, Ready>>,
     pub planners: RefCell<Option<Box<dyn Fn() -> Vec<String>>>>,
     pub windowless: RefCell<Option<Box<dyn Fn() -> Vec<String>>>>,
@@ -1224,6 +1227,7 @@ enum Asked {
     WorkBack(String),
     WorkUnbundled(workers::Taking),
     Forward(Responder),
+    Then(planner_moving::PeerThen),
 }
 
 const SYNC_EVERY: Duration = Duration::from_secs(3);
@@ -1327,6 +1331,8 @@ impl Tasks {
             fill_at: Cell::new(Some(Instant::now())),
             waiting: RefCell::new(waiting),
             thread_events: RefCell::default(),
+            planner_moving: planner_moving::Moving::default(),
+            on_schedules: RefCell::default(),
             ready: RefCell::default(),
             planners: RefCell::default(),
             windowless: RefCell::default(),
@@ -1990,6 +1996,7 @@ impl Tasks {
             }
             Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) => {}
             Asked::Forward(responder) => responder.reply(forwarded(reply)),
+            Asked::Then(then) => then(self, reply),
             Asked::Seek { id, owner } => self.sought(id, owner, reply),
             Asked::WorkSent(id) => self.worker_sent(id, reply),
             Asked::WorkBack(id) => self.worker_back(id, reply),
@@ -2165,6 +2172,7 @@ impl Tasks {
             return responder.reply(Err(self.moving_refusal()));
         }
         match string(args, "action") {
+            Some("transfer" | "planner-ask" | "planner-go" | "planner-drop" | "planner-back" | "planner-message") if args.get("planner").is_some() || string(args, "action") != Some("transfer") => self.planner_from(peer, args, responder),
             Some("transfer") if args.get("worker").is_some() => self.take_worker(peer, args, responder),
             Some("transfer") => self.take_transfer(peer, args, responder),
             _ => responder.reply(self.replica_from(peer, args)),
@@ -2379,6 +2387,7 @@ impl Tasks {
         if ended || status == Some(Status::Working) {
             self.unwatch_background(pane);
         }
+        self.planner_turn(pane, status, ended, now);
         if let Some(finishing) = self.finishing.borrow_mut().get_mut(pane) {
             if ended {
                 finishing.turn.see(Some(Status::Working), now);
@@ -2628,8 +2637,9 @@ impl Tasks {
         let setups = (!self.setting_up.borrow().is_empty()).then(|| now + SETUP_EVERY);
         let news = self.tell_planners(now);
         let workers = self.tick_workers();
+        let planners = self.tick_planner_moves(now);
         let asks = self.next_ask(now);
-        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, asks, Some(self.sync_at.get())].into_iter().flatten().min()
+        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, planners, asks, Some(self.sync_at.get())].into_iter().flatten().min()
     }
 
     fn look_for_background(&self, now: Instant) {
@@ -3356,6 +3366,14 @@ impl Tasks {
         );
         let this = Rc::downgrade(self);
         core.add_command(
+            "planner",
+            Rc::new(move |args, responder| match this.upgrade() {
+                Some(this) => this.planner_command(&args, responder),
+                None => responder.reply(Err(gone())),
+            }),
+        );
+        let this = Rc::downgrade(self);
+        core.add_command(
             "project",
             Rc::new(move |args, responder| {
                 let Some(this) = this.upgrade() else { return responder.reply(Err(gone())) };
@@ -3647,6 +3665,7 @@ impl Tasks {
         }
         let Some(to) = string(args, "to").filter(|to| *to != PLANNER) else { return Some(responder) };
         let found = match addressing::planner_address(to) {
+            Some(word) if self.message_waits_here(word) => return Some(responder),
             Some(word) => self.planner_elsewhere(word).map(|owner| (to.to_string(), owner)),
             None => self.resolve(to).ok().flatten().and_then(|id| self.owner_elsewhere(&id).map(|owner| (id, owner))),
         };
@@ -4760,9 +4779,12 @@ impl Tasks {
         if !folder.is_dir() {
             return Err(KmuxError::new("not_found", format!("{repo} isn't on this machine")));
         }
+        if let Some(away) = self.planner_away(repo) {
+            return Err(KmuxError::new("moved", away));
+        }
         let context = planning_context(&config_files(folder));
         let zsh = Some(self.state.join("shell/zsh")).filter(|dir| dir.join(".zshenv").is_file());
-        let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).into_iter().flat_map(|dir| [dir.join("planner.sh"), dir.join("../Resources/planner.sh")]).find(|s| s.is_file());
+        let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).into_iter().flat_map(|dir| [dir.join("planner.sh"), dir.join("../Resources/planner.sh")]).chain(std::env::var_os("KANNA_PLANNER_SCRIPT").map(PathBuf::from)).find(|s| s.is_file());
         let kept = crate::agents::home().join(".kanna-v4");
         let agents = planner_agents(context);
         let chosen = self.db.planner(repo).ok().flatten().and_then(|k| string(&k, "agent").map(String::from)).or_else(|| setting_agent(folder)).filter(|name| agents.iter().any(|(n, _, _, _)| n == name)).or_else(|| agents.first().map(|(name, ..)| name.clone())).ok_or_else(|| KmuxError::new("no_agent", "no agent is installed here"))?;
@@ -4839,10 +4861,15 @@ impl Tasks {
     fn planner_starts(&self, args: &Value, find: impl FnOnce(SystemTime) -> Option<String>, probing: bool) -> Result<Map, KmuxError> {
         let (pane, project, context) = Self::planner_in(args)?;
         let prompts = prompts(&config_files(&project));
-        let name = string(args, "agent").ok_or_else(|| bad("say which agent"))?;
-        let program = planner_program(name, context).ok_or_else(|| bad(format!("{name} isn't an agent a planning terminal starts")))?;
         let key = project.to_string_lossy().to_string();
+        if self.planner_away(&key).is_some() {
+            return Ok(Map::from_iter([("page".to_string(), json!(true))]));
+        }
         let kept = self.db.planner(&key).ok().flatten();
+        let arriving = kept.as_ref().and_then(|k| string(k, "arriving")).map(String::from);
+        let chosen = kept.as_ref().filter(|k| arriving.is_some() || k["running"] == false && k["chosen"] == true).and_then(|k| string(k, "agent"));
+        let name = chosen.or(string(args, "agent")).ok_or_else(|| bad("say which agent"))?;
+        let program = planner_program(name, context).ok_or_else(|| bad(format!("{name} isn't an agent a planning terminal starts")))?;
         let core = self.core.upgrade();
         let live = |other: &str| core.as_ref().is_some_and(|core| alive(core, other));
         let asked = std::cell::Cell::new(false);
@@ -4857,6 +4884,7 @@ impl Tasks {
         let group = string(args, "group").filter(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit()));
         let after = kept.as_ref().and_then(|k| string(k, "group")).filter(|before| Some(*before) != group).filter(|_| matches!(back, Comeback::Resume(_))).map(String::from);
         let (command, session, said) = match back {
+            Comeback::Resume(session) if arriving.is_some() => (resumed_as(&program, context, prompts, &session), Some(session), format!("{label}'s planner moved here.")),
             Comeback::Resume(session) => (resumed_or_started(&program, PLANNER_ROLE, context, prompts, &session), Some(session), format!("Back to {label}'s planning conversation.")),
             back => {
                 let new = agent(&program).and_then(|a| a.named).and_then(|_| uuid().ok());
@@ -4869,11 +4897,12 @@ impl Tasks {
             }
         };
         log!("kanna-daemon: the planner in {pane} starts {name} on {key}{}", session.as_deref().map_or(String::new(), |s| format!(" in session {s}")));
-        let doc = json!({ "agent": name, "session": opt(session.as_deref()), "started": num(now()), "pane": pane, "group": opt(group), "running": true });
+        let aside = kept.as_ref().map_or(Value::Null, |k| k["aside"].clone());
+        let doc = json!({ "agent": name, "session": opt(session.as_deref()), "started": num(now()), "pane": pane, "group": opt(group), "running": true, "aside": aside, "arriving": opt(arriving.as_deref()) });
         if let Err(error) = self.db.put_planner(&key, &doc) {
             log!("kanna-daemon: can't keep {key}'s planner: {error}");
         }
-        Ok(Map::from_iter([("command".to_string(), json!(command)), ("said".to_string(), json!(said)), ("after".to_string(), opt(after.as_deref())), ("project".to_string(), json!(key))]))
+        Ok(Map::from_iter([("command".to_string(), json!(command)), ("said".to_string(), json!(said)), ("after".to_string(), opt(after.as_deref())), ("agent".to_string(), json!(name)), ("project".to_string(), json!(key))]))
     }
 
     fn planner_quit(self: &Rc<Self>, args: &Value, responder: Responder) {
@@ -4895,9 +4924,19 @@ impl Tasks {
             let started = kept.get("started").and_then(Value::as_f64).map(|at| UNIX_EPOCH + Duration::from_secs_f64(at));
             let session = said.or_else(|| string(&kept, "session").map(String::from));
             let finish = move |this: &Tasks, session: Option<String>| {
+                let left = string(&kept, "pane").unwrap_or_default().to_string();
                 let mut doc = kept.clone();
                 doc["session"] = opt(session.as_deref());
                 doc["running"] = json!(false);
+                doc["quit"] = json!(true);
+                let same = this.db.planner(&key).ok().flatten().is_some_and(|k| k["pane"] == doc["pane"] && k["started"] == doc["started"]);
+                if this.planner_away(&key).is_some() || this.planner_leaving(&left) || !same {
+                    if same {
+                        let _ = this.db.put_planner(&key, &doc);
+                    }
+                    this.planner_left(&left, session);
+                    return responder.reply(Ok(Map::from_iter([("page".to_string(), json!(true))])));
+                }
                 if let Err(error) = this.db.put_planner(&key, &doc) {
                     log!("kanna-daemon: can't keep {key}'s planner: {error}");
                 }
@@ -5276,6 +5315,13 @@ impl Tasks {
     }
 
     fn planner_of(&self, repo: &str, planners: &[String]) -> Option<String> {
+        match self.gone_to(repo) {
+            Some(_) => None,
+            None => self.planner_terminal(repo, planners),
+        }
+    }
+
+    fn planner_terminal(&self, repo: &str, planners: &[String]) -> Option<String> {
         let core = self.core.upgrade()?;
         let repo = Path::new(repo);
         planners.iter().cloned().find(|pane| alive(&core, pane) && core.pane(pane).and_then(|p| project(p.cwd.as_deref())).is_some_and(|r| same_folder(&r, repo)))
@@ -5283,7 +5329,9 @@ impl Tasks {
 
     fn news_for(&self, entry: &Entry, what: What, by: Option<&str>) -> Option<desk_news::Item> {
         let planners = self.planners();
-        self.planner_of(&entry.repo, &planners)?;
+        if !self.planner_hears(&entry.repo, &planners) {
+            return None;
+        }
         if by.is_some_and(|by| planners.iter().any(|p| p == by) && self.planner_of(&entry.repo, &[by.to_string()]).is_some()) {
             return None;
         }
@@ -5330,10 +5378,11 @@ impl Tasks {
         if !due.is_empty() {
             let planners = self.planners();
             for (repo, text) in due {
-                if self.planner_of(&repo, &planners).is_none() {
+                if !self.planner_hears(&repo, &planners) {
                     log!("kanna-daemon: no planner runs for {repo}, so its Desk news is dropped");
                     continue;
                 }
+                let text = self.news_from_here(&repo, text);
                 if let Err(error) = self.post(PLANNER, Some(&repo), desk_news::SENDER, &text) {
                     log!("kanna-daemon: couldn't tell {repo}'s planner about its Desk: {}", error.message);
                 }

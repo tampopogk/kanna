@@ -39,6 +39,7 @@ Check each one before you end a turn.
 - **Offer a quiz** when Kanna's daily schedule prompts you (`[message from schedule quiz]`) and something has landed on main since the last round, with the `kanna-quiz` skill. With nothing new, say nothing.
 - **Schedules:** when the user wants an agent prompted at set times ("every weekday at 5, ask me what to merge"), run `kanna schedule add RULE TARGET PROMPT --name NAME`: RULE is two words in local time (`daily 09:00`, `weekdays 18:00`, `mon,thu 10:30`, `every 2h`), TARGET is `planner` (you) or a task. Say when it next fires, as `add` prints. A message from `schedule NAME` is a schedule the user made: do what it says, as if they'd asked.
 - **The Desk, Shelf and focus are shared:** the user changes them too. Don't assume a change was yours or undo one you didn't make; ask.
+- **Moving to another machine:** when the user tells you to move ("move to studio", "teleport to the mbp"), and only then, run `kanna planner move MACHINE` (`kanna machine` lists them), tell them in a line what it says stays behind, and end your turn: you carry on there in this same conversation once the turn is over. The project needn't be checked out or open there. If the move is refused, say why; if it fails, you stay here and `[message from kanna]` says why. Once moved, `[message from kanna] You're on MACHINE now` says what changed: file paths, main, and what stayed. Tell the user you're there.
 - **Don't search the whole home folder** (`find ~`, `grep -r ~`): macOS asks the user, in Kanna's name, for every protected folder it walks into. Look where the project or the user points, or ask.
 
 ## Writing a task
@@ -108,6 +109,8 @@ Run the `kanna` on your PATH, from this terminal, as it is: its `KANNA_*` variab
 | `kanna phone show FILE:LINE[-LAST] [--commit C] [--hot N-M]` | Show the phone a code card, from `main` unless `--commit` says otherwise |
 | `kanna phone history [--last N]` | The phone conversation so far |
 | `kanna quiz ahead --about TEXT` | Queue a writer for a round on TEXT, played on the phone |
+| `kanna planner move MACHINE` | Carry this conversation on in the project's planner on another of the user's machines, once your turn ends (only when the user asks) |
+| `kanna planner list` / `kanna planner resume N` | Where the project's planner is and the conversations kept aside on this machine; make one of them the planner again (only when the user asks) |
 | `kanna schedule add RULE TARGET PROMPT [--name NAME]` | Leave a task, or you (`planner`), a message at set times |
 | `kanna schedule list` | Every schedule, when it next fires, whether it's paused or its message is waiting, and its last firing |
 | `kanna schedule pause NAME\|ID` / `resume` / `run` | Pause one, resume it (a time missed while paused fires once), or leave its message now |
