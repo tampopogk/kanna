@@ -1,6 +1,6 @@
 # Planner Move
 
-**Status:** proposed (2026-12-26, for review; [decisions for you](#9-decisions-for-you)) · **Part of:** [planning terminal](planning-agent.md), [your machines](machines.md) · **Builds on:** [planner resume](planner-resume.md), [task transfer](task-transfer.md), [agent messaging](agent-messaging.md), [project import](project-folder.md) · **Model:** [planner-move](../../references/prototypes/planner-move/README.md)
+**Status:** approved (2026-12-26), being built · **Part of:** [planning terminal](planning-agent.md), [your machines](machines.md) · **Builds on:** [planner resume](planner-resume.md), [task transfer](task-transfer.md), [agent messaging](agent-messaging.md), [project import](project-folder.md) · **Model:** [planner-move](../../references/prototypes/planner-move/README.md)
 
 You tell the planner "move to studio". It runs `kanna planner move studio` and ends its turn. The same conversation, with its whole history, carries on in that project's planner on the Studio, and the planner here is gone.
 
@@ -18,7 +18,7 @@ A task's move writes a handoff for a new agent ([task transfer §4](task-transfe
 6. [A planner already there](#6-a-planner-already-there)
 7. [Messages, schedules, news and the phone](#7-messages-schedules-news-and-the-phone)
 8. [What you see](#8-what-you-see)
-9. [Decisions for you](#9-decisions-for-you)
+9. [Decided](#9-decided)
 10. [Interfaces and tests](#10-interfaces-and-tests)
 11. [Limits](#11-limits)
 
@@ -52,7 +52,7 @@ sequenceDiagram
 
 | Refused | Because |
 |---|---|
-| `not_planner` | only the project's planner moves itself |
+| `not_planner` | only the project's planner moves itself, or is [brought back](#9-decided) |
 | `unreachable`, `not_found` | the machine is away, or isn't yours |
 | `other_version` | the two run different Kannas. It names both, and which to update. Builds are compared by version and commit, stricter than the [protocol check](machine-versions.md#2-protocols) |
 | `no_clone` | it has no clone of the project |
@@ -177,22 +177,26 @@ flowchart LR
 kanna's planner moved to studio at 15:04.
 Open kanna on studio to carry on with it.
 
-  1  Start a new planner here
-  2  Resume "Release 4.3" (kept aside 24 Dec)
+  1  Bring it back here
+  2  Start a new planner here
+  3  Resume "Release 4.3" (kept aside 24 Dec)
 ```
 
-## 9. Decisions for you
+## 9. Decided
 
-1. **main travels with the session; no push is needed.** You asked for the planner to push and the other side to pull. The link already carries git bundles, which works without a remote and without GitHub credentials on the other side (a daemon with nobody logged in may have none). The cost is that origin isn't updated by a move. *Recommended.*
-2. **Relayed links are allowed.** When two machines can't reach each other directly, the link runs through your relay or Kanna's, which sees only ciphertext, as for a task. The alternative refuses unless the path is direct, so a move away from home often fails. *Recommended: allow.*
-3. **Bringing it back from here.** With the planner on the Studio and you at the MacBook Pro, you'd have to reach the Studio's planner to tell it. A third choice in the terminal above, *Bring it back here*, would ask the Studio to run the same move. It's small, and beyond what you asked for. *Recommended.*
-4. **The phone's *Run the planner here*** starts a separate planner today. It could do this move instead. *Recommended as a task of its own, after this one.*
+With the user, 2026-12-26:
+
+- **main travels with the session,** as a git bundle over the link. It works without a remote, and without GitHub credentials on the other side. The cost: a move doesn't update origin. Rejected: the planner pushes and the other side pulls.
+- **Relayed links are allowed.** A relay sees only ciphertext, as for a task. Rejected: refusing unless the path is direct, which would stop most moves away from home.
+- **Bring it back from here.** The terminal the planner left offers *Bring it back here* (§8), which asks the other machine to run the same move once its planner's turn is over.
+- **The phone's *Run the planner here*** does this move too, in a task of its own after this one. Until then it starts a separate planner.
 
 ## 10. Interfaces and tests
 
 | Interface | Does |
 |---|---|
 | `kanna planner move MACHINE` | from the planner's terminal: replies `{to, whenTurnEnds, left}` or an error of §1 |
+| `kanna planner move --back` | from any terminal in the project on the machine it left: *Bring it back here* |
 | `kanna planner list`, `kanna planner resume N` | §6 |
 | `replica {action: "planner-ask" \| "planner-go" \| "planner-state"}` | between daemons, on a `sync` stream |
 | a `transfer` stream with `args.planner` | the package; the reply is `held` or why not |
