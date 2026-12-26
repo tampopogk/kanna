@@ -6,6 +6,7 @@ mod pty;
 pub mod server;
 pub mod session;
 mod sig;
+pub mod trial;
 pub mod upgrade;
 
 use serde_json::{json, Value};

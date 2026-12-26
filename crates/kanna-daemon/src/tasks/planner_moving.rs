@@ -13,6 +13,8 @@ const START_LIMIT: f64 = 60.0;
 
 const HELD_LIMIT: f64 = 3600.0;
 
+const LOOK_LIMIT: Duration = Duration::from_secs(10);
+
 const ASK_EVERY: Duration = Duration::from_secs(3);
 
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
@@ -160,16 +162,19 @@ fn main_from(doc: &Value) -> clone::Main {
     clone::Main { branch: string(doc, "branch").unwrap_or_default().into(), commit: string(doc, "commit").unwrap_or_default().into() }
 }
 
-fn installed(program: &str) -> bool {
-    if program.contains('/') {
-        return Path::new(program).is_file();
+fn planner_finds(script: &Path, program: &str, folder: Option<&str>, env: &[(String, Option<String>)]) -> bool {
+    let look = format!("exec {} --has {}", quote(&script.to_string_lossy()), quote(program));
+    match kanna_keeper::trial::run(&look, folder, env, LOOK_LIMIT) {
+        Ok(Some(status)) => status.shell_status() == 0,
+        Ok(None) => {
+            log!("kanna-daemon: a terminal here took over {LOOK_LIMIT:?} to look for {program}, so the planner's start will say");
+            true
+        }
+        Err(why) => {
+            log!("kanna-daemon: couldn't look for {program} as a terminal does, so the planner's start will say: {why}");
+            true
+        }
     }
-    let inside = |dir: PathBuf| dir.join(program).is_file();
-    if std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(inside)) {
-        return true;
-    }
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    Command::new(shell).args(["-lc", &format!("command -v {}", quote(program))]).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success())
 }
 
 struct Packing {
@@ -763,15 +768,17 @@ impl Tasks {
         }
         let context = planning_context(&config_files(Path::new(repo.as_deref().unwrap_or("/"))));
         let program = ["claude", "codex"].contains(&agent.as_str()).then(|| planner_program(&agent, context)).flatten();
+        let Some(script) = planner_script() else { return responder.reply(Err(KmuxError::new("agent", format!("Kanna's planner script is missing on {me}, so it can't start a planner")))) };
+        let env = self.terminal_env.borrow().clone();
         crate::runtime::spawn("a planner's place", async move {
             let found = off_loop(move || {
-                let there = program.is_some_and(|program| installed(&program));
+                let there = program.is_some_and(|program| planner_finds(&script, &program, repo.as_deref(), &env));
                 (there, repo.as_deref().map(|repo| crate::transfer::heads(Path::new(repo))), repo)
             })
             .await;
             responder.reply(match found {
                 Some((true, heads, repo)) => Ok(Map::from_iter([("heads".to_string(), json!(heads.unwrap_or_default())), ("clone".to_string(), json!(repo.is_none()))])),
-                Some((false, ..)) => Err(KmuxError::new("agent", format!("{agent} isn't installed on {me}"))),
+                Some((false, ..)) => Err(KmuxError::new("agent", format!("{agent} isn't installed on {me}: a terminal there doesn't find it"))),
                 None => Err(gone()),
             });
         });

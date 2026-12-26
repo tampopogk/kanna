@@ -534,6 +534,10 @@ pub fn planner_command(script: Option<&str>, context: Option<u64>, zsh: Option<&
     format!("{limit}{ask}{integrate}exec \"${{SHELL:-/bin/sh}}\" -l")
 }
 
+fn planner_script() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).into_iter().flat_map(|dir| [dir.join("planner.sh"), dir.join("../Resources/planner.sh")]).chain(std::env::var_os("KANNA_PLANNER_SCRIPT").map(PathBuf::from)).find(|s| s.is_file())
+}
+
 fn planner_program(name: &str, context: Option<u64>) -> Option<String> {
     planner_agents(context).into_iter().find(|(n, _, _, _)| n == name).map(|(_, program, _, _)| program)
 }
@@ -1164,6 +1168,7 @@ pub struct Tasks {
     checked: Cell<(Instant, i64)>,
     sync_at: Cell<Instant>,
     pub repos: RefCell<Option<PathBuf>>,
+    pub terminal_env: RefCell<Vec<(String, Option<String>)>>,
     importing: RefCell<Option<project_import::Import>>,
     watching: Cell<bool>,
     again: Cell<bool>,
@@ -1375,6 +1380,7 @@ impl Tasks {
             checked: Cell::new((Instant::now(), replica::wall())),
             sync_at: Cell::new(Instant::now()),
             repos: RefCell::default(),
+            terminal_env: RefCell::default(),
             importing: RefCell::default(),
             watching: Cell::new(false),
             again: Cell::new(false),
@@ -4784,7 +4790,7 @@ impl Tasks {
         }
         let context = planning_context(&config_files(folder));
         let zsh = Some(self.state.join("shell/zsh")).filter(|dir| dir.join(".zshenv").is_file());
-        let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).into_iter().flat_map(|dir| [dir.join("planner.sh"), dir.join("../Resources/planner.sh")]).chain(std::env::var_os("KANNA_PLANNER_SCRIPT").map(PathBuf::from)).find(|s| s.is_file());
+        let beside = planner_script();
         let kept = crate::agents::home().join(".kanna-v4");
         let agents = planner_agents(context);
         let chosen = self.db.planner(repo).ok().flatten().and_then(|k| string(&k, "agent").map(String::from)).or_else(|| setting_agent(folder)).filter(|name| agents.iter().any(|(n, _, _, _)| n == name)).or_else(|| agents.first().map(|(name, ..)| name.clone())).ok_or_else(|| KmuxError::new("no_agent", "no agent is installed here"))?;

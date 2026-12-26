@@ -1,6 +1,6 @@
 # Planner Move
 
-**Status:** built (2026-12-26), not yet tried between two real machines · **Part of:** [planning terminal](planning-agent.md), [your machines](machines.md) · **Builds on:** [planner resume](planner-resume.md), [task transfer](task-transfer.md), [agent messaging](agent-messaging.md), [project import](project-folder.md) · **Model:** [planner-move](../../references/prototypes/planner-move/README.md)
+**Status:** built (2026-12-26); claude's planner tried both ways between the MacBook Pro and the Studio, codex's not yet · **Part of:** [planning terminal](planning-agent.md), [your machines](machines.md) · **Builds on:** [planner resume](planner-resume.md), [task transfer](task-transfer.md), [agent messaging](agent-messaging.md), [project import](project-folder.md) · **Model:** [planner-move](../../references/prototypes/planner-move/README.md)
 
 You tell the planner "move to studio". It runs `kanna planner move studio` and ends its turn. The same conversation, with its whole history, carries on in that project's planner on the Studio, and the planner here is gone.
 
@@ -56,9 +56,11 @@ sequenceDiagram
 | `unreachable`, `not_found` | the machine is away, or isn't yours |
 | `other_version` | the two run different Kannas. It names both, and which to update. Builds are compared by version and commit, stricter than the [protocol check](machine-versions.md#2-protocols) |
 | `in_the_way` | it has no clone of the project, and another folder is at the project's place (§5) |
-| `agent` | the planner's agent isn't Claude or Codex, or isn't installed or signed in there |
+| `agent` | the planner's agent isn't Claude or Codex, or a terminal there doesn't find it (below) |
 | `busy` | the planner there is working or asking you something (§6) |
 | `moving` | a move is under way already |
+
+**Whether the agent is there** is what the planning terminal there would find: Kanna runs the planner script's own lookup (`planner.sh --has claude`) in the shell, environment and pty a Kanna terminal starts with, so a folder that only `~/.zshrc` puts on PATH counts. The daemon's own PATH doesn't: a served daemon's is bare. A lookup that takes over 10 seconds, or can't run, doesn't refuse the move. An agent that is found but doesn't start, because it isn't signed in for one, leaves the planner here (§4).
 
 **The turn's end:** Kanna waits up to 10 minutes for it. A turn that runs longer calls the move off and is not cut short. Anything you type before the planner quits is a turn it finishes first.
 
@@ -79,7 +81,7 @@ Found by running the real agents against a mock model, each "machine" a home fol
 - **A cut-off transcript resumes without an error,** missing its end. So the receiver starts nothing until the checksums match.
 - **A forked session stands alone,** and compacting keeps the session's file. The session of a [parked Claude](agent-messaging.md#6-a-parked-claude) is the job's, which Kanna already keeps. Moving one isn't tested.
 - **Size:** this project's planner is 29 MB, 8 MB compressed.
-- **Not checked yet:** two real machines, and machines signed in to different Claude accounts (transcripts record the account).
+- **Not checked yet:** codex between two real machines, and machines signed in to different Claude accounts (transcripts record the account).
 
 ## 3. What travels
 
@@ -221,9 +223,9 @@ It raises the [protocol](machine-versions.md#2-protocols). The `kanna-planning` 
 **Tests:**
 
 - **Unit:** the package and its checksums (a damaged one is refused), Codex's `cwd`, the clone and its origin, schedule names, the arrival message.
-- **`crates/kanna/tests/machines_planner.rs`,** two private daemons and the mock agent: there and back with no clone there, a message and a schedule following, each once; a planner already there; the terminal it left; another version; an agent that doesn't start; the receiver stopped while it holds the planner and after `go`, and the sender stopped once it's given. After each, one planner runs, or none while the answer is awaited.
+- **`crates/kanna/tests/machines_planner.rs`,** two private daemons and the mock agent: there and back with no clone there, a message and a schedule following, each once; a planner already there; the terminal it left; another version; an agent only `~/.zshrc` puts on PATH, and one no terminal finds; an agent that doesn't start; the receiver stopped while it holds the planner and after `go`, and the sender stopped once it's given. After each, one planner runs, or none while the answer is awaited.
 - **e2e `planner_moves`,** real claude and codex against the mock model, two instances with different home folders: there and back, the next message carrying both machines' turns and no second first message.
-- **By hand, before it ships:** the MacBook Pro and the Studio, both ways, with real accounts.
+- **By hand, before it ships:** the MacBook Pro and the Studio, both ways, with real accounts. Claude done 2026-12-26 with dev builds, the Studio's daemon run from launchd with its bare PATH; codex still to do.
 
 ## 11. Limits
 

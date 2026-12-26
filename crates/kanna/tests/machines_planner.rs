@@ -251,6 +251,34 @@ fn a_move_that_cant_be_made_is_refused_and_the_planner_stays() {
     assert!(!place(&vm).exists());
 }
 
+fn machine_with_a_bare_path(zshrc: impl FnOnce(&Mac) -> String) -> Mac {
+    let vm = machine("vm", &[("KANNA_PLANNING_AGENTS", "claude"), ("SHELL", "/bin/zsh"), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")]);
+    std::fs::write(vm.daemon.dir.join("home/.zshrc"), zshrc(&vm)).unwrap();
+    vm
+}
+
+#[test]
+fn a_planner_moves_where_only_the_interactive_shells_setup_finds_its_agent() {
+    let (mbp, vm) = (machine("mbp", &[]), machine_with_a_bare_path(|vm| format!("[[ -t 0 && -t 1 ]] && export PATH=\"{}:$PATH\"\n", vm.agents.display())));
+    pair(&mbp.daemon, &vm.daemon);
+    let here = clone(&mbp);
+    let (pane, session) = started(&mbp, &here);
+    mbp.daemon.kanna_as(&pane, &["planner", "move", "vm"]).ok();
+    within(60, "the planner to run on vm", &[&mbp, &vm], || runs(&vm, &session));
+    within(20, "mbp to know it's gone", &[&mbp, &vm], || gone(&mbp, &here));
+}
+
+#[test]
+fn a_planner_whose_agent_a_terminal_there_doesnt_find_is_refused() {
+    let (mbp, vm) = (machine("mbp", &[]), machine_with_a_bare_path(|vm| format!("alias claude={}/claude\n", vm.agents.display())));
+    pair(&mbp.daemon, &vm.daemon);
+    let here = clone(&mbp);
+    let (pane, _) = started(&mbp, &here);
+    mbp.daemon.kanna_as(&pane, &["planner", "move", "vm"]).fails(1, "claude isn't installed on vm");
+    assert_eq!(status(&mbp), "idle");
+    assert!(!place(&vm).exists());
+}
+
 fn stays(extra: &[(&str, &str)], why: &str) {
     let (mbp, vm) = (machine("mbp", &[]), machine("vm", extra));
     pair(&mbp.daemon, &vm.daemon);
