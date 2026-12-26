@@ -103,7 +103,7 @@ sequenceDiagram
 - **Not while it starts:** a Claude writes its registry entry a moment after it starts, often after it first reports idle, and a stopped Shelf task woken by a message has only just started. So until a Claude's or Codex's process is 20s old (`messages::GRACE`), a missing door isn't a warning: the message waits, tried again at least every 5s, and goes once the door is there. A door still missing after that warns. Any other agent never has one, and warns at once.
 - **Once:** marked delivered when the agent took it, apart from the repeat above; one that fails is tried again 3s later, and one with no door every 5s. A waiting message outlives a restart of the daemon.
 - **Kanna's own messages to the planner:** from `kanna` (a crash, [crashes](crashes.md)) and from `desk` (a Desk change it didn't make, [Desk news](desk-news.md)), both in the planner's own class.
-- **The planner:** the planning terminal of a Desk whose folder is the sender's repo, or for `planner:PROJECT` that project's ([§7](#7-another-project)) (the first, if several are). With none open, the message waits until one is.
+- **The planner:** the planning terminal of a Desk whose folder is the sender's repo, or for `planner:PROJECT` that project's ([§7](#7-another-project)) (the first, if several are). With none open, the message waits until one is; if it [moved to another machine](planner-move.md#7-messages-schedules-news-and-the-phone), the message is passed on there.
 
 ## 3. Stopped tasks
 

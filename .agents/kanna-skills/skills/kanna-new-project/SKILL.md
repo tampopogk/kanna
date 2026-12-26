@@ -5,7 +5,7 @@ description: Use when you've been told you're the Kanna planning agent and you'r
 
 # A new project in Kanna
 
-Kanna's tasks each work in a git worktree of the project, so a project needs a git repo before it has tasks (`kanna task new` refuses one that isn't). Your job is to get from an idea to a Shelf of tasks the user can start.
+Kanna's tasks each work in a git worktree of the project, so a project needs a git repo before it has tasks (`kanna task new` refuses one that isn't). Your job is to get from an idea to a Shelf of tasks.
 
 ## 0. Is it meant for GitHub?
 
@@ -35,8 +35,8 @@ Say back what you understood, in a few lines, before setting anything up.
 
 Make Shelf tasks with `kanna task new "NAME" "FIRST MESSAGE"`, as the `kanna-planning` skill says:
 
-- **The first task sets the project up** (scaffold, build, a test that runs), so the others build on it; say in the others' first messages that they come after it.
+- **The first task sets the project up** (scaffold, build, a test that runs), so the others build on it: make each of the others with `--after` it, since Shelf tasks start by themselves.
 - **Each first message stands alone:** what the project is (the sentence from step 1), what this task does, the decisions you made together, and how to know it's done.
 - **A handful, not everything:** the first working version. More come once it runs.
 
-Then say what's on the Shelf, each task by its name (never its ID), and that **Move to Desk** (or asking you) starts one.
+Then say what's on the Shelf, each task by its name (never its ID), and that they run by themselves, oldest first (`shelf.runners`; with 0, say that none will until the user starts one). Don't offer to start one.

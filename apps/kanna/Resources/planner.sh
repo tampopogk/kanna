@@ -444,28 +444,96 @@ planner() {
   "$kanna" raw "$request" 2>/dev/null
 }
 
-command=${chosen#*	}
-command=${command%"$nl"}
-case $prompts in
-  skip) command=${command#*	} ;;
-  *) command=${command%%	*} ;;
-esac
-name=${chosen%%	*}
-reply=$(planner "$name" start)
-given=$(printf '%s' "$reply" | jq -er '.command // empty' 2>/dev/null) && command=$given
-said=$(printf '%s' "$reply" | jq -r '.said // empty' 2>/dev/null)
-[ -z "$said" ] || { say "$said"; echo; }
-after=$(printf '%s' "$reply" | jq -er '.after // empty' 2>/dev/null) && {
-  waited=0
-  while [ "$waited" -lt 50 ] && kill -0 -- "-$after" 2>/dev/null; do
-    [ "$waited" -eq 5 ] && echo "Waiting for the last planner to end…"
-    sleep 0.2
-    waited=$((waited + 1))
+elsewhere() {
+  request=$(jq -nc --arg action "$1" --arg repo "$(pwd -P)" --argjson n "${2:-0}" '{cmd: "planner", args: {action: $action, repo: $repo, n: $n}}') || return 1
+  "$kanna" raw "$request" 2>&1
+}
+
+away() {
+  shown=
+  while :; do
+    page=$(elsewhere page) || page=
+    state=$(printf '%s' "$page" | jq -r '.state // empty' 2>/dev/null)
+    text=$(printf '%s' "$page" | jq -r '.text // empty' 2>/dev/null)
+    case $state in
+      here) return ;;
+      gone) break ;;
+    esac
+    [ -z "$text" ] || [ "$text" = "$shown" ] || { echo; say "$text"; }
+    [ -z "$text" ] || shown=$text
+    sleep 1
+  done
+  echo
+  say "$text"
+  echo
+  say "  1  Bring it back here"
+  say "  2  Start a new planner here"
+  kept=$(printf '%s' "$page" | jq -r '.aside | length' 2>/dev/null) || kept=0
+  printf '%s' "$page" | jq -r '.aside | to_entries[] | "  \(.key + 3)  Resume \(.value)"' 2>/dev/null | tr -d '\000-\010\013-\037\177'
+  echo
+  while :; do
+    ask "Choose:"
+    case $answer in
+      1)
+        said=$("$kanna" planner move --back 2>&1) && { say "$said"; echo; back; return; }
+        say "$said" ;;
+      2)
+        said=$(elsewhere new) && return
+        say "$said" ;;
+      ''|*[!0-9]*) say "Choose 1 to $((kept + 2))." ;;
+      *)
+        if [ "$answer" -ge 3 ] && [ "$answer" -le "$((kept + 2))" ]; then
+          said=$(elsewhere resume "$((answer - 2))") && return
+          say "$said"
+        else
+          say "Choose 1 to $((kept + 2))."
+        fi ;;
+    esac
   done
 }
-trap : INT
-eval "$command"
-echo
-again=$(planner "$name" quit | jq -er '.again // empty' 2>/dev/null) && command=$again
+
+back() {
+  while :; do
+    case $(elsewhere page | jq -r '.state // empty' 2>/dev/null) in
+      here) return ;;
+    esac
+    sleep 1
+  done
+}
+
+both=${chosen#*	}
+both=${both%"$nl"}
+name=${chosen%%	*}
+while :; do
+  case $prompts in
+    skip) command=${both#*	} ;;
+    *) command=${both%%	*} ;;
+  esac
+  reply=$(planner "$name" start)
+  if printf '%s' "$reply" | jq -e '.page == true' >/dev/null 2>&1; then
+    trap 'echo; shell' INT
+    away
+    sleep 1
+    continue
+  fi
+  given=$(printf '%s' "$reply" | jq -er '.command // empty' 2>/dev/null) && command=$given
+  runs=$(printf '%s' "$reply" | jq -er '.agent // empty' 2>/dev/null) || runs=$name
+  said=$(printf '%s' "$reply" | jq -r '.said // empty' 2>/dev/null)
+  [ -z "$said" ] || { say "$said"; echo; }
+  after=$(printf '%s' "$reply" | jq -er '.after // empty' 2>/dev/null) && {
+    waited=0
+    while [ "$waited" -lt 50 ] && kill -0 -- "-$after" 2>/dev/null; do
+      [ "$waited" -eq 5 ] && echo "Waiting for the last planner to end…"
+      sleep 0.2
+      waited=$((waited + 1))
+    done
+  }
+  trap : INT
+  eval "$command"
+  echo
+  reply=$(planner "$runs" quit)
+  printf '%s' "$reply" | jq -e '.page == true' >/dev/null 2>&1 || break
+done
+again=$(printf '%s' "$reply" | jq -er '.again // empty' 2>/dev/null) && command=$again
 say "The planning agent quit. Start it again: $command"
 shell

@@ -28,7 +28,7 @@ pub const DAEMON: &str = "kanna-daemon";
 
 pub const VERSION: &str = env!("KANNA_BUILD_VERSION");
 
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 pub fn commit() -> &'static str {
     static READ: std::sync::OnceLock<String> = std::sync::OnceLock::new();
