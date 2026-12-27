@@ -118,11 +118,13 @@ async fn a_paired_machine_takes_commands_and_an_unpaired_or_revoked_one_is_refus
     }
 
     stranger.addr(&vm.key(), &format!("127.0.0.1:{}", vm.port())).unwrap();
-    let refused = stranger.call(&vm.key(), json!({ "id": 1, "cmd": "list" })).await.unwrap_err();
-    assert_eq!(refused.code, "unpaired", "{refused:?}");
-    let ping = stranger.ping(&vm.key()).await.unwrap();
+    assert_eq!(stranger.call(&vm.key(), json!({ "id": 1, "cmd": "list" })).await.unwrap_err().code, "unpaired", "a machine doesn't dial one it isn't paired with");
+    assert_eq!(stranger.ping(&vm.key()).await.unwrap_err().code, "unpaired");
+    let raw = Client::start(SecretKey::generate()).await.unwrap();
     for kind in KINDS {
-        assert_eq!(ping["streams"][kind]["error"]["code"], "unpaired", "{kind}");
+        let refused = raw.open(&vm.key(), &[format!("127.0.0.1:{}", vm.port())], None, json!({ "kind": kind, "protocol": 4 })).await.err().unwrap();
+        assert_eq!(refused.code, "unpaired", "{kind}: {refused:?}");
+        assert!(refused.message.contains("it doesn't know this machine's key"), "the machine reached refuses it itself: {kind}: {refused:?}");
     }
     assert!(vm_host.served.lock().unwrap().iter().all(|(from, _)| from == "mbp"));
 

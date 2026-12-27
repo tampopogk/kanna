@@ -172,6 +172,16 @@ fn account_name(device: &crate::cloud::Device, taken: &BTreeMap<String, BTreeSet
 }
 
 impl State {
+    fn trusts(&self, key: &str) -> Result<(), Failure> {
+        let view = self.view();
+        let name = view.as_ref().and_then(|v| v.name_of(key)).unwrap_or_else(|| key.chars().take(10).collect());
+        match view {
+            Some(view) if view.revoked.contains(key) => Err(Failure::new("revoked", format!("{name} is revoked from your machines"))),
+            Some(view) if view.trusted().contains(key) => Ok(()),
+            _ => Err(Failure::new("unpaired", format!("{name} isn't one of your machines (pair the two with kanna machine pair)"))),
+        }
+    }
+
     pub(crate) fn view(&self) -> Option<View> {
         let mut view = match (&self.log, &self.account) {
             (None, None) => return None,
@@ -445,18 +455,13 @@ impl Node {
         meter
     }
 
-    fn trusts(&self, key: &str) -> bool {
-        self.state().view().is_some_and(|v| v.trusted().contains(key))
-    }
-
-    fn keep(&self, key: &str, conn: Connection, endpoint: Option<Endpoint>, was_trusted: bool) -> Result<Link, Failure> {
+    fn keep(&self, key: &str, conn: Connection, endpoint: Option<Endpoint>) -> Result<Link, Failure> {
         let link = Link { meter: self.metered(&conn, Some(key)), _endpoint: endpoint, conn };
         {
             let mut state = self.state();
-            let view = state.view();
-            if view.as_ref().is_some_and(|v| v.revoked.contains(key)) || (was_trusted && !view.is_some_and(|v| v.trusted().contains(key))) {
+            if let Err(refused) = state.trusts(key) {
                 link.close(1u32.into(), b"revoked");
-                return Err(Failure::new("revoked", "that machine was revoked from your machines while it was being dialed"));
+                return Err(refused);
             }
             state.kept.retain(|(_, conn)| conn.upgrade().is_some_and(|c| c.close_reason().is_none()));
             state.kept.push((key.to_string(), link.conn.weak_handle()));
@@ -467,7 +472,7 @@ impl Node {
             tokio::spawn(async move {
                 let known = || node.endpoint_addr(&key).map(|addr| addr.ip_addrs().copied().collect()).unwrap_or_default();
                 let Some(home) = crate::homing::wait(weak, node.0.secret.clone(), node.0.patience, known).await else { return };
-                let _ = node.keep(&key, home.conn, Some(home.endpoint), true);
+                let _ = node.keep(&key, home.conn, Some(home.endpoint));
             });
         }
         Ok(link)
@@ -1281,13 +1286,10 @@ impl Node {
     }
 
     async fn connect(&self, key: &str) -> Result<(Link, bool), Failure> {
-        if self.state().view().is_some_and(|v| v.revoked.contains(key)) {
-            return Err(Failure::new("revoked", format!("{} is revoked from your machines", self.name_of(key))));
-        }
+        self.state().trusts(key)?;
         if let Some(conn) = self.state().conns.get(key).filter(|c| c.close_reason().is_none()).cloned() {
             return Ok((conn, false));
         }
-        let was_trusted = self.trusts(key);
         let mut addr = self.endpoint_addr(key)?;
         for socket in self.resolve_hosts(key).await {
             addr = addr.with_ip_addr(socket);
@@ -1298,7 +1300,7 @@ impl Node {
             Ok(Err(e)) => return Err(Failure::new("unreachable", format!("can't reach {name}: {e}"))),
             Err(_) => return Err(Failure::new("unreachable", format!("can't reach {name} within {}s (is its daemon running, and on this LAN? kanna machine addr {name} HOST gives an address)", DIAL.as_secs()))),
         };
-        let conn = self.keep(key, conn, None, was_trusted)?;
+        let conn = self.keep(key, conn, None)?;
         let paired = self.state().log.as_ref().is_some_and(|l| l.view().descriptors.contains_key(key));
         if !paired {
             return Ok((conn, true));
@@ -1616,7 +1618,7 @@ impl Node {
         if done["ok"] != true {
             return Err(Failure::from_reply(&done));
         }
-        self.keep(&key, conn, None, true)?;
+        self.keep(&key, conn, None)?;
         let others: Vec<String> = self.state().log.as_ref().map(|l| l.view().machines().into_iter().filter(|k| *k != self.key() && *k != key).collect()).unwrap_or_default();
         for other in others {
             let _ = self.sync(&other).await;
@@ -1792,21 +1794,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn losing_trust_closes_the_link_a_newer_one_replaced_too_and_no_link_is_kept_that_lost_it_while_dialed() {
+    async fn losing_trust_closes_every_link_and_none_is_kept_or_dialed_without_it() {
         let (mbp, vm) = (node("mbp").await, node("vm").await);
         let key = vm.key();
+        let mut log = PeerLog::new(mbp.descriptor());
+        let add = log.entry(&mbp.0.secret, "add", vm.descriptor(), None, unix_time());
+        log.merge(&[add]).unwrap();
+        mbp.state().log = Some(log);
         let addr = EndpointAddr::new(key.parse().unwrap()).with_ip_addr(SocketAddr::from(([127, 0, 0, 1], vm.port())));
         let dial = || async { mbp.0.endpoint.connect(addr.clone(), ALPN).await.unwrap() };
-        let replaced = mbp.keep(&key, dial().await, None, false).unwrap();
-        let current = mbp.keep(&key, dial().await, None, false).unwrap();
+        let replaced = mbp.keep(&key, dial().await, None).unwrap();
+        let current = mbp.keep(&key, dial().await, None).unwrap();
+        let dialed = dial().await;
         assert!(replaced.close_reason().is_none() && current.close_reason().is_none());
+        mbp.state().log = None;
         mbp.drop_revoked();
         assert!(replaced.close_reason().is_some(), "a job on the link that moved ends too");
         assert!(current.close_reason().is_some());
-        let (moved, dialed) = (dial().await, dial().await);
-        assert_eq!(mbp.keep(&key, moved.clone(), Some(mbp.0.endpoint.clone()), true).err().unwrap().code, "revoked");
-        assert_eq!(mbp.keep(&key, dialed.clone(), None, true).err().unwrap().code, "revoked", "trusted when the dial began, not when it ended");
-        assert!(moved.close_reason().is_some() && dialed.close_reason().is_some());
-        assert!(!mbp.state().conns.contains_key(&key));
+        assert_eq!(mbp.keep(&key, dialed.clone(), None).err().unwrap().code, "unpaired", "trusted when the dial began, not when it ended");
+        assert!(dialed.close_reason().is_some());
+        assert_eq!(mbp.connect(&key).await.err().unwrap().code, "unpaired", "a retry after trust is lost isn't dialed");
+        assert!(mbp.state().conns.is_empty());
     }
 }
