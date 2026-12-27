@@ -109,6 +109,7 @@ flowchart TB
 | [Stats](specs/stats.md) | The project's numbers over 30 days: quiz, main, tasks |
 | [Schedules tab](specs/schedules-tab.md) | Every repo's schedules, their firings, and pause, run and remove |
 | [Merge queue batches](specs/merge-queue-batches.md) | Everything waiting merged into one candidate and tested once; on a failure the pipeline's judge puts back the one task that breaks, or the pipeline narrows by halves |
+| [Landing on origin](specs/merge-queue-origin.md) | Proposed: the merge queue starts from origin's main and pushes what it lands, on whichever machine it runs |
 | [Merge queue tab](specs/merge-queue-tab.md) · [output](specs/merge-queue-output.md) | The repo's merge queue: the entries in line and lately ended, and the picked entry's terminal and every stage's whole output |
 | [The database](specs/database.md) · [terminal records](specs/terminal-records.md) | Tasks and their history, and each pty's pane, in `kanna.db` |
 | [Settings](specs/settings.md) | Kanna's own settings |
