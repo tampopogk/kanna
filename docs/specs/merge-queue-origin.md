@@ -1,27 +1,27 @@
-# The queue's main
+# Merging to origin's main
 
 **Status:** proposed; the choices in [§8](#8-decided) are made, not built · **Part of:** [merge queue](merge-queue.md), changes its [landing](merge-queue.md#33-landing) · **Beside:** merge queue across machines (`merge-queue-machines.md`, proposed on the MacBook Pro's `merge-queue-one-machine` branch), which has the queue itself · **Agrees with:** [merge queue batches](merge-queue-batches.md), [planner move](planner-move.md) · **Model:** [queue-origin](../../references/prototypes/queue-origin/README.md)
 
-A project has **one merge queue**, on the machine its `merge-queue.kojo` names, and that queue's main is the project's main. A task has landed when it's there. The queue keeps origin up to date by itself, fetching before each batch and pushing what lands, and every other machine's main follows the queue's. If GitHub is away, tasks still land, and the push follows when it's back.
+A project has **one merge queue**, on the machine its `merge-queue.kojo` names, and it merges to **origin's main**. Each batch starts from origin's main, and a task has landed when origin's main has it. A machine's local main is only a checkout: the queue never builds on it, and it follows origin's. While GitHub is away, the queue's machine stands in for origin, and pushes when it's back.
 
 ## Contents
 
-[1. Why](#1-why) · [2. One queue](#2-one-queue) · [3. A batch](#3-a-batch) · [4. Where a batch starts](#4-where-a-batch-starts) · [5. When origin doesn't take it](#5-when-origin-doesnt-take-it) · [6. The other machines' mains](#6-the-other-machines-mains) · [7. Who owns what](#7-who-owns-what) · [8. Decided](#8-decided) · [9. Building it](#9-building-it) · [10. Rejected](#10-rejected)
+[1. Why](#1-why) · [2. One queue](#2-one-queue) · [3. A batch](#3-a-batch) · [4. Where a batch starts](#4-where-a-batch-starts) · [5. When origin doesn't take it](#5-when-origin-doesnt-take-it) · [6. Local mains](#6-local-mains) · [7. Who owns what](#7-who-owns-what) · [8. Decided](#8-decided) · [9. Building it](#9-building-it) · [10. Rejected](#10-rejected)
 
 ## 1. Why
 
 Today each machine has a queue of its own, and "landed" means that machine's main checkout moved. On 27 Dec 2026 the planner moved to the Studio. The relay fix then landed on the MacBook Pro's main, two merges behind origin, where the planner couldn't push it. Its task said Done, but it reached origin only after two more tasks carried it through the Studio's queue by hand.
 
-One queue ends the two orders. It doesn't put a landing on origin: that still needed a planner on the right machine. So the queue does both.
+One queue ends the two orders, but doesn't by itself put a landing on origin. So the queue merges to origin's main, not to a local one.
 
 ## 2. One queue
 
 ```mermaid
 flowchart LR
     A["a task on the MacBook Pro"] -->|"its branch, over<br/>the machines' link"| Q
-    B["a task on the Studio"] --> Q["the one queue and its main,<br/>on the merging machine"]
+    B["a task on the Studio"] --> Q["the one queue,<br/>on the merging machine"]
     Q -->|"fetch, then push"| O["origin's main"]
-    Q -->|"main, over the link"| M["every other<br/>machine's main"]
+    Q -->|"origin's main,<br/>over the link"| M["every machine's<br/>checkout"]
     Q <-.->|"a stage with on"| S["another machine"]
 ```
 
@@ -41,60 +41,58 @@ In short; the rules are in merge queue across machines:
 sequenceDiagram
     participant O as origin
     participant Q as merging machine
-    participant C as every main checkout
+    participant C as every checkout
     Q->>O: fetch main
     O-->>Q: M0
     Q->>Q: merge on M0, test the tip
     Q->>O: push the tip, never forced
-    alt taken, away or refused
-        Q->>Q: landed: its main moves
-        Q->>C: fast-forward, when each can
+    alt taken
+        O-->>Q: ok: the tasks have landed
+        Q->>C: follow, when each can
     else main moved
         O-->>Q: rejected
         Q->>Q: fetch, build again
     end
 ```
 
-- **The push comes first** while origin answers, so a commit someone pushed during the test is found before the landing, and git refuses to overwrite it. What lands is always what was tested.
-- **The queue's main is a ref of its own** on the merging machine. The checkouts follow it, that machine's included, so changes in a checkout no longer hold a landing up. An edited `.kanna/config.json` has blocked the Studio's queue before.
-- **Each candidate that passes** lands and is pushed when `settle` lands it, so a batch being narrowed lands in parts, as now.
+- **M0 is origin's main,** as just fetched. Commits that are only on a local main aren't in it.
+- **What lands is what was tested:** git refuses a push that isn't a fast-forward, so a commit someone else pushed during the test is never overwritten.
+- **Checkouts don't matter to a landing:** changes in one, the merging machine's included, no longer hold it up. An edited `.kanna/config.json` has blocked the Studio's queue before.
+- **Each candidate that passes** is pushed when `settle` lands it, so a batch being narrowed lands in parts, as now.
 - **A restart mid-push:** the queue pushes again. Git answers `up to date` if the first one arrived.
-- **A project with no origin** works the same, without the fetch and push.
-- **Main** is origin's default branch, not whichever branch the main checkout is on.
+- **Main** is origin's default branch, whatever branch a checkout is on.
+- **A project with no origin,** or whose origin has no main yet (its GitHub repo isn't made), lands on the merging machine's main, as today.
 
-## 4. Where a batch starts
+## 4. While GitHub is away
 
-The queue looks at three mains: its own, origin's, and the merging machine's checkout, where someone may have committed by hand.
+The queue keeps going on what it last fetched, and holds what lands in a ref of its own, **the stand-in**: origin's main as last seen, plus the landings origin hasn't got.
 
-| They are | M0 |
+| | |
 |---|---|
-| all on one line, as almost always | the newest |
-| apart: each has commits another lacks | a merge of them, made in the queue's worktree and tested with the batch |
-| in conflict, or origin's main was rewritten (a force push) | the queue's own main. The queue asks you what to do with the rest, and stops pushing until you say |
+| **A batch passes** | its tasks have landed, in the stand-in. The next batch starts from there, and the other machines follow it. The tab says `2 landings aren't on origin yet` |
+| **GitHub is back** | the queue pushes the stand-in, and origin's main is the only one again. It tries every 30 s, slowing to 5 minutes |
+| **GitHub is back, and its main moved meanwhile** | the queue merges the two in its worktree, tests that with the next batch and pushes it. With no task waiting, it runs a batch for that alone |
+| **The two conflict** | the queue needs you, naming the files |
 
-When M0 itself has no recorded test, a failing batch tests it first, as [batches §5](merge-queue-batches.md#5-the-test-and-mains-failures) already does.
+Away means the fetch or push got no answer: no network, GitHub down, or nothing within 60 s.
 
-## 5. When origin doesn't take it
-
-Origin never stops the queue, and no task is handed back for it.
+## 5. When origin says no
 
 | | What the queue does |
 |---|---|
-| **Away,** or no answer in 60 s | lands, and owes origin the push. It tries every 30 s, slowing to 5 minutes. The tab says `2 landings aren't on origin yet` |
 | **Main moved** (a push by hand, a release's merge) | fetches, builds again on the new main and tests again. After 3 times it tells the planner and goes on. Today the tasks are sent back after 3 |
-| **Refused:** not signed in, a protected branch, origin's own checks | lands and owes the push, as when away, but tells you: a toast and a message to the planner, with origin's words. *Try again* is on the tab |
-| **Back, and it moved meanwhile** | the two mains are apart (§4). The next batch merges and tests them; with no task waiting, the queue runs one for that alone |
+| **Refused:** not signed in, a protected branch, origin's own checks | nothing lands: the batch waits as `landing` and the queue needs you, with a toast and a message to the planner in origin's words. *Try again* on the tab, or `kanna task merge --cancel` for an entry origin objects to |
+| **Main was rewritten** (a force push) while the stand-in holds landings | the queue needs you, or it would push back what was removed. With nothing owed, it starts from the new main |
 
-- **The cost of a refusal:** if origin objects to a commit itself (a secret in it, say), that commit is already on every machine's main, and nothing after it reaches origin until it's dealt with. Stopping instead would stop every project whose main can't be pushed to.
-- **A release** still builds only what's on `origin/main`, so it waits for an owed push.
+No task is handed back for any of these: its branch isn't known to be at fault.
 
-## 6. The other machines' mains
+## 6. Local mains
 
-- **From the merging machine, over the link:** it records main's new commit for the project. A machine whose clone lacks it asks for the missing commits as a bundle, at once or when it's next awake. It needs no origin and no sign-in, so mains stay together while GitHub is away.
-- **Fast-forward only,** under the rule a [planner move](planner-move.md#5-arriving) uses: the checkout is on main, clean and behind. Otherwise it's left alone, the tab says why, and the queue doesn't wait for it.
-- **Commits made by hand on another machine's main** aren't in the queue. The planner is told, and they get to main as a task or a push. The queue picks up a push at the next batch.
-- **"In main"** (Done, `merges after`, `ready`, Stats) reads the recorded main when the checkout is behind it, so a checkout that can't move doesn't hide a landing. New tasks start from it too, with no fetch.
-- **Changing `lands`:** the old machine sends its main, with any push it owes, before the new one starts. If the old one is gone for good, the other machines' mains hold what it sent them.
+- **Kanna reads origin's main, not the checkout's:** Done, `merges after`, `ready`, conflicts and Stats, and new tasks start from it. It's the one this machine last heard of, so making a task still needs no fetch.
+- **Heard over the machines' link:** the merging machine records main's new commit for the project. A machine that lacks it asks for the missing commits as a bundle, at once or when it's next awake. It needs no sign-in to GitHub, and it works while GitHub is away.
+- **The checkout follows as a convenience,** for whoever reads files there, the planner included. It fast-forwards under the rule a [planner move](planner-move.md#5-arriving) uses: on main, clean and behind. Otherwise it's left alone and nothing waits for it.
+- **Commits made on a local main** aren't merged, and new tasks don't have them. The planner is told that main there has commits origin lacks; they get in as a task or a push.
+- **Changing `lands`:** the new machine starts from origin's main. If landings are owed, the old machine sends its stand-in first. If the old one is gone for good, the other machines have what it sent them.
 
 ## 7. Who owns what
 
@@ -104,7 +102,7 @@ Agreed between the three tasks, 27 Dec 2026:
 |---|---|---|
 | The merge pipeline's kojo says which machines a project merges on | the one queue: `lands`, joining from any machine, order, failures, take out and resume, a merging machine that's away or changes, the tab, phone and CLI | `merge-queue-machines.md` |
 | Merge queue runs its stages on other machines | where a stage runs: `on`, what travels, a stage's machine going away, what each machine needs | the same spec |
-| This one | §3 to §6: the queue's main, fetch and push, the other mains | here |
+| This one | §3 to §6: merging to origin's main, the stand-in, local mains | here |
 
 Subscriptions across machines is separate: it tells a planner that origin moved. Nothing here needs it.
 
@@ -113,30 +111,31 @@ Subscriptions across machines is separate: it tells a planner that origin moved.
 With the user, 27 Dec 2026:
 
 - **One merge queue per project,** on one machine.
-- **Every project with an origin pushes.** A deploy that a push sets off is a consequence of merging the task. There's no setting for it.
-- **GitHub being away doesn't stop merging;** the merging machine being away may. The queue's machine stands in for origin when it has to.
+- **It merges to origin's main.** A local main isn't meaningful.
+- **Every project with an origin pushes.** A deploy that a push sets off is a consequence of merging the task.
+- **GitHub being away doesn't stop merging;** the merging machine being away may. The queue stands in for origin when it has to.
 - **The fetch and push ship first,** in today's separate queues, before the one queue.
 
 Which machine merges for this repo is asked in merge queue across machines.
 
 ## 9. Building it
 
-1. The queue's main, fetch, M0 (§4), push and §5, in each machine's queue as it is.
-2. "In main" and a checkout that catches up later.
-3. The other mains (§6), with the one queue.
+1. §3 to §5 in each machine's queue as it is, and Kanna reading origin's main (§6): a landing no longer moves the checkout itself, so the two go together.
+2. Origin's main over the machines' link (§6), with the one queue. Until then a machine hears of the other's landings when its own queue fetches.
 
-- **Until the one queue,** two machines that both land while GitHub is away do part. The first batch after it's back merges and tests the two (§4).
+- **Until the one queue,** two machines that both land while GitHub is away do part. The one that pushes second merges and tests the two (§4).
 - **Signed in as your terminals are:** the fetch and push run in the environment a Kanna terminal starts with, as the planner move's agent lookup does, and off the daemon's main loop. The daemon's own PATH is bare, so a `gh` credential helper may not be found there, and its git calls skip hooks, which Git LFS needs for a push. Only the merging machine has to be signed in.
-- **Cost:** a fetch took 0.5 s here. Done can be ahead of origin, and the queue has one more thing to show: what it owes.
+- **Cost:** a fetch took 0.5 s here. While GitHub is away, Done is ahead of origin. Commits a planner makes on a local main no longer reach tasks until they're pushed.
 - **This repo's `push` schedule** goes once this ships. A planner move is unchanged.
-- **Tests:** e2e with two private daemons and a bare origin: a push by hand during a test, and the batch lands after a second one; mains apart; origin gone while two batches land, then back, with and without a push by hand meanwhile; a hook that refuses; a restart mid-push; a dirty checkout; a rewritten main; no origin; the other machine's main follows, awake and after a sleep. A unit for each row of §4 and each of git's answers in the model.
-- **Before the tab's part:** a mockup of what's owed, refused, and a checkout left behind.
+- **Tests:** e2e with two private daemons and a bare origin: both land, and the one that loses the race lands after a second test; a commit only on the local main isn't merged; origin gone while two batches land, then back, with and without a push by hand meanwhile; a hook that refuses; a restart mid-push; a dirty checkout; a rewritten main; no origin; the other machine follows, awake and after a sleep. A unit for each row of §4 and §5, and each of git's answers in the model.
+- **Before the tab's part:** a mockup of landings not on origin yet, and of a refusal.
 
 ## 10. Rejected
 
 - **A queue on each machine, with origin settling the race,** as first proposed here: correct while GitHub answers, but whichever loses tests again, about 33 minutes.
-- **Landing only once origin has it,** as proposed second: an outage of GitHub's would stop all merging.
+- **Waiting for GitHub to land anything:** an outage would stop all merging.
+- **The merging machine's main as the project's,** with origin a copy, as proposed before this: a local main would decide what's merged, and a commit origin refuses would already be on every machine.
 - **Leaving the push to the planner or a schedule:** it would still depend on where the planner is.
 - **Landing without a second test when origin moved:** main would get a merge nobody tested.
-- **Rebasing the queue's commits onto origin's:** it changes commits that tasks and Stats already name.
+- **Rebasing the stand-in onto origin's main:** it changes commits that tasks and Stats already name.
 - **A `push` stage in the pipeline:** `settle` lands in the middle of a run, and only the queue can tell a lost race from a refusal.
