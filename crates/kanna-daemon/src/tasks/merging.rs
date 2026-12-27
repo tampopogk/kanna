@@ -167,11 +167,15 @@ impl Tasks {
 
     pub fn queue_needs(&self, id: &str, queue: &str, text: &str) {
         let Some(entry) = self.known(id) else { return };
-        if self.planner_of(&entry.repo, &self.planners()).is_none() {
-            return log!("kanna-daemon: no planner runs for {}, so only the Merge queue tab says {queue} waits for you", entry.repo);
+        self.queue_says(&entry.repo, queue, text);
+    }
+
+    pub fn queue_says(&self, repo: &str, queue: &str, text: &str) {
+        if self.planner_of(repo, &self.planners()).is_none() {
+            return log!("kanna-daemon: no planner runs for {repo}, so only the Merge queue tab says what {queue} did: {text}");
         }
-        if let Err(error) = self.post(PLANNER, Some(&entry.repo), queue, text) {
-            log!("kanna-daemon: couldn't tell {}'s planner that {queue} waits for you: {}", entry.repo, error.message);
+        if let Err(error) = self.post(PLANNER, Some(repo), queue, text) {
+            log!("kanna-daemon: couldn't tell {repo}'s planner about {queue}: {}", error.message);
         }
     }
 

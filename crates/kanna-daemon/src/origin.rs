@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 pub const STAND_IN: &str = "refs/kanna/stand-in";
 
+const STAND_IN_FROM: &str = "refs/kanna/stand-in-from";
+
 const REMOTE: &str = "refs/remotes/origin";
 
 const SILENT: Duration = Duration::from_secs(60);
@@ -83,6 +85,62 @@ pub fn heard(repo: &Path) -> Option<Main> {
 
 pub fn stand_in(repo: &Path) -> Option<String> {
     git(repo, &["rev-parse", "--verify", "--quiet", STAND_IN]).ok()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Standing {
+    Settled,
+    Ahead,
+    Apart { theirs: String, conflicts: Vec<String> },
+    Rewritten { theirs: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owed {
+    pub head: String,
+    pub landings: usize,
+    pub standing: Standing,
+}
+
+pub fn stand_in_at(repo: &Path, tip: &str) -> Result<(), String> {
+    if stand_in(repo).is_none() {
+        let from = heard(repo).ok_or("origin's main isn't known")?;
+        git(repo, &["update-ref", STAND_IN_FROM, &from.head])?;
+    }
+    git(repo, &["update-ref", "--create-reflog", STAND_IN, tip]).map(|_| ())
+}
+
+pub fn survey(repo: &Path) -> Option<Owed> {
+    let head = stand_in(repo)?;
+    let theirs = heard(repo)?.head;
+    let owed = |standing| {
+        let landings = git(repo, &["rev-list", "--count", "--first-parent", &format!("{theirs}..{head}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        Some(Owed { head: head.clone(), landings, standing })
+    };
+    if contains(repo, &head, &theirs) {
+        for name in [STAND_IN, STAND_IN_FROM] {
+            if let Err(error) = git(repo, &["update-ref", "-d", name]) {
+                log!("kanna-daemon: can't drop {name} in {}: {error}", repo.display());
+            }
+        }
+        return Some(Owed { head, landings: 0, standing: Standing::Settled });
+    }
+    if git(repo, &["rev-parse", "--verify", "--quiet", STAND_IN_FROM]).is_ok_and(|from| !contains(repo, &from, &theirs)) {
+        return owed(Standing::Rewritten { theirs: theirs.clone() });
+    }
+    if let Err(error) = git(repo, &["update-ref", STAND_IN_FROM, &theirs]) {
+        log!("kanna-daemon: can't record origin's main in {}: {error}", repo.display());
+    }
+    if contains(repo, &theirs, &head) {
+        return owed(Standing::Ahead);
+    }
+    match crate::task_events::conflicts(repo, &head, &theirs) {
+        Ok(conflicts) => owed(Standing::Apart { theirs: theirs.clone(), conflicts }),
+        Err(error) => {
+            log!("kanna-daemon: can't merge {}'s two mains to compare them: {error}", repo.display());
+            owed(Standing::Apart { theirs: theirs.clone(), conflicts: vec![] })
+        }
+    }
 }
 
 pub fn main_of(repo: &Path) -> Option<Main> {
@@ -542,5 +600,39 @@ pub mod tests {
         for (said, is) in [("fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com", true), ("ssh: connect to host github.com port 22: Operation timed out", true), ("fatal: unable to access 'u': The requested URL returned error: 503", true), ("fatal: Authentication failed for 'u'", false), ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", false), ("git@github.com: Permission denied (publickey).", false), ("remote: Repository not found.", false)] {
             assert_eq!(away(said), is, "{said}");
         }
+    }
+
+    fn moved(lab: &Lab, script: &str) {
+        sh(&lab.dir, &format!("rm -rf other && git clone -q origin.git other && cd other && {script}"));
+        assert!(matches!(Remote::default().fetch(&lab.repo), Fetched::At(_)));
+    }
+
+    #[test]
+    fn what_the_stand_in_owes_says_how_the_two_mains_stand() {
+        let lab = lab("owed");
+        assert_eq!(survey(&lab.repo), None);
+        let a = tip(&lab.repo, "a");
+        stand_in_at(&lab.repo, &a).unwrap();
+        let stands = || survey(&lab.repo).map(|owed| (owed.landings, owed.standing));
+        assert_eq!(stands(), Some((1, Standing::Ahead)));
+        moved(&lab, "echo t >t && git add t && git commit -q -m t && git push -q origin main");
+        assert!(matches!(stands(), Some((1, Standing::Apart { conflicts, .. })) if conflicts.is_empty()));
+        moved(&lab, "echo theirs >a && git add a && git commit -q -m a && git push -q origin main");
+        assert!(matches!(stands(), Some((1, Standing::Apart { conflicts, .. })) if conflicts == ["a"]));
+        sh(&lab.repo, "git checkout -q --detach refs/kanna/stand-in && git merge -q -X ours -m both origin/main && git push -q origin HEAD:main && git checkout -q main");
+        assert_eq!(stands(), Some((0, Standing::Settled)), "origin has the landing");
+        assert_eq!((survey(&lab.repo), stand_in(&lab.repo)), (None, None), "so nothing stands in");
+    }
+
+    #[test]
+    fn a_main_rewritten_while_landings_are_owed_is_told_apart_from_one_that_moved() {
+        let lab = lab("rewritten");
+        moved(&lab, "git commit -q --allow-empty -m two && git push -q origin main");
+        sh(&lab.repo, "git merge -q --ff-only origin/main");
+        let a = tip(&lab.repo, "a");
+        stand_in_at(&lab.repo, &a).unwrap();
+        moved(&lab, "git reset -q --hard HEAD~1 && git push -q -f origin main");
+        assert!(matches!(survey(&lab.repo).unwrap().standing, Standing::Rewritten { .. }), "a push would put back what was removed");
+        assert!(matches!(survey(&lab.repo).unwrap().standing, Standing::Rewritten { .. }), "and stays so until someone decides");
     }
 }
