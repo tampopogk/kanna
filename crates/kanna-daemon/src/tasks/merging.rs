@@ -165,6 +165,10 @@ impl Tasks {
         self.refill();
     }
 
+    pub fn has_workspace(&self, id: &str) -> bool {
+        self.open_tasks().iter().any(|entry| entry.id == id && entry.workspace.is_some())
+    }
+
     pub fn queue_needs(&self, id: &str, queue: &str, text: &str) {
         let Some(entry) = self.known(id) else { return };
         self.queue_says(&entry.repo, queue, text);

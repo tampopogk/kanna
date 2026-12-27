@@ -10,6 +10,7 @@ pub enum Where {
     Shelf,
     Planner(String),
     Quiz(String),
+    Queue(String),
 }
 
 impl Where {
@@ -19,6 +20,7 @@ impl Where {
             Where::Shelf => "shelf".into(),
             Where::Planner(app) => json!({ "planner": app }),
             Where::Quiz(app) => json!({ "quiz": app }),
+            Where::Queue(app) => json!({ "queue": app }),
         }
     }
 
@@ -27,7 +29,7 @@ impl Where {
             Value::String(place) if place == "shelf" => Some(Where::Shelf),
             Value::Object(place) => {
                 let app = |key: &str| place.get(key).and_then(Value::as_str).map(String::from);
-                app("desk").map(Where::Desk).or_else(|| app("planner").map(Where::Planner)).or_else(|| app("quiz").map(Where::Quiz))
+                app("desk").map(Where::Desk).or_else(|| app("planner").map(Where::Planner)).or_else(|| app("quiz").map(Where::Quiz)).or_else(|| app("queue").map(Where::Queue))
             }
             _ => None,
         }
@@ -45,7 +47,7 @@ impl Where {
 
     pub fn app(&self) -> Option<&str> {
         match self {
-            Where::Desk(app) | Where::Planner(app) | Where::Quiz(app) => Some(app),
+            Where::Desk(app) | Where::Planner(app) | Where::Quiz(app) | Where::Queue(app) => Some(app),
             Where::Shelf => None,
         }
     }
@@ -67,7 +69,7 @@ impl Workspace {
     }
 
     pub fn is_task(&self) -> bool {
-        !matches!(self.place, Where::Planner(_) | Where::Quiz(_))
+        !matches!(self.place, Where::Planner(_) | Where::Quiz(_) | Where::Queue(_))
     }
 
     pub fn summary(&self) -> Value {

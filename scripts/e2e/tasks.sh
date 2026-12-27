@@ -1776,6 +1776,103 @@ KOJO
   check test "$(($(wc -l <"$worker/.kanna/tmp/tested" | tr -d ' ') - before)) $(wc -l <"$worker/.kanna/tmp/other" | tr -d ' ')" == "1 2" || { echo "$me: T3 should be tested by main's merge.test, T4 by its own and T5 by T4's, now main's"; cat "$worker/.kanna/tmp/tested" "$worker/.kanna/tmp/other"; dump; return 1; }
 }
 
+origin_queue() {
+  local fake="$KANNA_STATE_DIR/agents" n
+  repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/$me" bare="$KANNA_STATE_DIR/origin.git" other="$KANNA_STATE_DIR/other"
+  mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  start_daemon && start_app || return 1
+  git init -q --bare -b main "$bare" && mkdir -p "$repo/.kanna" && git -C "$repo" init -q -b main || return 1
+  repo="$(cd "$repo" && pwd -P)"
+  git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
+  printf 'target/\n.kanna/tmp/\n' >"$repo/.gitignore"
+  printf '{"version": 1, "merge": {"test": "sh test.sh"}, "tasks": {"timeout": 5}}\n' >"$repo/.kanna/config.json"
+  printf 'mkdir -p .kanna/tmp\ngit rev-parse HEAD >>.kanna/tmp/tested\nif [ -e slow ] && [ ! -e .kanna/tmp/slept ]; then touch .kanna/tmp/slept; sleep 8; fi\necho "test result: ok."\n' >"$repo/test.sh"
+  echo one >"$repo/clash.txt"
+  git -C "$repo" add -A && git -C "$repo" commit -qm first && git -C "$repo" remote add origin "$bare" && git -C "$repo" push -q -u origin main && git -C "$repo" remote set-head origin main || return 1
+  git clone -q "$bare" "$other" && git -C "$other" config user.email o@o && git -C "$other" config user.name o || return 1
+  for n in $(seq "$1"); do (cd "$repo" && kanna task new "T$n" "say hi" --agent "$fake/claude") >/dev/null && kanna task start "$(tid "$n")" >/dev/null || return 1; done
+  for n in $(seq "$1"); do wait_for 60 test -e "$repo/.kanna-worktrees/$(tid "$n")/test.sh" || { echo "T$n didn't start"; return 1; }; done
+}
+origin_work() { local w; w="$repo/.kanna-worktrees/$(tid "$1")"; shift; (cd "$w" && "$@" && git add -A && git commit -qm work); }
+origin_merge() { (cd "$repo" && kanna task merge "$(tid "$1")" -m "t$1: work") >/dev/null; }
+origin_theirs() { (cd "$other" && git pull -q && "$@" && git add -A && git commit -qm theirs && git push -q origin main); }
+origin_away() { git -C "$repo" config url.http://127.0.0.1:1/.insteadOf "$bare"; }
+origin_back() { git -C "$repo" config --unset url.http://127.0.0.1:1/.insteadOf; }
+origin_queue_says() { (cd "$repo" && kanna queue list) | grep -q -- "$1"; }
+origin_state() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$(tid "$1")' and json_extract(doc, '$.join') is null order by queued_at desc limit 1"; }
+origin_landed() { [[ "$(origin_state "$1")" == landed ]]; }
+origin_has() { git -C "$bare" cat-file -e "main:$1"; }
+origin_settled() { ! git -C "$repo" rev-parse -q --verify refs/kanna/stand-in >/dev/null && [[ "$(git -C "$repo" rev-parse main)" == "$(git -C "$bare" rev-parse main)" ]]; }
+origin_dump() { (cd "$repo" && kanna queue list); git -C "$bare" log --oneline --graph main | head; git -C "$repo" for-each-ref refs/heads/main refs/remotes refs/kanna; grep "merge queue\|origin\|queue-\|batch-" "$out/daemon.log" | grep -F "$repo" | tail -30; }
+
+scenario merge_queue_lands_on_origin M4
+merge_queue_lands_on_origin() {
+  local me=merge_queue_lands_on_origin repo bare other
+  origin_queue 2 || { echo "$me: no queue to test"; return 1; }
+  local worker="$repo/.kanna-worktrees/merge-queue"
+  echo mine >"$repo/mine.txt" && git -C "$repo" add -A && git -C "$repo" commit -qm "only here" || return 1
+  origin_work 1 touch slow one.txt && origin_merge 1 || { echo "$me: T1 didn't go into the queue"; return 1; }
+  check wait_for 60 test -e "$worker/.kanna/tmp/slept" || { echo "$me: T1's tests didn't start"; origin_dump; return 1; }
+  origin_theirs touch theirs.txt || { echo "$me line $LINENO"; return 1; }
+  check wait_for 90 origin_landed 1 || { echo "$me: T1 didn't land after origin's main moved under it: $(origin_state 1)"; origin_dump; return 1; }
+  check origin_has one.txt && check origin_has theirs.txt || { echo "$me: origin's main lacks a side"; origin_dump; return 1; }
+  ! origin_has mine.txt || { echo "$me: a commit only on the local main got in"; return 1; }
+  [[ "$(tail -1 "$worker/.kanna/tmp/tested")" == "$(git -C "$bare" rev-parse main)" ]] || { echo "$me: what landed isn't what was tested last"; return 1; }
+  [[ "$(git -C "$repo" log -1 --format=%s main)" == "only here" ]] || { echo "$me: the checkout's own commit was moved"; return 1; }
+  git -C "$repo" reset -q --hard origin/main
+  printf '#!/bin/sh\necho "main is protected" >&2\nexit 1\n' >"$bare/hooks/pre-receive" && chmod +x "$bare/hooks/pre-receive"
+  origin_work 2 touch two.txt && origin_merge 2 || { echo "$me: T2 didn't go into the queue"; return 1; }
+  check wait_for 60 origin_queue_says "main is protected" || { echo "$me: the queue doesn't say what origin refused"; origin_dump; return 1; }
+  ! origin_landed 2 && ! origin_has two.txt || { echo "$me: T2 landed though origin refused it"; return 1; }
+  rm "$bare/hooks/pre-receive" && (cd "$repo" && kanna queue retry) >/dev/null
+  check wait_for 60 origin_landed 2 && check origin_has two.txt || { echo "$me: T2 didn't land once origin took it"; origin_dump; return 1; }
+  check wait_for 20 origin_settled || { echo "$me: a clean checkout didn't follow origin's main"; origin_dump; return 1; }
+}
+
+scenario merge_queue_origin_away M4
+merge_queue_origin_away() {
+  local me=merge_queue_origin_away repo bare other before
+  origin_queue 2 || { echo "$me: no queue to test"; return 1; }
+  before="$(git -C "$bare" rev-parse main)"
+  origin_away
+  origin_work 1 touch one.txt && origin_work 2 touch two.txt || { echo "$me line $LINENO"; return 1; }
+  origin_merge 1 && check wait_for 90 origin_landed 1 || { echo "$me: T1 didn't land while origin was away"; origin_dump; return 1; }
+  origin_merge 2 && check wait_for 90 origin_landed 2 || { echo "$me: T2 didn't land on T1 while origin was away"; origin_dump; return 1; }
+  check test "$(git -C "$bare" rev-parse main)" == "$before" || return 1
+  check wait_for 10 origin_queue_says "2 landings aren't on origin yet" || { echo "$me: the queue doesn't say what origin lacks"; origin_dump; return 1; }
+  stop_daemon && start_daemon || { echo "$me line $LINENO"; return 1; }
+  check wait_for 20 origin_queue_says "2 landings aren't on origin yet" || { echo "$me: a restart forgot what origin lacks"; origin_dump; return 1; }
+  origin_back
+  (cd "$repo" && kanna queue retry) >/dev/null
+  check wait_for 60 origin_settled || { echo "$me: the landings didn't reach origin once it was back"; origin_dump; return 1; }
+  check origin_has one.txt && check origin_has two.txt || { echo "$me: origin's main lacks a landing"; return 1; }
+}
+
+scenario merge_queue_mains_apart M4
+merge_queue_mains_apart() {
+  local me=merge_queue_mains_apart repo bare other
+  origin_queue 2 || { echo "$me: no queue to test"; return 1; }
+  origin_away
+  origin_work 1 touch one.txt && origin_merge 1 && check wait_for 90 origin_landed 1 || { echo "$me: T1 didn't land while origin was away"; origin_dump; return 1; }
+  origin_theirs touch theirs.txt || { echo "$me line $LINENO"; return 1; }
+  origin_back
+  (cd "$repo" && kanna queue retry) >/dev/null
+  check wait_for 90 origin_settled || { echo "$me: the two mains weren't joined"; origin_dump; return 1; }
+  check origin_has one.txt && check origin_has theirs.txt || { echo "$me: the join lacks a side"; return 1; }
+  grep -q "$(git -C "$bare" rev-parse main)" "$repo/.kanna-worktrees/merge-queue/.kanna/tmp/tested" || { echo "$me: the join wasn't tested"; return 1; }
+  origin_away
+  origin_work 2 sh -c 'echo ours >clash.txt' && origin_merge 2 && check wait_for 90 origin_landed 2 || { echo "$me: T2 didn't land while origin was away"; origin_dump; return 1; }
+  origin_theirs sh -c 'echo theirs >clash.txt' || { echo "$me line $LINENO"; return 1; }
+  origin_back
+  (cd "$repo" && kanna queue retry) >/dev/null
+  check wait_for 60 origin_queue_says "needs you.*conflict in clash.txt" || { echo "$me: the queue doesn't say the two mains conflict"; origin_dump; return 1; }
+  (cd "$other" && git pull -q && git fetch -q "$repo" refs/kanna/stand-in && { git merge -q FETCH_HEAD >/dev/null 2>&1; echo both >clash.txt; git add -A && git commit -qm both && git push -q origin main; }) || { echo "$me line $LINENO"; return 1; }
+  (cd "$repo" && kanna queue retry) >/dev/null
+  check wait_for 60 origin_settled || { echo "$me: a merge pushed by hand didn't settle it"; origin_dump; return 1; }
+  ! origin_queue_says "needs you" || { echo "$me: the queue still says it needs you"; origin_dump; return 1; }
+}
+
 scenario task_scripts M4
 task_scripts() {
   start_daemon && start_app || { echo "task_scripts line $LINENO"; return 1; }

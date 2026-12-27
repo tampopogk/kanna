@@ -873,6 +873,20 @@ mod tests {
     }
 
     #[test]
+    fn the_merge_queue_s_own_terminal_is_a_workspace_with_no_task_and_keeps_its_place_through_a_restart() {
+        let dir = folder("queue-terminal");
+        let file = StateFile::new(&dir.join("layout.json").to_string_lossy());
+        let (mut owner, _) = LayoutOwner::open(Some(file.clone()), false);
+        owner.handle(&json!({ "call": "attach", "panes": [] }));
+        let placed = serve_place(&mut owner, "p1", json!({ "queue": true, "app": "daemon" }));
+        assert_eq!(placed["workspace"], json!({ "id": "ws-1", "where": { "queue": "daemon" } }), "{placed}");
+        assert_eq!(command(&mut owner, "task", json!({ "action": "list" }))["tasks"], json!([]), "the queue isn't a task");
+        let saved = owner.view();
+        let read = crate::Where::read(saved["workspaces"][0].get("where"));
+        assert_eq!(read, Some(crate::Where::Queue("daemon".into())));
+    }
+
+    #[test]
     fn a_planner_is_a_workspace_with_no_task_whose_opens_are_its_own_tabs() {
         let dir = folder("planner");
         let file = StateFile::new(&dir.join("layout.json").to_string_lossy());
