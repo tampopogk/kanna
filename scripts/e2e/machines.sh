@@ -520,6 +520,29 @@ print(len(v) if isinstance(v, list) else v)' "$1" "$2"; }
   local shot; shot="$(rv screenshot spec -o "$vm/spec.png")" || { echo "machine_remote_files: screenshot from vm: $shot"; return 1; }
   [[ "$shot" == *"$vm/spec.png"* && "$(head -c 4 "$vm/spec.png" | tail -c 3)" == PNG ]] || { echo "machine_remote_files: vm's screenshot wasn't written where it asked: $shot"; return 1; }
   ! rv screenshot spec -o "$vm/spec.png" >/dev/null 2>&1 || { echo "machine_remote_files: a screenshot replaced a file without --force"; return 1; }
+  python3 - "$worktree/docs" <<'PY'
+import shutil, sys
+for i in range(20): shutil.copy(sys.argv[1] + "/stack.png", f"{sys.argv[1]}/p{i}.png")
+open(sys.argv[1] + "/pictures.md", "w").write("# Pictures\n\n" + "\n\n".join(f"![p{i}](p{i}.png)" for i in range(20)) + "\n")
+PY
+  local pictures; pictures="$(rv open md docs/pictures.md --tab --name pictures --json | field pane.id)@vm" || { echo "machine_remote_files line $LINENO"; return 1; }
+  images() { raw "{\"id\":1,\"cmd\":\"debug.md\",\"args\":{\"pane\":\"$pictures\"}}" | field images | python3 -c 'import json, sys; s = json.load(sys.stdin); print(len(s), max(s) if s else None)'; }
+  check wait_for 10 eval '[[ "$(images)" == "20 [8, 8]" ]]' || { echo "machine_remote_files: vm's 20 images didn't show: $(images)"; return 1; }
+  counted() { vmk machine list --json | python3 -c 'import json, sys
+print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if not p.get("me") for k, t in p["traffic"]["kinds"].items() if k == "app"))'; }
+  sleep 6
+  local before after; before="$(counted)"; sleep 11; after="$(counted)"
+  echo "machine_remote_files: the app's link carried $((after - before)) bytes in 11 idle seconds"
+  check test "$before" -gt 0 || { echo "machine_remote_files: vm counts nothing for the app"; vmk machine list; return 1; }
+  check test $((after - before)) -lt 30000 || { echo "machine_remote_files: an idle doc with 20 images sends"; return 1; }
+  python3 - "$worktree/docs/p3.png" <<'PY'
+import struct, sys, zlib
+chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+rows = b"".join(b"\0" + b"\x30\x80\xff" * 16 for _ in range(12))
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 12, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+PY
+  check wait_for 3 eval '[[ "$(images)" == "20 [16, 12]" ]]' || { echo "machine_remote_files: vm's changed image didn't show: $(images)"; return 1; }
+  rv close pictures >/dev/null || { echo "machine_remote_files line $LINENO"; return 1; }
   md ',"follow":"other.md"' >/dev/null
   check wait_for 5 eval '[[ "$(md | field name)" == docs/other.md ]] && md | field text | grep -q "Another doc"' || { echo "machine_remote_files: following a link in vm's doc"; md | field name; return 1; }
   printf '<title>Page</title><p>PAGE ON VM</p>\n' >"$worktree/docs/page.html"

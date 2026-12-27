@@ -276,6 +276,7 @@ pub struct AppLink {
     threads: Rc<Files>,
     serial: Rc<Serial>,
     runs: RefCell<std::rc::Weak<crate::runs::Runs>>,
+    images: RefCell<std::rc::Weak<crate::images::Images>>,
     layout: Rc<DaemonLayout>,
     apps: RefCell<BTreeMap<u64, Connection>>,
     sizes: RefCell<Sizes>,
@@ -313,6 +314,7 @@ impl AppLink {
             threads,
             serial,
             runs: RefCell::new(std::rc::Weak::new()),
+            images: RefCell::new(std::rc::Weak::new()),
             layout,
             apps: RefCell::default(),
             sizes: RefCell::default(),
@@ -659,6 +661,9 @@ impl AppLink {
         let prefix = view_prefix(conn);
         self.diffs.leave(|view| view.starts_with(&prefix));
         self.files.leave(|view| view.starts_with(&prefix));
+        if let Some(images) = self.images.borrow().upgrade() {
+            images.leave(|view| view.starts_with(&prefix));
+        }
         if let Some(logs) = self.logs.borrow().as_ref() {
             logs.leave(|view| view.starts_with(&prefix));
         }
@@ -777,6 +782,15 @@ impl AppLink {
             }
             ("file.unsubscribe", Some(view)) => {
                 self.files.unsubscribe(&view);
+                if let Some(images) = self.images.borrow().upgrade() {
+                    images.leave(|shown| shown == view);
+                }
+                return None;
+            }
+            ("file.images", Some(view)) => {
+                let images = self.images.borrow().upgrade();
+                let reply = images.map_or_else(|| Err(KmuxError::new("app_gone", "the daemon is stopping")), |images| images.subscribe(&view, &args));
+                self.answer_subscribe(conn, &message, reply);
                 return None;
             }
             ("markup.subscribe", Some(view)) => {
@@ -966,6 +980,10 @@ impl AppLink {
                 self.notify_to(conn, cmd, payload.clone());
             }
         }
+    }
+
+    pub fn connect_images(&self, images: &Rc<crate::images::Images>) {
+        *self.images.borrow_mut() = Rc::downgrade(images);
     }
 
     pub fn connect_runs(&self, runs: &Rc<crate::runs::Runs>) {

@@ -15,6 +15,7 @@ mod cli;
 mod guests;
 mod holder;
 mod instance_move;
+mod images;
 mod ios_apps;
 mod tasks;
 mod db;
@@ -72,6 +73,7 @@ mod pipelines;
 mod planner_moves;
 mod usage;
 mod terminals;
+mod traffic;
 mod transfer;
 mod toasts;
 mod wire;
@@ -154,6 +156,7 @@ pub enum Event {
     DiffUpdating { id: String },
     Log { id: String, log: Value },
     File { id: String, read: files::Read },
+    Images(images::Stamps),
     Serial(serial::SerialEvent),
     Sampled(stats::Sampled),
     Covered(coverage::Covered),
@@ -171,6 +174,7 @@ pub enum Event {
     AppGone { conn: u64 },
     MachineConfirm { question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send> },
     MachinesSave(Value),
+    Traffic,
     PeerRequest { from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
     PeerReplica { peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
     AccountBroken(Value),
@@ -195,14 +199,14 @@ impl Event {
             Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } | Event::Exited(_) => "loop.tasks",
             Event::Diff { .. } | Event::DiffUpdating { .. } => "loop.diff",
             Event::Log { .. } => "loop.log",
-            Event::File { .. } => "loop.file",
+            Event::File { .. } | Event::Images(_) => "loop.file",
             Event::Serial(_) => "loop.serial",
             Event::Sampled(_) => "loop.stats",
             Event::Covered(_) => "loop.coverage",
             Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) | Event::SessionLeft(_) => "loop.keeper",
             Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppDrained { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
             Event::AppMessage { .. } => "loop.app.message",
-            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } | Event::PeerReplica { .. } => "loop.machines",
+            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Traffic | Event::Replica { .. } | Event::PeerReplica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
             Event::SocketRebound | Event::SocketLost(_) => "loop.socket",
             Event::Quit(_) | Event::Shutdown(_) => "loop.stop",
@@ -640,6 +644,7 @@ fn run() -> Result<(), String> {
     perf::install(&core);
     let files = Rc::new(files::Files::new(events.clone()));
     files.install(&core, "files");
+    let images = Rc::new(images::Images::new(events.clone()));
     let threads = Rc::new(files::Files::new(events.clone()));
     threads.install(&core, "threads");
     reads::install(&core);
@@ -860,6 +865,13 @@ fn run() -> Result<(), String> {
     *files.on_file.borrow_mut() = Some(Box::new(move |views, payload| {
         if let Some(app) = file_link.upgrade() {
             app.file("file", views, payload);
+        }
+    }));
+    app.connect_images(&images);
+    let images_link = Rc::downgrade(&app);
+    *images.on_images.borrow_mut() = Some(Box::new(move |views, payload| {
+        if let Some(app) = images_link.upgrade() {
+            app.file("images", views, payload);
         }
     }));
     let threads_link = Rc::downgrade(&app);
@@ -1129,6 +1141,7 @@ fn run() -> Result<(), String> {
                 files.loaded(&id, read.clone());
                 threads.loaded(&id, read);
             }
+            Event::Images(read) => images.loaded(read),
             Event::Serial(event) => serial.event_in(event),
             Event::Sampled(sampled) => stats.sampled(sampled),
             Event::Covered(covered) => stats.covered(covered),
@@ -1216,6 +1229,11 @@ fn run() -> Result<(), String> {
                 }
                 accounts.changed();
             }
+            Event::Traffic => {
+                if let Some(machines) = &machines {
+                    machines.save_traffic(&db);
+                }
+            }
             Event::PeerRequest { from, request, reply } => accounts.peer(&from, request, reply),
             Event::PeerReplica { request, reply, .. } if shutdown.is_some() => {
                 reply(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "stopping", "message": "this Kanna is stopping" } }))
@@ -1267,6 +1285,7 @@ fn run() -> Result<(), String> {
     terminals.shutdown();
     reports::save(&db, &detector.kept());
     if let Some(machines) = &machines {
+        machines.save_traffic(&db);
         machines.stop();
     }
     let _ = std::fs::remove_file(&pid_file);

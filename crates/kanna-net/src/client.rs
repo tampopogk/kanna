@@ -1,7 +1,9 @@
+use crate::homing::{wait, PATIENCE};
+use crate::meter::{RecvStream, SendStream};
 use crate::node::{read_line, splice, write_line, DIAL, MAX_HEADER, MAX_LINE};
 use crate::{relay_mode, Failure, Relay, ALPN, DEFAULT_PORT};
 use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
-use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
+use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -15,7 +17,9 @@ use tokio::io::{AsyncWriteExt, BufReader};
 #[derive(Clone)]
 pub struct Client {
     endpoint: Endpoint,
-    conns: Arc<Mutex<HashMap<String, Connection>>>,
+    conns: Arc<Mutex<HashMap<String, (Connection, Option<Endpoint>)>>>,
+    known: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    patience: Option<Duration>,
     relays: Arc<Mutex<Vec<Relay>>>,
     ports: Arc<Mutex<HashMap<(String, u16), Port>>>,
 }
@@ -82,7 +86,7 @@ impl LineRecv {
 
 impl Client {
     pub async fn start(secret: SecretKey) -> Result<Client, String> {
-        Client::with(Endpoint::builder(presets::Minimal).secret_key(secret)).await
+        Ok(Client::with(Endpoint::builder(presets::Minimal).secret_key(secret)).await?.moving_home(PATIENCE))
     }
 
     pub async fn start_phone(secret: SecretKey) -> Result<Client, String> {
@@ -95,7 +99,36 @@ impl Client {
 
     async fn with(builder: iroh::endpoint::Builder) -> Result<Client, String> {
         let endpoint = builder.relay_mode(relay_mode()).bind().await.map_err(|e| format!("can't open the app's endpoint: {e}"))?;
-        Ok(Client { endpoint, conns: Arc::default(), relays: Arc::default(), ports: Arc::default() })
+        Ok(Client { endpoint, conns: Arc::default(), known: Arc::default(), patience: None, relays: Arc::default(), ports: Arc::default() })
+    }
+
+    pub fn moving_home(mut self, patience: Duration) -> Client {
+        self.patience = Some(patience);
+        self
+    }
+
+    pub fn know(&self, key: &str, addrs: &[String]) {
+        self.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key.to_string(), addrs.to_vec());
+    }
+
+    fn move_home(&self, key: &str, conn: &Connection) {
+        let Some(patience) = self.patience else { return };
+        let (client, key, weak) = (self.clone(), key.to_string(), conn.weak_handle());
+        tokio::spawn(async move {
+            let known = || client.known.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&key).map(|addrs| addrs.iter().filter_map(|a| a.parse().ok()).collect()).unwrap_or_default();
+            let Some(home) = wait(weak.clone(), client.endpoint.secret_key().clone(), patience, known).await else { return };
+            let old = {
+                let mut conns = client.conns();
+                match (conns.get(&key), weak.upgrade()) {
+                    (Some((held, _)), Some(old)) if held.stable_id() == old.stable_id() => {}
+                    _ => return,
+                }
+                conns.insert(key, (home.conn, Some(home.endpoint)))
+            };
+            if let Some((old, _)) = old {
+                old.close(0u32.into(), b"moved to the LAN");
+            }
+        });
     }
 
     pub fn key(&self) -> String {
@@ -106,12 +139,13 @@ impl Client {
         crate::app_claim::sign(self.endpoint.secret_key(), device, time)
     }
 
-    fn conns(&self) -> std::sync::MutexGuard<'_, HashMap<String, Connection>> {
+    fn conns(&self) -> std::sync::MutexGuard<'_, HashMap<String, (Connection, Option<Endpoint>)>> {
         self.conns.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     async fn connect(&self, key: &str, addrs: &[String], relay: Option<&Relay>) -> Result<(Connection, bool), Failure> {
-        if let Some(conn) = self.conns().get(key).filter(|c| c.close_reason().is_none()).cloned() {
+        self.know(key, addrs);
+        if let Some((conn, _)) = self.conns().get(key).filter(|(c, _)| c.close_reason().is_none()).cloned() {
             return Ok((conn, false));
         }
         let id: EndpointId = key.parse().map_err(|_| Failure::new("bad_request", format!("{key} isn't a machine's key")))?;
@@ -133,10 +167,12 @@ impl Client {
             Err(_) => return Err(Failure::new("unreachable", format!("can't reach it within {}s", DIAL.as_secs()))),
         };
         let mut conns = self.conns();
-        if let Some(first) = conns.get(key).filter(|c| c.close_reason().is_none()) {
+        if let Some((first, _)) = conns.get(key).filter(|(c, _)| c.close_reason().is_none()) {
             return Ok((first.clone(), false));
         }
-        conns.insert(key.to_string(), conn.clone());
+        conns.insert(key.to_string(), (conn.clone(), None));
+        drop(conns);
+        self.move_home(key, &conn);
         Ok((conn, true))
     }
 
@@ -243,7 +279,7 @@ impl Client {
 
     pub fn path(&self, key: &str) -> Value {
         let conns = self.conns();
-        let Some(conn) = conns.get(key).filter(|c| c.close_reason().is_none()) else { return Value::Null };
+        let Some((conn, _)) = conns.get(key).filter(|(c, _)| c.close_reason().is_none()) else { return Value::Null };
         let paths = conn.paths();
         let Some(path) = paths.iter().find(|p| p.is_selected()) else { return Value::Null };
         let (remote, lan) = match path.remote_addr() {
@@ -254,7 +290,7 @@ impl Client {
     }
 
     pub fn forget(&self, key: &str) {
-        if let Some(conn) = self.conns().remove(key) {
+        if let Some((conn, _)) = self.conns().remove(key) {
             conn.close(0u32.into(), b"forgotten");
         }
     }
@@ -270,8 +306,8 @@ impl Client {
 
 async fn open(conn: &Connection, header: &Value) -> Result<(SendStream, BufReader<RecvStream>, Value), Failure> {
     let lost = |e: String| Failure::new("unreachable", format!("lost it: {e}"));
-    let (mut send, recv) = conn.open_bi().await.map_err(|e| lost(e.to_string()))?;
-    let mut recv = BufReader::new(recv);
+    let (send, recv) = conn.open_bi().await.map_err(|e| lost(e.to_string()))?;
+    let (mut send, mut recv) = (SendStream::new(send, None), BufReader::new(RecvStream::new(recv, None)));
     write_line(&mut send, header).await.map_err(lost)?;
     let ack = read_line(&mut recv, MAX_HEADER).await.map_err(lost)?;
     if ack["ok"] != true {
