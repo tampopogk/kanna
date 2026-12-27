@@ -28,6 +28,7 @@ mod content_ids;
 mod crashes;
 mod layout;
 mod lifeline;
+mod origin;
 mod perf;
 mod phone;
 mod pty;

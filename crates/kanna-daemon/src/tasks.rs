@@ -6091,7 +6091,7 @@ impl Tasks {
                 }
             }
             for task in &repo.tasks {
-                self.heard_main(task, &repo.main.branch);
+                self.heard_main(task, &repo.name);
             }
         }
         if moved {

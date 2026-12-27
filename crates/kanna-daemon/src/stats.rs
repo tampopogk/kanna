@@ -74,6 +74,9 @@ fn merge(_: &Context, commit: &Commit) -> Result<(f64, Value), String> {
 }
 
 pub fn main_ref(repo: &Path) -> String {
+    if let Some(main) = crate::origin::main_of(repo).filter(crate::origin::Main::from_origin) {
+        return main.refname;
+    }
     ["refs/heads/main", "refs/heads/master"]
         .into_iter()
         .find(|name| git(repo, &["rev-parse", "--verify", "--quiet", name]).is_ok())
