@@ -4,7 +4,7 @@ use crate::meter::{follow, Meter, RecvStream, SendStream, Tap, Traffic};
 use crate::pair::{hello_a, hello_b, pake_bytes, pake_hex, Offer, Party, Role};
 use crate::{bonjour, phone, protocol};
 use crate::{is_key, relay_mode, relay_url, Refused, Relay, ALPN, KINDS};
-use iroh::endpoint::{presets, Connection};
+use iroh::endpoint::{presets, Connection, WeakConnectionHandle};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
@@ -150,6 +150,7 @@ pub(crate) struct State {
     phone_offer: Option<Offer>,
     nearby: BTreeMap<String, Nearby>,
     conns: HashMap<String, Link>,
+    kept: Vec<(String, WeakConnectionHandle)>,
     pub(crate) releases: HashMap<String, Value>,
     me: String,
     account: Option<Account>,
@@ -258,7 +259,7 @@ impl Node {
             endpoint.insert_relay(url.clone(), Arc::new(url.clone().into())).await;
         }
         let me = config.secret.public().to_string();
-        let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), releases: HashMap::new(), me, account, cloud_keys, cloud_relay };
+        let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), kept: vec![], releases: HashMap::new(), me, account, cloud_keys, cloud_relay };
         let node = Node(Arc::new(Inner { endpoint, secret: config.secret, host, capabilities: config.capabilities, release: config.release, state: Mutex::new(state), outcome: watch::channel(None).0, revoked: watch::channel(0).0, bonjour: Mutex::new(None), meters: Mutex::default(), traffic: Mutex::default(), patience: config.patience }));
         if config.mdns {
             node.discover();
@@ -446,15 +447,22 @@ impl Node {
 
     fn keep(&self, key: &str, conn: Connection, endpoint: Option<Endpoint>) -> Link {
         let link = Link { meter: self.metered(&conn, Some(key)), _endpoint: endpoint, conn };
-        self.state().conns.insert(key.to_string(), link.clone());
+        {
+            let mut state = self.state();
+            if link._endpoint.is_some() && !state.view().is_some_and(|v| v.trusted().contains(key)) {
+                link.close(1u32.into(), b"revoked");
+                return link;
+            }
+            state.kept.retain(|(_, conn)| conn.upgrade().is_some_and(|c| c.close_reason().is_none()));
+            state.kept.push((key.to_string(), link.conn.weak_handle()));
+            state.conns.insert(key.to_string(), link.clone());
+        }
         let (node, key, weak) = (self.clone(), key.to_string(), link.conn.weak_handle());
         if link._endpoint.is_none() {
             tokio::spawn(async move {
                 let known = || node.endpoint_addr(&key).map(|addr| addr.ip_addrs().copied().collect()).unwrap_or_default();
                 let Some(home) = crate::homing::wait(weak, node.0.secret.clone(), node.0.patience, known).await else { return };
-                if node.state().view().is_some_and(|v| v.trusted().contains(&key)) {
-                    node.keep(&key, home.conn, Some(home.endpoint));
-                }
+                node.keep(&key, home.conn, Some(home.endpoint));
             });
         }
         link
@@ -1227,12 +1235,14 @@ impl Node {
         self.0.revoked.send_modify(|n| *n += 1);
         let mut state = self.state();
         let trusted = state.view().map(|v| v.trusted()).unwrap_or_default();
-        let gone: Vec<String> = state.conns.keys().filter(|k| !trusted.contains(*k)).cloned().collect();
-        for key in gone {
-            if let Some(conn) = state.conns.remove(&key) {
+        state.kept.retain(|(key, conn)| {
+            let Some(conn) = conn.upgrade() else { return false };
+            if !trusted.contains(key) {
                 conn.close(1u32.into(), b"revoked");
             }
-        }
+            trusted.contains(key)
+        });
+        state.conns.retain(|key, _| trusted.contains(key));
     }
 
     fn endpoint_addr(&self, key: &str) -> Result<EndpointAddr, Failure> {
@@ -1756,4 +1766,39 @@ pub(crate) async fn write_line(send: &mut SendStream, value: &Value) -> Result<(
     let mut line = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     line.push(b'\n');
     send.write_all(&line).await.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Quiet;
+
+    impl Host for Quiet {
+        fn request(&self, _from: String, _request: Value, _reply: Box<dyn FnOnce(Value) + Send>) {}
+        fn confirm(&self, _question: Value, _answer: Box<dyn FnOnce(Result<bool, String>) + Send>) {}
+        fn save(&self, _state: Value) {}
+    }
+
+    async fn node(name: &str) -> Node {
+        let config = Config { secret: SecretKey::generate(), saved: json!({}), name: name.into(), capabilities: json!({}), port: Some(0), mdns: false, release: json!({ "protocol": 4 }), patience: Duration::from_secs(150) };
+        Node::start(config, Box::new(Quiet)).await.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn losing_trust_closes_the_link_a_newer_one_replaced_too_and_no_moved_link_is_kept_without_it() {
+        let (mbp, vm) = (node("mbp").await, node("vm").await);
+        let key = vm.key();
+        let addr = EndpointAddr::new(key.parse().unwrap()).with_ip_addr(SocketAddr::from(([127, 0, 0, 1], vm.port())));
+        let dial = || async { mbp.0.endpoint.connect(addr.clone(), ALPN).await.unwrap() };
+        let replaced = mbp.keep(&key, dial().await, None);
+        let current = mbp.keep(&key, dial().await, None);
+        assert!(replaced.close_reason().is_none() && current.close_reason().is_none());
+        mbp.drop_revoked();
+        assert!(replaced.close_reason().is_some(), "a job on the link that moved ends too");
+        assert!(current.close_reason().is_some());
+        let moved = mbp.keep(&key, dial().await, Some(mbp.0.endpoint.clone()));
+        assert!(moved.close_reason().is_some(), "revoked while its new link was being dialed");
+        assert!(!mbp.state().conns.contains_key(&key));
+    }
 }
