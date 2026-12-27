@@ -117,7 +117,11 @@ A claude that moved its conversation into a background job ([agent messaging](ag
 
 ### Background work
 
-Claude reports idle at the end of its turn while a command it started in the background (`run_in_background`, a Monitor) still runs. Quitting it then kills the command, and the resumed session says `Background shell command didn't finish before the previous session ended`. So a turn isn't over while its agent has background work:
+Claude reports idle at the end of its turn while a command it started in the background (`run_in_background`, a Monitor) still runs. Quitting it then kills the command, and the resumed session says `Background shell command didn't finish before the previous session ended`. So a turn isn't over while its agent has background work.
+
+**No longer true of a shell:** Claude Code 2.1.354 to 2.1.358 (the versions checked) report working, with the message `1 shell still running`, until it ends. The runner is still held, but by a turn that doesn't end, so what follows for an idle agent, [asking for a runner back](#3-asking-for-a-runner-back) included, doesn't happen.
+
+For an agent that reports idle:
 
 - **Background work is a process under the agent outside its process group:** a live descendant of the agent's process whose group isn't the agent's, such as Claude's shells (each runs in a session of its own) and what they run (a build, a server). The agent's own helpers stay in its group and don't count: MCP servers, `caffeinate`, the `git` it runs to show the branch. A process that left the tree (a daemon that detached and was reparented) doesn't count, nor does one that has exited but isn't reaped yet.
 - **The runner stays taken while it waits,** with no time limit: a real build or test is the load `shelf.runners` caps, so Kanna never takes a runner from an agent, and doesn't guess from the process list which processes matter. When another task waits for the runner, Kanna asks the agent ([asking for a runner back](#3-asking-for-a-runner-back)). Its Shelf row and `kanna task list` say it's idle and what it waits on (`idle, waiting on Google Chrome`); the task's events say it waits and for what (`waiting`, with `why: background` and each process's pid and command), and the daemon log names them.
