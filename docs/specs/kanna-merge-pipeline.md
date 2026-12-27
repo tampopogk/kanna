@@ -34,7 +34,7 @@ lands   = on gus-macbook-pro
 test    = run scripts/merge-test.sh on jeremys-mac-studio, here within 2h label "testing"
 ```
 
-- **Lands on the MacBook Pro:** it has the release credentials and runs `scripts/release.sh` and the planner's `push` schedule; it pushes each landing to origin ([the queue's main](merge-queue-origin.md)).
+- **Lands on the MacBook Pro:** it has the release credentials and runs `scripts/release.sh` and the planner's `push` schedule; it lands each entry by pushing to origin's main ([merging to origin's main](merge-queue-origin.md)).
 - **Tests on the Studio, else here:** the MacBook Pro's test stage competes with every task's build (26m 38s on 2026-12-03 against the usual 5, and four file-event tests timed out). The Studio, the served daemon, keeps a warm `merge-queue-gus-macbook-pro` worktree; offline, the test runs here, slow but landing.
 - **The merge, the resolver and the judge stay on the MacBook Pro:** a conflicting merge can't travel, and the agents' work is the model's.
 

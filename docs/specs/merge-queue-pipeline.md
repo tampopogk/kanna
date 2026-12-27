@@ -172,7 +172,7 @@ A repo's own pipeline labels its stages the same way; a stage without a label sh
 
 A repo that writes its own `.kanna/pipelines/merge-queue.kojo` replaces this pipeline, and decides what a conflict does. Copying [`pipeline.kojo`](../../crates/kanna-daemon/src/merge_queue/pipeline.kojo) there is the place to start: it's valid as it is, and `kanna pipeline check merge-queue` checks it. To merge the branch, it uses the same `merge` stage, or any stage that leaves a commit holding both M0 and the branch. Kanna's `merge-resolve` and `merge-judge` prompts are offered to it, unless the repo has its own. Its tests can be any command; `KANNA_MERGE_TEST` is there when the repo also sets `merge.test`. This repo's setup is in [Kanna's merge pipeline](kanna-merge-pipeline.md).
 
-**Say where it runs** (proposed: [merge queue across machines §2](merge-queue-machines.md#2-the-kojo)): `lands = on MACHINE` names the machine whose main the queue lands on, and a stage's `on` places it on another machine, with a list as fallbacks. A file with no `lands` lands where the project's one clone is, or, cloned on several machines, on the machine the project record names. This default pipeline names none.
+**Say where it runs** (proposed: [merge queue across machines §2](merge-queue-machines.md#2-the-kojo)): `lands = on MACHINE` names the machine that lands entries on origin's main, and a stage's `on` places it on another machine, with a list as fallbacks. A file with no `lands` lands where the project's one clone is, or, cloned on several machines, on the machine the project record names. This default pipeline names none.
 
 ```
 lands = on gus-macbook-pro
