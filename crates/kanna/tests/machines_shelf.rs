@@ -58,7 +58,7 @@ fn as_daemon_of(stopped: &Daemon, to: &Daemon, args: Value) -> Value {
     let secret = kanna_net::read_key(&state.join("device.key")).unwrap();
     let saved: String = rusqlite::Connection::open(state.join("kanna.db")).unwrap().query_row("select doc from machines where id = 1", [], |row| row.get(0)).unwrap();
     let release = json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "protocol": kanna_build::PROTOCOL });
-    let config = kanna_net::Config { secret, saved: serde_json::from_str(&saved).unwrap(), name: "stand-in".into(), capabilities: json!({}), port: Some(0), mdns: false, release };
+    let config = kanna_net::Config { secret, saved: serde_json::from_str(&saved).unwrap(), name: "stand-in".into(), capabilities: json!({}), port: Some(0), mdns: false, release, patience: kanna_net::PATIENCE };
     let there = to.kanna(&["machine", "--json"]).json();
     let (key, addr) = (there["key"].as_str().unwrap().to_string(), format!("127.0.0.1:{}", there["port"]));
     tokio::runtime::Runtime::new().unwrap().block_on(async {

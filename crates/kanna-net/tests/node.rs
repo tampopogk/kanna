@@ -61,7 +61,7 @@ async fn server(name: &str, saved: Value, port: u16, secret: SecretKey, release:
     let host = Machine::default();
     *host.yes.lock().unwrap() = true;
     let capabilities = json!({ "os": release["os"], "arch": release["arch"] });
-    let config = Config { secret, saved, name: name.into(), capabilities, port: Some(port), mdns: false, release };
+    let config = Config { secret, saved, name: name.into(), capabilities, port: Some(port), mdns: false, release, patience: kanna_net::PATIENCE };
     (Node::start(config, Box::new(host.clone())).await.unwrap(), host)
 }
 
@@ -525,6 +525,57 @@ async fn an_app_given_only_a_key_reaches_a_machine_through_its_relay() {
     let (again, _) = machine("mbp", saved).await;
     assert_eq!((again.status()["relay"].clone(), again.relay_token()), (json!(moved), Some("s3cret".to_string())), "the relay and its token are kept across a restart");
     assert_eq!(again.set_relay(None, None).await.unwrap()["relay"], Value::Null);
+}
+
+async fn answered(host: &Machine) -> UnixStream {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some((_, _, end)) = host.apps.lock().unwrap().pop() {
+            return end;
+        }
+        assert!(std::time::Instant::now() < deadline, "the hello never came");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_stuck_on_the_relay_moves_to_the_lan_once_it_answers_there_and_its_bytes_are_counted() {
+    use std::time::Duration;
+    let (_server, url) = relay(None).await;
+    let (mbp, _) = machine("mbp", json!({})).await;
+    let (vm, vm_host) = machine("linux-vm", json!({})).await;
+    pair(&mbp, &vm).await.unwrap();
+    vm.set_relay(Some(&url), None).await.unwrap();
+    assert!(reaches_relay(&vm, &url, Duration::from_secs(10)).await, "the machine never connected to its relay");
+    vm.take_traffic();
+
+    let client = Client::start_relay_only(SecretKey::generate()).await.unwrap().moving_home(Duration::from_millis(500));
+    let cert = mbp.certify(&client.key()).unwrap();
+    let open = Relay::new(&url, None).unwrap();
+    let link = client.link(&vm.key(), &[], Some(&open), &cert).await.unwrap();
+    (&link).write_all(b"{\"id\":0,\"cmd\":\"app.hello\",\"args\":{}}\n").unwrap();
+    let end = answered(&vm_host).await;
+    (&end).write_all(&[b'x'; 200_000]).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(client.path(&vm.key())["path"], "relay", "nothing on the LAN is known yet, so the link stays");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let counted = vm.take_traffic();
+    let app = counted.get(&(mbp.key(), "app".to_string())).copied().unwrap_or_default();
+    assert!(app.relayed >= 200_000 && app.direct == 0, "the app's bytes count for its machine: {counted:?}");
+
+    client.know(&vm.key(), &[format!("127.0.0.1:{}", vm.port())]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while client.path(&vm.key())["path"] != "direct" {
+        assert!(std::time::Instant::now() < deadline, "the link never moved: {}", client.path(&vm.key()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    link.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let ended = tokio::task::spawn_blocking(move || std::io::Read::read_to_end(&mut &link, &mut vec![]).is_ok());
+    assert!(ended.await.unwrap(), "the relayed link ends, so the app dials again");
+    let again = client.link(&vm.key(), &[format!("127.0.0.1:{}", vm.port())], Some(&open), &cert).await.unwrap();
+    (&again).write_all(b"{\"id\":0,\"cmd\":\"app.hello\",\"args\":{}}\n").unwrap();
+    answered(&vm_host).await;
+    assert_eq!(client.path(&vm.key())["path"], "direct");
 }
 
 async fn phone_of(machine: &Node) -> (Client, SecretKey, Value) {

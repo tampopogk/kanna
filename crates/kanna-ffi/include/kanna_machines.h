@@ -7,6 +7,7 @@ char *kanna_machines_link(const char *request);
 char *kanna_machines_port_open(const char *request);
 void kanna_machines_port_close(const char *key);
 char *kanna_machines_path(const char *key);
+void kanna_machines_know(const char *request);
 void kanna_machines_free(char *string);
 
 #endif

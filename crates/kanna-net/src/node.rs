@@ -1,9 +1,10 @@
 use crate::cloud::{Account, Keys};
 use crate::log::{PeerLog, View};
+use crate::meter::{follow, Meter, RecvStream, SendStream, Tap, Traffic};
 use crate::pair::{hello_a, hello_b, pake_bytes, pake_hex, Offer, Party, Role};
 use crate::{bonjour, phone, protocol};
 use crate::{is_key, relay_mode, relay_url, Refused, Relay, ALPN, KINDS};
-use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
+use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
@@ -84,6 +85,7 @@ pub trait Host: Send + Sync + 'static {
     fn bundle(&self, _from: String, _path: String, _stream: std::os::unix::net::UnixStream) {}
     fn phone(&self, _from: String, _key: String, _stream: std::os::unix::net::UnixStream) {}
     fn nudged(&self) {}
+    fn path(&self, _peer: String, _dialed: bool, _from: Option<&'static str>, _to: &'static str) {}
 }
 
 pub struct Config {
@@ -94,6 +96,7 @@ pub struct Config {
     pub port: Option<u16>,
     pub mdns: bool,
     pub release: Value,
+    pub patience: Duration,
 }
 
 #[derive(Clone)]
@@ -109,6 +112,31 @@ pub(crate) struct Inner {
     outcome: watch::Sender<Option<Result<Value, Failure>>>,
     revoked: watch::Sender<u64>,
     bonjour: Mutex<Option<bonjour::Published>>,
+    meters: Mutex<Vec<Arc<Meter>>>,
+    traffic: Mutex<Traffic>,
+    patience: Duration,
+}
+
+#[derive(Clone)]
+struct Link {
+    conn: Connection,
+    meter: Arc<Meter>,
+    _endpoint: Option<Endpoint>,
+}
+
+impl std::ops::Deref for Link {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl Link {
+    async fn open_bi(&self, kind: &str) -> Result<(SendStream, BufReader<RecvStream>), String> {
+        let (send, recv) = self.conn.open_bi().await.map_err(|e| e.to_string())?;
+        let tap = Some(Tap::new(self.meter.clone(), kind));
+        Ok((SendStream::new(send, tap.clone()), BufReader::new(RecvStream::new(recv, tap))))
+    }
 }
 
 pub(crate) struct State {
@@ -121,7 +149,7 @@ pub(crate) struct State {
     offer: Option<Offer>,
     phone_offer: Option<Offer>,
     nearby: BTreeMap<String, Nearby>,
-    conns: HashMap<String, Connection>,
+    conns: HashMap<String, Link>,
     pub(crate) releases: HashMap<String, Value>,
     me: String,
     account: Option<Account>,
@@ -231,7 +259,7 @@ impl Node {
         }
         let me = config.secret.public().to_string();
         let state = State { name, port, relay, log, broken, addrs, offer: None, phone_offer: None, nearby: BTreeMap::new(), conns: HashMap::new(), releases: HashMap::new(), me, account, cloud_keys, cloud_relay };
-        let node = Node(Arc::new(Inner { endpoint, secret: config.secret, host, capabilities: config.capabilities, release: config.release, state: Mutex::new(state), outcome: watch::channel(None).0, revoked: watch::channel(0).0, bonjour: Mutex::new(None) }));
+        let node = Node(Arc::new(Inner { endpoint, secret: config.secret, host, capabilities: config.capabilities, release: config.release, state: Mutex::new(state), outcome: watch::channel(None).0, revoked: watch::channel(0).0, bonjour: Mutex::new(None), meters: Mutex::default(), traffic: Mutex::default(), patience: config.patience }));
         if config.mdns {
             node.discover();
             let published = phone::instance_of(&node.key()).and_then(|name| bonjour::publish(&name, port));
@@ -401,6 +429,45 @@ impl Node {
         })
     }
 
+    fn metered(&self, conn: &Connection, dialed: Option<&str>) -> Arc<Meter> {
+        let meter = Meter::new();
+        if let Some(peer) = dialed {
+            meter.belongs_to(peer);
+        }
+        self.0.meters.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(meter.clone());
+        let (node, following, weak, dialed) = (self.clone(), meter.clone(), conn.weak_handle(), dialed.is_some());
+        tokio::spawn(async move {
+            follow(following.clone(), weak, |peer, from, to| node.0.host.path(node.name_of(peer), dialed, from, to)).await;
+            node.0.meters.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|m| !Arc::ptr_eq(m, &following));
+            following.take(&mut node.0.traffic.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        });
+        meter
+    }
+
+    fn keep(&self, key: &str, conn: Connection, endpoint: Option<Endpoint>) -> Link {
+        let link = Link { meter: self.metered(&conn, Some(key)), _endpoint: endpoint, conn };
+        self.state().conns.insert(key.to_string(), link.clone());
+        let (node, key, weak) = (self.clone(), key.to_string(), link.conn.weak_handle());
+        if link._endpoint.is_none() {
+            tokio::spawn(async move {
+                let known = || node.endpoint_addr(&key).map(|addr| addr.ip_addrs().copied().collect()).unwrap_or_default();
+                let Some(home) = crate::homing::wait(weak, node.0.secret.clone(), node.0.patience, known).await else { return };
+                if node.state().view().is_some_and(|v| v.trusted().contains(&key)) {
+                    node.keep(&key, home.conn, Some(home.endpoint));
+                }
+            });
+        }
+        link
+    }
+
+    pub fn take_traffic(&self) -> Traffic {
+        let mut traffic = std::mem::take(&mut *self.0.traffic.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        for meter in self.0.meters.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter() {
+            meter.take(&mut traffic);
+        }
+        traffic
+    }
+
     pub fn rename(&self, name: &str) -> Result<Value, Failure> {
         if !valid_name(name) {
             return Err(Failure::new("bad_request", format!("\"{name}\" isn't a machine name: use up to 32 lowercase letters, digits and -")));
@@ -512,8 +579,8 @@ impl Node {
             Ok(Err(e)) => return Err(Failure::new("unreachable", e.to_string())),
             Err(_) => return Err(Failure::new("unreachable", "no answer")),
         };
-        let (mut send, recv) = conn.open_bi().await.map_err(|e| Failure::new("unreachable", e.to_string()))?;
-        let mut recv = BufReader::new(recv);
+        let (send, recv) = conn.open_bi().await.map_err(|e| Failure::new("unreachable", e.to_string()))?;
+        let (mut send, mut recv) = (SendStream::new(send, None), BufReader::new(RecvStream::new(recv, None)));
         write_line(&mut send, &json!({ "kind": "nudge", "protocol": self.protocol() })).await.map_err(|e| Failure::new("unreachable", e))?;
         let _ = read_line(&mut recv, MAX_HEADER).await;
         let _ = send.finish();
@@ -697,18 +764,24 @@ impl Node {
         let node = self.clone();
         Box::pin(async move {
             let remote = conn.remote_id().to_string();
+            let meter = node.metered(&conn, None);
             while let Ok((send, recv)) = conn.accept_bi().await {
-                let (node, remote) = (node.clone(), remote.clone());
-                tokio::spawn(async move { node.serve(remote, send, recv).await });
+                let (node, remote, meter) = (node.clone(), remote.clone(), meter.clone());
+                let tap = Some(Tap::new(meter.clone(), "other"));
+                tokio::spawn(async move { node.serve(remote, meter, SendStream::new(send, tap.clone()), RecvStream::new(recv, tap)).await });
             }
         })
     }
 
-    async fn serve(&self, remote: String, mut send: SendStream, recv: RecvStream) {
+    async fn serve(&self, remote: String, meter: Arc<Meter>, mut send: SendStream, recv: RecvStream) {
         let mut recv = BufReader::new(recv);
         let Ok(header) = read_line(&mut recv, MAX_HEADER).await else { return };
         let kind = header["kind"].as_str().unwrap_or_default().to_string();
+        send.carries(&kind);
         if kind == "phone" {
+            if self.admit_phone(&remote).is_ok() {
+                meter.belongs_to(&remote);
+            }
             return self.serve_phone(remote, header, send, recv).await;
         }
         if kind == "nudge" {
@@ -744,6 +817,7 @@ impl Node {
                 return;
             }
         };
+        meter.belongs_to(cert.as_ref().and_then(|c| c["body"]["device"].as_str()).unwrap_or(&remote));
         let mine = self.protocol();
         if cert.is_none() && protocol::of(&header) != Some(mine) {
             let refused = json!({ "ok": false, "error": { "code": "other_protocol", "message": format!("{} speaks protocol {mine}", self.state().name) }, "release": self.0.release });
@@ -831,6 +905,7 @@ impl Node {
                     break;
                 }
                 if kind == "control" && request["cmd"] == APP_HELLO {
+                    send.carries("app");
                     return self.bridge(remote, cert, from, request, send, recv).await;
                 }
                 if cert.is_some() && request["cmd"] == crate::ACCOUNTS {
@@ -1190,7 +1265,7 @@ impl Node {
         found
     }
 
-    async fn connect(&self, key: &str) -> Result<(Connection, bool), Failure> {
+    async fn connect(&self, key: &str) -> Result<(Link, bool), Failure> {
         if self.state().view().is_some_and(|v| v.revoked.contains(key)) {
             return Err(Failure::new("revoked", format!("{} is revoked from your machines", self.name_of(key))));
         }
@@ -1207,7 +1282,7 @@ impl Node {
             Ok(Err(e)) => return Err(Failure::new("unreachable", format!("can't reach {name}: {e}"))),
             Err(_) => return Err(Failure::new("unreachable", format!("can't reach {name} within {}s (is its daemon running, and on this LAN? kanna machine addr {name} HOST gives an address)", DIAL.as_secs()))),
         };
-        self.state().conns.insert(key.to_string(), conn.clone());
+        let conn = self.keep(key, conn, None);
         let paired = self.state().log.as_ref().is_some_and(|l| l.view().descriptors.contains_key(key));
         if !paired {
             return Ok((conn, true));
@@ -1223,14 +1298,13 @@ impl Node {
         protocol::of(&self.0.release).unwrap_or(0)
     }
 
-    async fn open(&self, conn: &Connection, kind: &str, name: &str) -> Result<(SendStream, BufReader<RecvStream>, Value), Failure> {
+    async fn open(&self, conn: &Link, kind: &str, name: &str) -> Result<(SendStream, BufReader<RecvStream>, Value), Failure> {
         self.open_with(conn, kind, name, json!({})).await
     }
 
-    async fn open_with(&self, conn: &Connection, kind: &str, name: &str, extra: Value) -> Result<(SendStream, BufReader<RecvStream>, Value), Failure> {
+    async fn open_with(&self, conn: &Link, kind: &str, name: &str, extra: Value) -> Result<(SendStream, BufReader<RecvStream>, Value), Failure> {
         let lost = |e: String| Failure::new("unreachable", format!("lost {name}: {e}"));
-        let (mut send, recv) = conn.open_bi().await.map_err(|e| lost(e.to_string()))?;
-        let mut recv = BufReader::new(recv);
+        let (mut send, mut recv) = conn.open_bi(kind).await.map_err(lost)?;
         let mut header = json!({ "kind": kind, "protocol": self.protocol() });
         if let (Some(header), Some(extra)) = (header.as_object_mut(), extra.as_object()) {
             header.extend(extra.clone());
@@ -1344,7 +1418,7 @@ impl Node {
         let name = self.name_of(&key);
         let started = Instant::now();
         let (mut conn, fresh) = self.connect(&key).await?;
-        if !fresh && conn.open_bi().await.is_err() {
+        if !fresh && conn.open_bi("control").await.is_err() {
             self.state().conns.remove(&key);
             conn = self.connect(&key).await?.0;
         }
@@ -1466,8 +1540,8 @@ impl Node {
             Err(_) => return Err(Failure::new("unreachable", "can't reach the machine waiting to pair")),
         };
         let lost = |e: String| Failure::new("unreachable", format!("lost the machine waiting to pair: {e}"));
-        let (mut send, recv) = conn.open_bi().await.map_err(|e| lost(e.to_string()))?;
-        let mut recv = BufReader::new(recv);
+        let (send, recv) = conn.open_bi().await.map_err(|e| lost(e.to_string()))?;
+        let (mut send, mut recv) = (SendStream::new(send, None), BufReader::new(RecvStream::new(recv, None)));
         let ha = hello_a(&mine, &anchor);
         write_line(&mut send, &json!({ "kind": "pair", "hello": ha })).await.map_err(lost)?;
         let reply = read_line(&mut recv, MAX_HEADER).await.map_err(lost)?;
@@ -1526,7 +1600,7 @@ impl Node {
         if done["ok"] != true {
             return Err(Failure::from_reply(&done));
         }
-        self.state().conns.insert(key.clone(), conn);
+        self.keep(&key, conn, None);
         let others: Vec<String> = self.state().log.as_ref().map(|l| l.view().machines().into_iter().filter(|k| *k != self.key() && *k != key).collect()).unwrap_or_default();
         for other in others {
             let _ = self.sync(&other).await;

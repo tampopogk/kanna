@@ -81,6 +81,13 @@ pub extern "C" fn kanna_machines_link(request: *const c_char) -> *mut c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn kanna_machines_know(request: *const c_char) {
+    let (Ok(machines), Some(Ok(request))) = (machines(), text(request).map(|t| serde_json::from_str::<Value>(&t))) else { return };
+    let addrs: Vec<String> = request["addrs"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    machines.client.know(request["key"].as_str().unwrap_or_default(), &addrs);
+}
+
+#[no_mangle]
 pub extern "C" fn kanna_machines_port_open(request: *const c_char) -> *mut c_char {
     let request: Value = match text(request).map(|t| serde_json::from_str(&t)) {
         Some(Ok(request)) => request,
