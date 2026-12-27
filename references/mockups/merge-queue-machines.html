@@ -141,7 +141,6 @@ body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 10
       <button data-scene="away">Where it lands is offline</button>
       <button data-scene="stageoff">A stage's machine is offline</button>
       <button data-scene="cli">CLI: merge from the Studio</button>
-      <button data-scene="follow">The Studio's main follows</button>
       <button data-scene="phone">Phone</button>
       <button data-scene="kojo">The kojo</button>
     </div>
@@ -224,22 +223,6 @@ notes-search at 51aa90 is recorded; it goes over and takes its place when gus-ma
 
 <span class="g">jeremys-mac-studio $</span> <span class="c">kanna task merge --cancel task-7d1e</span>  <span class="g"># an entry already in the queue, mbp offline</span>
 <span class="warn">Taking it out when gus-macbook-pro is back</span>: the queue is there. If it lands first, it has landed.`;
-const follow = `<span class="g">kanna on jeremys-mac-studio · daemon.log</span>
-14:31:07 queue: <span class="m">gus-macbook-pro</span> landed Cloud 0's real-VM test (main a3f2 → 9b07)
-14:31:08 main follows <span class="m">gus-macbook-pro</span>: bundle 9b07 (2 commits), fetched into refs/kanna/main
-14:31:08 main checkout ~/.kanna-v4/repos/tampopogk/kanna: <span class="ok">fast-forwarded a3f2 → 9b07</span>
-14:31:08 tasks here hear main-moved; 1 hears main-conflicts (Shelf rows say which machine: src/shelf.rs)
-
-14:52:40 queue: <span class="m">gus-macbook-pro</span> landed Notes search (main 9b07 → e410)
-14:52:41 main checkout: <span class="warn">waits: local changes to .kanna/config.json</span> (the landing on gus-macbook-pro isn't held up)
-14:52:41 Machines tab: <span class="warn">main here is behind gus-macbook-pro's (e410): local changes to .kanna/config.json</span>
-
-14:52:42 queue: <span class="m">gus-macbook-pro</span> pushed main e410 to origin (the landing machine pushes)
-
-<span class="g">jeremys-mac-studio $</span> <span class="c">kanna queue list</span>
-kanna · lands on <span class="m">gus-macbook-pro</span> · main e410 · pushed
-main here: <span class="warn">9b07, behind gus-macbook-pro's e410: local changes to .kanna/config.json</span>
-  1  Shelf rows say which machine   from <span class="m">gus-macbook-pro</span>  merging`;
 const kojo = `<span class="g"># .kanna/pipelines/merge-queue.kojo, in kanna-v4</span>
 <span class="k">lands</span>   = on <span class="m">gus-macbook-pro</span>                <span class="g"># the queue lives here and pushes to origin's main</span>
 merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
@@ -271,7 +254,6 @@ function view() {
   const sc = s.scene;
   if (sc === "studio") return `<div class="duo"><div><p class="cap">On <b>gus-macbook-pro</b></p>${windowFor("mbp", LAND, { small: true })}</div><div><p class="cap">On <b>jeremys-mac-studio</b>: the same entries, the same count</p>${windowFor("studio", STUDIO, { small: true })}</div></div>`;
   if (sc === "cli") return `<div class="window" style="height:560px"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>Terminal</b> · jeremys-mac-studio</span></div><div class="cli">${cli}</div></div>`;
-  if (sc === "follow") return `<div class="window" style="height:440px"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>Terminal</b> · jeremys-mac-studio</span></div><div class="cli">${follow}</div></div>`;
   if (sc === "kojo") return `<div class="kojo">${kojo}</div>`;
   if (sc === "phone") return phone;
   return windowFor(sc, sc === "away" ? STUDIO : LAND);
