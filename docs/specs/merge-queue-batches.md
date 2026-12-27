@@ -105,7 +105,7 @@ When a candidate's test fails, the judge's prompt lists the entries, the lines f
 
 | The candidate | `settle` |
 |---|---|
-| passed | lands it: main fast-forwards to its tip, its entries are Done |
+| passed | lands it: main moves to its tip ([on origin](merge-queue-origin.md)), its entries are Done |
 | failed, and the judge chose the next candidate | sets that up |
 | failed, the judge chose none, `by halves` | sets up main plus the first half of the suspects, a prefix of the chain already built |
 | after either, one suspect is left | hands it back: a candidate failed with it and passed without it, or it failed alone on main. Its reason is the judge's. Everything else not landed returns to the head of the line. Settled |

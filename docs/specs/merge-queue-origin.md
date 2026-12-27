@@ -1,6 +1,6 @@
 # Merging to origin's main
 
-**Status:** proposed; the choices in [§8](#8-decided) are made, not built · **Part of:** [merge queue](merge-queue.md), changes its [landing](merge-queue.md#33-landing) · **Beside:** merge queue across machines (`merge-queue-machines.md`, proposed on the MacBook Pro's `merge-queue-one-machine` branch), which has the queue itself · **Agrees with:** [merge queue batches](merge-queue-batches.md), [planner move](planner-move.md) · **Model:** [queue-origin](../../references/prototypes/queue-origin/README.md)
+**Status:** step 1 of [§9](#9-building-it) is built except the tab's part, whose mockup waits for the user; step 2 is proposed · **Part of:** [merge queue](merge-queue.md), changes its [landing](merge-queue.md#33-landing) · **Beside:** merge queue across machines (`merge-queue-machines.md`, proposed on the MacBook Pro's `merge-queue-one-machine` branch), which has the queue itself · **Agrees with:** [merge queue batches](merge-queue-batches.md), [planner move](planner-move.md) · **Model:** [queue-origin](../../references/prototypes/queue-origin/README.md) · **Mockup:** [the tab](../../references/mockups/merge-queue-origin.html)
 
 A project has **one merge queue**, on the machine its `merge-queue.kojo` names, and it merges to **origin's main**. Each batch starts from origin's main, and a task has landed when origin's main has it. A machine's local main is only a checkout: the queue never builds on it, and it follows origin's. While GitHub is away, the queue's machine stands in for origin, and pushes when it's back.
 
@@ -71,8 +71,8 @@ The queue keeps going on what it last fetched, and holds what lands in a ref of 
 |---|---|
 | **A batch passes** | its tasks have landed, in the stand-in. The next batch starts from there, and the other machines follow it. The tab says `2 landings aren't on origin yet` |
 | **GitHub is back** | the queue pushes the stand-in, and origin's main is the only one again. It tries every 30 s, slowing to 5 minutes |
-| **GitHub is back, and its main moved meanwhile** | the queue merges the two in its worktree, tests that with the next batch and pushes it. With no task waiting, it runs a batch for that alone |
-| **The two conflict** | the queue needs you, naming the files |
+| **GitHub is back, and its main moved meanwhile** | an entry named `Origin's main` goes first in line and merges the two: with the next batch, or alone when no task waits. Batches that pass before it land in the stand-in |
+| **The two conflict,** or fail their tests together | the queue needs you, naming the files or the failure, and goes on landing in the stand-in |
 
 Away means the fetch or push got no answer: no network, GitHub down, or nothing within 60 s.
 
@@ -81,7 +81,7 @@ Away means the fetch or push got no answer: no network, GitHub down, or nothing 
 | | What the queue does |
 |---|---|
 | **Main moved** (a push by hand, a release's merge) | fetches, builds again on the new main and tests again. After 3 times it tells the planner and goes on. Today the tasks are sent back after 3 |
-| **Refused:** not signed in, a protected branch, origin's own checks | nothing lands: the batch waits as `landing` and the queue needs you, with a toast and a message to the planner in origin's words. *Try again* on the tab, or `kanna task merge --cancel` for an entry origin objects to |
+| **Refused:** not signed in, a protected branch, origin's own checks | nothing lands: the batch waits as `landing` and the queue needs you, with a toast and a message to the planner in origin's words. It tries again every 5 minutes, or at `kanna queue retry`; `kanna task merge --cancel` takes out an entry origin objects to |
 | **Main was rewritten** (a force push) while the stand-in holds landings | the queue needs you, or it would push back what was removed. With nothing owed, it starts from the new main |
 
 No task is handed back for any of these: its branch isn't known to be at fault.
@@ -128,7 +128,9 @@ Which machine merges for this repo is asked in merge queue across machines.
 - **Cost:** a fetch took 0.5 s here. While GitHub is away, Done is ahead of origin. Commits a planner makes on a local main no longer reach tasks until they're pushed.
 - **This repo's `push` schedule** goes once this ships. A planner move is unchanged.
 - **Tests:** e2e with two private daemons and a bare origin: both land, and the one that loses the race lands after a second test; a commit only on the local main isn't merged; origin gone while two batches land, then back, with and without a push by hand meanwhile; a hook that refuses; a restart mid-push; a dirty checkout; a rewritten main; no origin; the other machine follows, awake and after a sleep. A unit for each row of §4 and §5, and each of git's answers in the model.
-- **Before the tab's part:** a mockup of landings not on origin yet, and of a refusal.
+- **Tested so far:** `merge_queue_lands_on_origin`, `merge_queue_origin_away` and `merge_queue_mains_apart`, with a second clone in place of the second daemon; a rewritten main, no origin and a dirty checkout are units. Two daemons come with step 2.
+- **The join's terminals** are in a place of the queue's own (`where: queue`), in no window: `Origin's main` is no task's, and every task that landed has closed its workspace.
+- **The tab's part** follows the mockup once the user has agreed to it. `kanna queue list` says the same in words.
 
 ## 10. Rejected
 
