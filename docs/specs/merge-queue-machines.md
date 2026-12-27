@@ -39,7 +39,7 @@ What they share, and this design takes: **one landing authority that owns the br
 This repo's file, as proposed ([Kanna's merge pipeline](kanna-merge-pipeline.md)):
 
 ```
-lands   = on gus-macbook-pro push
+lands   = on gus-macbook-pro
 batch   = 8
 merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
 resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
@@ -56,12 +56,12 @@ settle  -[fail, max 5]-> merge
 settle  -> done
 ```
 
-- **`lands = on PLACEMENT [push]`** (new, merge-queue pipelines only): the machine whose main checkout the queue lands on, and where the queue itself lives. PLACEMENT is a machine's name or a role that **exactly one** of your machines declares (`machine.roles`): main is one checkout, so a role two machines declare is an error (`lands on release: gus-macbook-pro and jeremys-mac-studio both declare it`), as is `any` or a list. `push` makes origin's main part of the landing ([merge queue and origin](merge-queue-origin.md)).
+- **`lands = on PLACEMENT`** (new, merge-queue pipelines only): the machine whose main checkout the queue lands on, and where the queue itself lives. PLACEMENT is a machine's name or a role that **exactly one** of your machines declares (`machine.roles`): main is one checkout, so a role two machines declare is an error (`lands on release: gus-macbook-pro and jeremys-mac-studio both declare it`), as is `any` or a list. Its main is the project's main: an entry has landed when it is in that main, and pushing it to origin follows ([the queue's main](merge-queue-origin.md)).
 - **A stage's `on`** is Kojo's placement ([Kojo §3](kojo.md#3-attributes)): a name, a role, `any` or `here`, and now **a list in order of preference** (`on jeremys-mac-studio, here`, `on merge-test, here`): a name and a role together is a list. The next item is tried only when no machine of the one before can take the stage ([7](#7-offline-wait-dont-fail)). A list of roles is the "both": a name pins a machine, a role takes whichever declares it.
 - **`here` is the landing machine** in a merge-queue pipeline, since that is where its run lives. A stage with no `on` runs there.
 - **Checked** by `kanna pipeline check merge-queue` and when an entry starts: `lands` admitted only in `merge-queue.kojo`, at most once, its placement answered by exactly one machine; each stage's placements answered by some machine (`no such machine`, [remote stages §1](remote-stages.md#1-placement)). A pipeline whose `resolve` is placed off the landing machine is a warning: a conflicting merge can't travel ([4](#4-stages-on-other-machines)). `on` is an error on an `each entry` stage or `settle` ([batches](merge-queue-batches.md#3-the-pipeline)): they build and land the candidate, in the queue's own worktree.
 - **Which copy counts:** `lands` is read from main, the stages from the merge ([merge queue §3.2](merge-queue.md#32-the-pipeline-interface)). A branch that edits a stage or its `on` runs its own; a branch that edits `lands` still lands where main says, and its line applies from the next run. A [batch](merge-queue-batches.md) lands whole where main said when it started, and its stages come from main merged with its first entry.
-- **When a landing changes `lands`,** the new machine takes main as [merge queue and origin](merge-queue-origin.md) says (from origin with `push`, else by bundle from the old one), then the old one sends its waiting entries as joins, in their order. Until the new machine's main has moved, they wait where they are and say why.
+- **When a landing changes `lands`,** the old machine sends its main to the new one, with any push it owes ([the queue's main](merge-queue-origin.md)), then its waiting entries as joins, in their order. Until the new machine's main has moved, they wait where they are and say why.
 
 **A pipeline that names no machine,** and the default pipeline, which has none:
 
@@ -126,7 +126,7 @@ Later, each its own task: one stage on several machines at once (`on merge-mac &
 
 ![The same queue on both machines: the same rows and the same count](merge-queue-machines-both.png)
 
-- **The entries are records** of the replicated Shelf ([tasks across machines §1](machine-tasks.md#1-the-replicated-shelf)), kind `queue-`, written by the landing machine only: project, task, name, from (the task's machine), head, state, stage, label, the stage's machine and terminal, `since`, `why`, `needs`, its batch and its place and state there, and when it ends `landed` or `failed` with the time. A batch is a record too, kind `batch-`: its entries in order, what it is doing, and each candidate's commit, machine and verdict; the logs stay on the landing machine. The project record gains `queue` (the landing machine's key), `queueSeen` (when it last wrote) and `landed` (main's commit at the last landing, and when), which the other machines' mains follow ([merge queue and origin](merge-queue-origin.md)).
+- **The entries are records** of the replicated Shelf ([tasks across machines §1](machine-tasks.md#1-the-replicated-shelf)), kind `queue-`, written by the landing machine only: project, task, name, from (the task's machine), head, state, stage, label, the stage's machine and terminal, `since`, `why`, `needs`, its batch and its place and state there, and when it ends `landed` or `failed` with the time. A batch is a record too, kind `batch-`: its entries in order, what it is doing, and each candidate's commit, machine and verdict; the logs stay on the landing machine. The project record gains `queue` (the landing machine's key), `queueSeen` (when it last wrote) and `landed` (main's commit at the last landing, and when), which the other machines' mains follow ([the queue's main](merge-queue-origin.md)).
 - **One reader:** `queue::view(project)` turns those records into the rows: live ones in order, grouped by batch, then the last 8 that ended. Live is every entry not yet landed or handed back, in the batch, set aside or waiting. `queue list` answers with them and `live`, their count. The tab's title count, its rows, the phone's Merge queue and `kanna queue list` all take that one reply, so the count is the rows shown as live and cannot differ from them. `controller.merging.count` goes.
 - **The live terminal** of a stage on another machine is drawn by its qualified ID (`term-4@jeremys-mac-studio`) over that machine's link, read-only, as the remote stage's watch tab draws it ([remote stages §6](remote-stages.md#6-seeing-it)).
 - **Every row names machines:** `from` the task's machine, and the running stage's (`testing on jeremys-mac-studio`, `testing here`); the header names where it lands (`Merging into main a3f2 on gus-macbook-pro`). Recent rows say where each was tested.
@@ -154,7 +154,7 @@ Later, each its own task: one stage on several machines at once (`on merge-mac &
 
 ## 8. Other machines' mains, and origin
 
-The landing machine is the only one that moves main. How origin takes a landing, and how every other machine's main follows it, is [merge queue and origin](merge-queue-origin.md); this queue gives it the landed commit in the project record ([6](#6-one-queue-on-every-surface)).
+The landing machine is the only one that moves main. How the landing is pushed to origin, and how every other machine's main follows it, is [the queue's main](merge-queue-origin.md); this queue gives it the landed commit in the project record ([6](#6-one-queue-on-every-surface)).
 
 ## 9. Migration
 
@@ -162,7 +162,7 @@ When a machine with this version starts, it reads the landing machine for each p
 
 - **On the landing machine:** nothing changes; its entries become records.
 - **On another machine:** its entries that haven't started go to the landing machine as joins ([3](#3-joining-from-another-machine)), oldest first. A running or `landing` entry is stopped, its main left as it was, and joins the same way: its tests run again there. A running batch is stopped too: what it already landed stays, and each entry left joins on its own, in order. A paused one keeps its answers in the log and joins as queued. Its queue worktree stays until its build is evicted.
-- **Commits already landed** on a non-landing main (10 Dec's on the Studio) are a diverged main, which [merge queue and origin](merge-queue-origin.md) shows and tells the planner of.
+- **Commits already landed** on a non-landing main (10 Dec's on the Studio) are a diverged main, which [the queue's main](merge-queue-origin.md) shows and tells the planner of.
 - **Older daemons** don't know the records: a machine on an older version keeps its own queue, and the landing machine's tab names it under *Machines with an older Kanna run their own queue*.
 
 ## 10. Tests

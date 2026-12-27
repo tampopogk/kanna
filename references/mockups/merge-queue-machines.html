@@ -234,14 +234,14 @@ const follow = `<span class="g">kanna on jeremys-mac-studio · daemon.log</span>
 14:52:41 main checkout: <span class="warn">waits: local changes to .kanna/config.json</span> (the landing on gus-macbook-pro isn't held up)
 14:52:41 Machines tab: <span class="warn">main here is behind gus-macbook-pro's (e410): local changes to .kanna/config.json</span>
 
-14:52:42 queue: <span class="m">gus-macbook-pro</span> pushed main e410 to origin (lands = on gus-macbook-pro push)
+14:52:42 queue: <span class="m">gus-macbook-pro</span> pushed main e410 to origin (the landing machine pushes)
 
 <span class="g">jeremys-mac-studio $</span> <span class="c">kanna queue list</span>
 kanna · lands on <span class="m">gus-macbook-pro</span> · main e410 · pushed
 main here: <span class="warn">9b07, behind gus-macbook-pro's e410: local changes to .kanna/config.json</span>
   1  Shelf rows say which machine   from <span class="m">gus-macbook-pro</span>  merging`;
 const kojo = `<span class="g"># .kanna/pipelines/merge-queue.kojo, in kanna-v4</span>
-<span class="k">lands</span>   = on <span class="m">gus-macbook-pro</span> push           <span class="g"># the queue and main live here; it pushes main to origin</span>
+<span class="k">lands</span>   = on <span class="m">gus-macbook-pro</span>                <span class="g"># the queue and the project's main live here</span>
 merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
 resolve = agent prompt merge-resolve verdict label "resolving conflicts"
 test    = run scripts/merge-test.sh <span class="k">on</span> <span class="m">jeremys-mac-studio</span>, here within 2h label "testing"

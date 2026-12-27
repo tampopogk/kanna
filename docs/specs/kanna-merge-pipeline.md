@@ -30,11 +30,11 @@ The file needs a daemon that knows `agent` and `label` ([Kojo §2](kojo.md#2-sta
 With [one queue per project](merge-queue-machines.md), the file says which machines. Proposed, to settle with the user:
 
 ```
-lands   = on gus-macbook-pro push
+lands   = on gus-macbook-pro
 test    = run scripts/merge-test.sh on jeremys-mac-studio, here within 2h label "testing"
 ```
 
-- **Lands on the MacBook Pro:** it has the release credentials and runs `scripts/release.sh` and the planner's `push` schedule; with `push`, origin's main takes each landing ([merge queue and origin](merge-queue-origin.md)), whether that replaces the schedule being settled there.
+- **Lands on the MacBook Pro:** it has the release credentials and runs `scripts/release.sh` and the planner's `push` schedule; it pushes each landing to origin ([the queue's main](merge-queue-origin.md)).
 - **Tests on the Studio, else here:** the MacBook Pro's test stage competes with every task's build (26m 38s on 2026-12-03 against the usual 5, and four file-event tests timed out). The Studio, the served daemon, keeps a warm `merge-queue-gus-macbook-pro` worktree; offline, the test runs here, slow but landing.
 - **The merge, the resolver and the judge stay on the MacBook Pro:** a conflicting merge can't travel, and the agents' work is the model's.
 
