@@ -810,3 +810,73 @@ print(next((p["id"] + " " + (p.get("status") or "none") for p in reply["panes"] 
   done
   stop_tied "$agents" "$KANNA_AGENTS_HOME/.codex" "$vm_home"
 }
+
+scenario machine_picked_docs M4
+machine_picked_docs() {
+  local vm vm_pid vm_app
+  machine_vm machine_picked_docs || return 1
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/picked"
+  remote_workspace_repo "$repo" https://example.com/team/picked.git || { echo "machine_picked_docs line $LINENO"; return 1; }
+  cp "$repo/site/img/dot.png" "$repo/docs/dot.png"
+  printf '# Spec\n\nThe keeper hands terminals over.\n\n![the dot](dot.png)\n' >"$repo/docs/spec.md"
+  git -C "$repo" add -A && git -C "$repo" -c user.email=e@e -c user.name=e commit -q -m docs || { echo "machine_picked_docs line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" "$app" --bg >>"$out/app-vm.log" 2>&1 &
+  vm_app=$!
+  check wait_for 20 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" == "$vm_app" ]]' || { echo "machine_picked_docs: vm's own app didn't attach"; return 1; }
+  (cd / && kanna "$repo") >/dev/null || { echo "machine_picked_docs line $LINENO"; return 1; }
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"d1\"}}" | field "$1"; }
+  where() { vmk workspace list --all --json | python3 -c 'import json, sys; print(json.dumps([w["where"] for w in json.load(sys.stdin)["workspaces"] if sys.argv[1] in w["panes"]][0]))' "$1"; }
+  vpane() { vmk workspace list --all --json | python3 -c 'import json, sys; print([p["id"] for p in json.load(sys.stdin)["panes"] if p.get("name") == sys.argv[1]][0])' "$1"; }
+  see() { raw "{\"id\":1,\"cmd\":\"debug.$1\",\"args\":{\"pane\":\"$2@vm\"}}"; }
+
+  sent() { vmk machine list --json | python3 -c 'import json, sys
+print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if not p.get("me") for k, t in p["traffic"]["kinds"].items() if k == "app"))'; }
+
+  local task agent worktree doc code diff page route at before after
+  for route in direct shelved; do
+    task="$(cd "$repo" && vmk --json task new "Picked $route" --agent 'exec $SHELL #' | field task.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    vmk task pick "$task" >/dev/null || { echo "machine_picked_docs: vm couldn't pick $route"; return 1; }
+    check wait_for 10 eval '[[ "$(vpane "Picked $route")" == term-* ]]' || { echo "machine_picked_docs: no agent on vm ($route)"; return 1; }
+    agent="$(vpane "Picked $route")"
+    worktree="$repo/.kanna-worktrees/$task"
+    check wait_for 10 test -f "$worktree/docs/spec.md" || { echo "machine_picked_docs: no worktree ($route)"; return 1; }
+    [[ "$(where "$agent")" == '{"desk": "mac"}' ]] || { echo "machine_picked_docs: $route isn't on vm's own Desk: $(where "$agent")"; return 1; }
+    pv() { (cd "$worktree" && KANNA_TERMINAL="$agent" vmk "$@"); }
+    printf 'changed\n' >"$worktree/notes.txt"
+    doc="$(pv open md docs/spec.md --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    code="$(pv open code src/main.rs --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    diff="$(pv open diff --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    page="$(pv open web site/index.html --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    pv focus "$doc" >/dev/null
+    sleep 1
+    [[ "$route" == direct ]] || vmk task shelve "$task" >/dev/null || { echo "machine_picked_docs: shelving on vm"; return 1; }
+    (cd "$repo" && kanna task pick "$task") || { echo "machine_picked_docs: this Mac couldn't pick vm's task ($route)"; return 1; }
+    check wait_for 10 eval '[[ "$(where "$agent")" == "{\"desk\": \"mbp\"}" ]]' || { echo "machine_picked_docs: $route isn't on this Mac's Desk: $(where "$agent")"; return 1; }
+    raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent@vm"'","window":"d1"}}' >/dev/null
+    check wait_for 10 eval '[[ "$(desk window.dock.pane)" == "$agent@vm" ]]' || { echo "machine_picked_docs: showing vm's task ($route)"; return 1; }
+    check wait_for 10 eval 'see md "$doc" | field text | grep -q "The keeper hands terminals over"' || { echo "machine_picked_docs: vm's doc, opened before the pick, doesn't show ($route)"; see md "$doc"; (cd "$worktree" && KANNA_TERMINAL="$agent" vmk screenshot "$doc" -o "$vm/$route.png"); snap d1 "machine_picked_docs-$route" ; return 1; }
+    check wait_for 10 eval 'see md "$doc" | field text | grep -qF "[image]"' || { echo "machine_picked_docs: the doc's image ($route)"; see md "$doc"; return 1; }
+    check wait_for 10 eval 'see code "$code" | field text | grep -qF "println!(\"work\")"' || { echo "machine_picked_docs: vm's code ($route)"; return 1; }
+    check wait_for 10 eval '[[ "$(see diff "$diff" | field files)" == *notes.txt* ]]' || { echo "machine_picked_docs: vm's diff ($route)"; return 1; }
+    check wait_for 10 eval 'see web "$page" | field text | grep -q "hello html"' || { echo "machine_picked_docs: vm's page ($route)"; return 1; }
+    printf '# Spec\n\nEdited by the agent. SENDME back.\n\n![the dot](dot.png)\n' >"$worktree/docs/spec.md"
+    check wait_for 5 eval 'see md "$doc" | field text | grep -q "Edited by the agent"' || { echo "machine_picked_docs: the agent's edit didn't show ($route)"; see md "$doc"; return 1; }
+    pv markup "$doc" | grep -qF "comments on in" || { echo "machine_picked_docs: markup on vm's doc ($route)"; return 1; }
+    check wait_for 5 eval '[[ "$(see md "$doc" | field markup) $(see md "$doc" | field agent)" == "True $agent@vm" ]]' || { echo "machine_picked_docs: the doc's comments and agent ($route)"; see md "$doc"; return 1; }
+    at="$(see md "$doc" | field text | python3 -c 'import sys; print(sys.stdin.read().index("SENDME"))')"
+    raw '{"id":1,"cmd":"debug.md","args":{"pane":"'"$doc@vm"'","select":['"$at"',6]}}' >/dev/null
+    key cmd+return
+    check wait_for 2 eval '[[ "$(see md "$doc" | field box)" == new ]]' || { echo "machine_picked_docs: no comment box ($route)"; see md "$doc"; return 1; }
+    raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Please fix"}}' >/dev/null
+    key cmd+return
+    check wait_for 5 eval '[[ "$(see md "$doc" | field threads.0.status)" == sent ]]' || { echo "machine_picked_docs: the comment wasn't sent ($route)"; see md "$doc"; return 1; }
+    pv markup reply c1 --doc "$worktree/docs/spec.md" "Fixed on vm." >/dev/null || { echo "machine_picked_docs line $LINENO"; return 1; }
+    check wait_for 5 eval 'see md "$doc" | field threads.0.messages | grep -q "Fixed on vm\|^2$"' || { echo "machine_picked_docs: vm's reply didn't show ($route)"; see md "$doc" | field threads; return 1; }
+    sleep 6; before="$(sent)"; sleep 11; after="$(sent)"
+    echo "machine_picked_docs: the app's link carried $((after - before)) bytes in 11 idle seconds ($route)"
+    check test "$before" -gt 0 || { echo "machine_picked_docs: vm counts nothing for the app"; return 1; }
+    check test $((after - before)) -lt 30000 || { echo "machine_picked_docs: an idle task's docs send ($route)"; return 1; }
+    snap d1 "machine_picked_docs-$route" >/dev/null
+  done
+}
