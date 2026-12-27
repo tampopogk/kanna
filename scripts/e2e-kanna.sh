@@ -161,8 +161,22 @@ stop_jobs() {
 run_scenario() {
   trap 'exit 143' TERM
   trap 'stop_instances; stop_agents; stop_jobs' EXIT
-  "$1"
+  "$1" || exit
+  no_blank_panes "$1"
   exit
+}
+blank_panes() {
+  local reply
+  reply="$(KANNA_SOCKET="$1" raw '{"id":1,"cmd":"debug.blank"}' 2>/dev/null)" || return 0
+  python3 -c 'import json, sys; r = json.loads(sys.argv[1] or "{}"); print(" ".join(r.get(sys.argv[2], [])))' "$reply" "$2"
+}
+no_blank_panes() {
+  local socket seen
+  while IFS= read -r socket; do
+    wait_for 5 eval '[[ -z "$(blank_panes "$socket" now)" ]]' || { echo "$1: panes with a place and nothing in them: $(blank_panes "$socket" now) ($socket)"; return 1; }
+    seen="$(blank_panes "$socket" seen)"
+    [[ -z "$seen" ]] || { echo "$1: panes were blank for 3 s or more while it ran: $seen ($socket)"; return 1; }
+  done < <(instance_sockets)
 }
 cleanup() {
   if [[ -n "$scenario_pid" ]]; then

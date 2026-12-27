@@ -130,6 +130,8 @@ final class Contents {
     func shows(_ id: String) -> Bool { slots[id]?.content != nil }
     var ids: [String] { slots.keys.filter { slots[$0]?.content != nil }.sorted() }
 
+    var started: Set<String> { Set(states.keys) }
+
     func web(_ id: String) -> WebPaneView? { slots[id]?.content as? WebPaneView }
     func ios(_ id: String) -> IosPaneView? { slots[id]?.content as? IosPaneView }
     func markdown(_ id: String) -> MarkdownPaneView? { slots[id]?.content as? MarkdownPaneView }
@@ -534,6 +536,8 @@ final class Contents {
 
     func forget(_ id: String) {
         stop(id)
+        states.removeValue(forKey: id)
+        errors.removeValue(forKey: id)
         slots.removeValue(forKey: id)?.removeFromSuperview()
         markdownSpots.removeValue(forKey: id)
         travels.removeValue(forKey: id)
