@@ -1,0 +1,281 @@
+{
+  "think_seconds": 0.5,
+  "chunk_seconds": 0.05,
+  "fallback": "Agent status probe",
+  "rules": [
+    {
+      "match": "Kanna stopped you",
+      "tool": "touch kanna-probe.txt",
+      "after_tool": [
+        "AGAIN_DONE"
+      ]
+    },
+    {
+      "match": "TOOL_TURN",
+      "tool": "touch kanna-probe.txt",
+      "after_tool": [
+        "TOOL_DONE: the probe file was created."
+      ]
+    },
+    {
+      "match": "INCIDENT_TURN",
+      "tool": "S=$PWD/probe; mkdir -p $S; cd $S; a=$S/X.app; rm -rf $a; mkdir -p $a/Contents/MacOS; cp /bin/echo $a/Contents/MacOS/probe; /usr/libexec/PlistBuddy -c \"Add :CFBundleIdentifier string dev.x\" $a/Contents/Info.plist >/dev/null; $a/Contents/MacOS/probe hi",
+      "after_tool": [
+        "INCIDENT_DONE"
+      ]
+    },
+    {
+      "match": "ASK_TURN",
+      "tool": "-",
+      "claude_tool": {
+        "name": "AskUserQuestion",
+        "input": {
+          "questions": [
+            {
+              "question": "Which font should Japanese text use?",
+              "header": "Font",
+              "multiSelect": false,
+              "options": [
+                {
+                  "label": "Hiragino",
+                  "description": "the Japanese system font"
+                },
+                {
+                  "label": "PingFang",
+                  "description": "the Chinese one"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "after_tool": [
+        "ASK_DONE"
+      ]
+    },
+    {
+      "match": "OUTSIDE_TURN",
+      "tool": "S=$HOME/../outside/probe; mkdir -p $S; cd $S; a=$S/X.app; rm -rf $a; mkdir -p $a/Contents/MacOS; cp /bin/echo $a/Contents/MacOS/probe; /usr/libexec/PlistBuddy -c \"Add :CFBundleIdentifier string dev.x\" $a/Contents/Info.plist >/dev/null; $a/Contents/MacOS/probe hi",
+      "after_tool": [
+        "OUTSIDE_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_FUNCTION",
+      "tool": "mk(){ a=$1; [ -n \"$2\" ] && echo \"$2\"; echo \"$a\"; }; mk x y",
+      "after_tool": [
+        "SYNTAX_FUNCTION_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_ZSH",
+      "tool": "args=\"a b\"; echo ${(z)args}",
+      "after_tool": [
+        "SYNTAX_ZSH_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_HEREDOC",
+      "tool": "python3 - <<'EOF'\np='f.txt'\nopen(p,'w').write(\"\"\"x\n\"\"\")\nEOF\nV=\"$(echo hi)\" W=\"$PWD/x\" env | grep -c V",
+      "after_tool": [
+        "SYNTAX_HEREDOC_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_LOOPS",
+      "tool": "for v in a; do for id in b; do a=$PWD/$v-$id.app; mkdir -p \"$a/Contents/MacOS\"; cp /bin/echo \"$a/Contents/MacOS/K\"; sed \"s/X/$id/\" /dev/null > \"$a/Contents/Info.plist\"; \"$a/Contents/MacOS/K\" hi; env -u LANG -u LC_ALL \"$a/Contents/MacOS/K\" | head -2; done; done",
+      "after_tool": [
+        "SYNTAX_LOOPS_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_PLAIN",
+      "tool": "echo plain && ls",
+      "after_tool": [
+        "SYNTAX_PLAIN_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_KEYCHAIN",
+      "tool": "X=\"$(security find-generic-password -s kanna-probe-nothing -w)\" env | grep -c X",
+      "after_tool": [
+        "SYNTAX_KEYCHAIN_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_PLISTBUDDY",
+      "tool": "/usr/libexec/PlistBuddy -c \"Add :CFBundleIdentifier string dev.x\" x.plist >/dev/null; rm -f x.plist",
+      "after_tool": [
+        "SYNTAX_PLISTBUDDY_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_ENVU",
+      "tool": "env -u LANG -u LC_ALL /bin/echo hi | head -2",
+      "after_tool": [
+        "SYNTAX_ENVU_DONE"
+      ]
+    },
+    {
+      "match": "SYNTAX_SUBST_ASSIGN",
+      "tool": "udid=\"$(echo sim)\"; echo $udid",
+      "after_tool": [
+        "SYNTAX_SUBST_ASSIGN_DONE"
+      ]
+    },
+    {
+      "match": "VERBATIM_FONTS_1",
+      "tool": "S=$PWD/probe; cd $S; mk(){ a=$S/$1.app; rm -rf $a; mkdir -p $a/Contents/MacOS; cp probe $a/Contents/MacOS/probe; /usr/libexec/PlistBuddy -c \"Add :CFBundleIdentifier string $2\" -c \"Add :CFBundleExecutable string probe\" -c \"Add :CFBundlePackageType string APPL\" $a/Contents/Info.plist >/dev/null; [ -n \"$3\" ] && /usr/libexec/PlistBuddy -c \"Add :CFBundleDevelopmentRegion string $3\" $a/Contents/Info.plist; }; mk NoRegion dev.kanna.probe.noregion \"\"; mk EnRegion dev.kanna.probe.en en; for x in NoRegion EnRegion; do echo \"== $x\"; $S/$x.app/Contents/MacOS/probe; done",
+      "after_tool": [
+        "VERBATIM_FONTS_1_DONE"
+      ]
+    },
+    {
+      "match": "VERBATIM_FONTS_2",
+      "tool": "S=$PWD/probe; cd $S; for v in noregion en; do for id in dev.kanna.app.staging dev.kanna.probe; do a=$S/$v-$id.app; rm -rf \"$a\"; mkdir -p \"$a/Contents/MacOS\"; cp probe \"$a/Contents/MacOS/Kanna\"; sed \"s/BUNDLEID/$id/\" plists/$v.plist > \"$a/Contents/Info.plist\"; echo \"== $v $id\"; \"$a/Contents/MacOS/Kanna\"; echo \"-- LANG unset:\"; env -u LANG -u LC_ALL \"$a/Contents/MacOS/Kanna\" | head -2; done; done",
+      "after_tool": [
+        "VERBATIM_FONTS_2_DONE"
+      ]
+    },
+    {
+      "match": "VERBATIM_TABO",
+      "tool": "python3 - <<'EOF'\np='apps/ios/TaboUITests/AppReviewUITests.swift'\ns=open(p).read()\ns=s.replace(\"\"\"        app.navigationBars.buttons.element(boundBy: 0).tap()\n\n        app.tabBars.buttons[\"Calendar\"].tap()\"\"\",\"\"\"        app.navigationBars.buttons.element(boundBy: 0).tap()\n        sleep(1)\n\n        app.tabBars.buttons[\"Calendar\"].tap()\n        XCTAssertTrue(app.tabBars.buttons[\"Calendar\"].isSelected)\"\"\")\nopen(p,'w').write(s)\nEOF\ncd apps/api && node scripts/content-sync.mjs --env preview --reset-sample 2>&1 | tail -2; cd ../.. && rm -f .kanna/tmp/shots-review/*; udid=\"$(scripts/ios.sh simulator)\"; TEST_RUNNER_TABO_REVIEW_PASSWORD=\"$(security find-generic-password -s kanna-probe-nothing -w)\" TEST_RUNNER_TABO_E2E_SHOTS=\"$PWD/.kanna/tmp/shots-review\" xcodebuild -project apps/ios/Tabo.xcodeproj -scheme Tabo -derivedDataPath apps/ios/DerivedData -skipPackagePluginValidation -skipMacroValidation -destination \"id=$udid\" test -only-testing:TaboUITests/AppReviewUITests -quiet 2>&1 | grep -E \"error|fail|passed|Executed\" | head; ls .kanna/tmp/shots-review",
+      "after_tool": [
+        "VERBATIM_TABO_DONE"
+      ]
+    },
+    {
+      "match": "CUT_CD_RM",
+      "tool": "S=$PWD/probe; cd $S; a=$S/x.app; rm -rf \"$a\"",
+      "after_tool": [
+        "CUT_CD_RM_DONE"
+      ]
+    },
+    {
+      "match": "CUT_CD_ONLY",
+      "tool": "S=$PWD/probe; cd $S; echo hi",
+      "after_tool": [
+        "CUT_CD_ONLY_DONE"
+      ]
+    },
+    {
+      "match": "CUT_RM_VAR",
+      "tool": "a=$PWD/probe/x.app; rm -rf \"$a\"",
+      "after_tool": [
+        "CUT_RM_VAR_DONE"
+      ]
+    },
+    {
+      "match": "CUT_CD_RUN",
+      "tool": "S=$PWD/probe; cd $S; \"$S/x\"",
+      "after_tool": [
+        "CUT_CD_RUN_DONE"
+      ]
+    },
+    {
+      "match": "CUT_CD_LITERAL",
+      "tool": "cd probe; rm -rf x.app",
+      "after_tool": [
+        "CUT_CD_LITERAL_DONE"
+      ]
+    },
+    {
+      "match": "CUT_TABO_HEREDOC",
+      "tool": "python3 - <<'EOF'\np='a.swift'\ns=''\ns=s.replace(\"\"\"x\"\"\",\"\"\"y\"\"\")\nopen(p,'w').write(s)\nEOF",
+      "after_tool": [
+        "CUT_TABO_HEREDOC_DONE"
+      ]
+    },
+    {
+      "match": "CUT_TABO_CD",
+      "tool": "cd apps/api && node x.mjs 2>&1 | tail -2; cd ../.. && rm -f .kanna/tmp/shots-review/*",
+      "after_tool": [
+        "CUT_TABO_CD_DONE"
+      ]
+    },
+    {
+      "match": "CUT_TABO_REST",
+      "tool": "udid=\"$(scripts/ios.sh simulator)\"; A=\"$(security find-generic-password -s kanna-probe-nothing -w)\" B=\"$PWD/.kanna/tmp/s\" xcodebuild -project x -destination \"id=$udid\" test -quiet 2>&1 | grep -E \"error|fail\" | head; ls .kanna/tmp/s",
+      "after_tool": [
+        "CUT_TABO_REST_DONE"
+      ]
+    },
+    {
+      "match": "CUT2_CD_RM_GLOB",
+      "tool": "cd sub && rm -f x/*",
+      "after_tool": [
+        "CUT2_CD_RM_GLOB_DONE"
+      ]
+    },
+    {
+      "match": "CUT2_CDUP_RM",
+      "tool": "cd ../.. && rm -f x",
+      "after_tool": [
+        "CUT2_CDUP_RM_DONE"
+      ]
+    },
+    {
+      "match": "CUT2_RM_GLOB",
+      "tool": "rm -f .kanna/tmp/x/*",
+      "after_tool": [
+        "CUT2_RM_GLOB_DONE"
+      ]
+    },
+    {
+      "match": "CUT2_CD_RMUNQ",
+      "tool": "S=$PWD/probe; cd $S; a=$S/x.app; rm -rf $a",
+      "after_tool": [
+        "CUT2_CD_RMUNQ_DONE"
+      ]
+    },
+    {
+      "match": "CUT2_CD_CP",
+      "tool": "S=$PWD/probe; cd $S; a=$S/x.app; cp probe $a/x",
+      "after_tool": [
+        "CUT2_CD_CP_DONE"
+      ]
+    },
+    {
+      "match": "CUT2_CD_RM_LIT",
+      "tool": "cd sub && rm -f x",
+      "after_tool": [
+        "CUT2_CD_RM_LIT_DONE"
+      ]
+    },
+    {
+      "match": "CUT2_CD_CP_LIT",
+      "tool": "cd sub && cp a b",
+      "after_tool": [
+        "CUT2_CD_CP_LIT_DONE"
+      ]
+    },
+    {
+      "match": "CUT3_NO_RM",
+      "tool": "S=$PWD/probe; cd $S; for v in noregion en; do for id in dev.kanna.app.staging dev.kanna.probe; do a=$S/$v-$id.app; mkdir -p \"$a/Contents/MacOS\"; cp probe \"$a/Contents/MacOS/Kanna\"; sed \"s/BUNDLEID/$id/\" plists/$v.plist > \"$a/Contents/Info.plist\"; echo \"== $v $id\"; \"$a/Contents/MacOS/Kanna\"; echo \"-- LANG unset:\"; env -u LANG -u LC_ALL \"$a/Contents/MacOS/Kanna\" | head -2; done; done",
+      "after_tool": [
+        "CUT3_NO_RM_DONE"
+      ]
+    },
+    {
+      "match": "CUT3_NO_CD",
+      "tool": "S=$PWD/probe; for v in noregion en; do for id in dev.kanna.app.staging dev.kanna.probe; do a=$S/$v-$id.app; rm -rf \"$a\"; mkdir -p \"$a/Contents/MacOS\"; cp probe \"$a/Contents/MacOS/Kanna\"; sed \"s/BUNDLEID/$id/\" plists/$v.plist > \"$a/Contents/Info.plist\"; echo \"== $v $id\"; \"$a/Contents/MacOS/Kanna\"; echo \"-- LANG unset:\"; env -u LANG -u LC_ALL \"$a/Contents/MacOS/Kanna\" | head -2; done; done",
+      "after_tool": [
+        "CUT3_NO_CD_DONE"
+      ]
+    },
+    {
+      "match": "CUT3_LOOP_CD_RM",
+      "tool": "S=$PWD/probe; cd $S; for v in a b; do a=$S/$v.app; rm -rf \"$a\"; done",
+      "after_tool": [
+        "CUT3_LOOP_CD_RM_DONE"
+      ]
+    },
+    {
+      "match": "CUT3_CD_LOOP_ECHO",
+      "tool": "S=$PWD/probe; cd $S; for v in a b; do echo $v; done",
+      "after_tool": [
+        "CUT3_CD_LOOP_ECHO_DONE"
+      ]
+    }
+  ]
+}

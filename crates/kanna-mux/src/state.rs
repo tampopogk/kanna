@@ -28,6 +28,9 @@ pub fn pane_record(pane: &Pane) -> Map {
     out.insert("id".into(), pane.id.clone().into());
     out.insert("name".into(), opt(pane.name.as_deref()));
     out.insert("type".into(), pane.kind.as_str().into());
+    if let Some(history) = &pane.history {
+        history.record(&mut out);
+    }
     match pane.kind {
         PaneType::Term => {
             out.insert("terminal".into(), opt(pane.terminal.as_deref()));

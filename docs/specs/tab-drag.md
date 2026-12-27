@@ -47,6 +47,7 @@ stateDiagram-v2
 
 - **Starting:** a press on a tab that moves 5 pt starts the drag; less is a click, which selects it.
 - **Which bar:** the bar of the window in front under the cursor, counting 14 pt above and below it. A window hidden behind another at that point doesn't count.
+- **Scrolled bars:** in a bar whose tabs scroll, holding the tab near an edge scrolls it ([tab overflow](tab-overflow.md#2-rules)).
 - **Which gap:** the gap moves past a neighbour when the dragged tab's centre passes the middle of the space the two share, measured on the bar with the dragged tab left out, so the gap never flickers between two places.
 - **Dropping in a gap** sends `move-tab {tab, window | workspace, index}` at once (the index counted with the tab still in its own bar, as the daemon takes it) and the tab settles into the gap; the moved tab becomes its window's active tab.
 - **Dropping off every tab bar**, over the desktop or over a window's panes, sends `move-tab {tab, window: "new"}`; the new window opens at the cursor (40 pt to its left, 12 pt above it), the size of the window the tab came from, moved and if need be shrunk to stay within the screen it's dropped on (its menu bar and Dock left clear). When the window the tab came from fills its screen (zoomed, full screen, or within 4 pt of its edges), the new window fills the screen it's dropped on.

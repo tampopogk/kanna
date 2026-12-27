@@ -9,6 +9,7 @@ mod agent_stats;
 mod agents;
 mod app_link;
 mod builds;
+mod cloud;
 mod build_queue;
 mod cli;
 mod guests;
@@ -28,6 +29,7 @@ mod lifeline;
 mod perf;
 mod phone;
 mod pty;
+mod questions;
 mod codex_remote;
 mod messages;
 mod project_import;
@@ -48,6 +50,7 @@ mod run_notice;
 mod runtime;
 mod runs;
 mod schedule;
+mod session;
 mod settings;
 mod shell;
 mod sizes;
@@ -66,6 +69,7 @@ mod stacks;
 mod task_events;
 mod task_scripts;
 mod pipelines;
+mod planner_moves;
 mod usage;
 mod terminals;
 mod transfer;
@@ -168,6 +172,7 @@ pub enum Event {
     MachineConfirm { question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send> },
     MachinesSave(Value),
     PeerRequest { from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
+    PeerReplica { peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
     AccountBroken(Value),
     AccountUnreadable(Value),
     Replica { token: u64, reply: Result<Value, String> },
@@ -197,7 +202,7 @@ impl Event {
             Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) | Event::SessionLeft(_) => "loop.keeper",
             Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppDrained { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
             Event::AppMessage { .. } => "loop.app.message",
-            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } => "loop.machines",
+            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } | Event::PeerReplica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
             Event::SocketRebound | Event::SocketLost(_) => "loop.socket",
             Event::Quit(_) | Event::Shutdown(_) => "loop.stop",
@@ -389,6 +394,7 @@ fn run() -> Result<(), String> {
     let tasks = Rc::new(tasks::Tasks::open(db.clone(), &state_dir, core.weak(), events.clone()));
     tasks.install(&core);
     *tasks.repos.borrow_mut() = Some(projects::repos());
+    *tasks.terminal_env.borrow_mut() = terminals.env();
     let planners = Rc::downgrade(&layout);
     *tasks.planners.borrow_mut() = Some(Box::new(move || {
         let Some(layout) = planners.upgrade() else { return vec![] };
@@ -426,6 +432,11 @@ fn run() -> Result<(), String> {
     *tasks.age.borrow_mut() = Some(Box::new(move |pane| lifeline::age_of(ages.upgrade()?.program(&run(pane)?)?.pid)));
     let (modes, run) = (Rc::downgrade(&detector), run_of.clone());
     *tasks.line_mode.borrow_mut() = Some(Box::new(move |pane| modes.upgrade().zip(run(pane)).is_some_and(|(detector, terminal)| detector.line_mode(&terminal))));
+    let (asks, run) = (Rc::downgrade(&detector), run_of.clone());
+    *tasks.asking_now.borrow_mut() = Some(Box::new(move |pane| {
+        let reported = asks.upgrade()?.explain(&run(pane)?)?.reported?;
+        (reported.state == kanna_vt::ProgramState::Blocked).then(|| tasks::Ask::reported(reported.need.map(kanna_vt::Need::as_str), Some(reported.message.as_str())))
+    }));
     let (trees, run) = (Rc::downgrade(&detector), run_of.clone());
     *tasks.background.borrow_mut() = Some(Box::new(move |pane| {
         let program = trees.upgrade()?.program(&run(pane)?)?;
@@ -589,20 +600,19 @@ fn run() -> Result<(), String> {
             }
         }));
     }
-    if let Some(machines) = &machines {
-        let vouching = Rc::downgrade(machines);
-        *tasks.vouch.borrow_mut() = Some(Box::new(move |pinned, voucher, name, addrs| {
-            let machines = vouching.upgrade().ok_or("the daemon is stopping")?;
-            machines.vouch(pinned, voucher, name, addrs).map(|vouched| vouched["key"].as_str().unwrap_or_default().to_string())
-        }));
-        let supplying = accounts.clone();
-        *tasks.supply.borrow_mut() = Some(Arc::new(move |key| supplying.supply_now(key)));
-        let withdrawing = Rc::downgrade(machines);
-        *tasks.unvouch.borrow_mut() = Some(Box::new(move |key| {
-            if let Some(machines) = withdrawing.upgrade() {
-                machines.withdraw_voucher(key);
-            }
-        }));
+    {
+        let build = kanna_build::Build::current();
+        let dev = build.channel == kanna_build::Channel::Dev;
+        let url: cloud::Located = Box::new(move || cloud::service_url(kanna_build::CLOUD, dev, &agents::home().join(".kanna-v4/config.json")));
+        let (asking, locating) = (machines.as_ref().map(Rc::downgrade), machines.as_ref().map(Rc::downgrade));
+        let call: cloud::Call = Box::new(move |url, method, path, body, done| match asking.as_ref().and_then(|m| m.upgrade()) {
+            Some(machines) => machines.ask_worker(url, method, path, body, done),
+            None => done(Err(kanna_net::Failure::new("unavailable", "this daemon has no endpoint"))),
+        });
+        let owner = machines.as_ref().map(Rc::downgrade);
+        let link = cloud::Link::new(url, call, Box::new(move || locating.as_ref().and_then(|m| m.upgrade()).and_then(|m| m.whereabouts())), owner, dev);
+        link.install(&core);
+        *tasks.cloud.borrow_mut() = Some(link);
     }
     tasks.join();
     let moving = Rc::downgrade(&tasks);
@@ -735,6 +745,34 @@ fn run() -> Result<(), String> {
         }
     }));
     let phone = phone::Phone::install(&core, db.clone(), tasks.clone(), quiz.clone(), machines.as_ref().and_then(|m| m.caller()), app.clone());
+    let (asked_core, asked_tasks, asked_detector) = (core.weak(), Rc::downgrade(&tasks), Rc::downgrade(&detector));
+    *phone.questions.find.borrow_mut() = Some(Box::new(move |pane| {
+        let shown = asked_core.upgrade()?.pane(pane)?;
+        let program = asked_detector.upgrade()?.program(&shown.terminal?)?;
+        let cwd = shown.cwd.map(std::path::PathBuf::from);
+        let file = asked_tasks.upgrade()?.session_file(pane, &program.agent, program.pid, cwd.as_deref())?;
+        Some((program.agent.clone(), file))
+    }));
+    let (asking_core, asking_detector) = (core.weak(), Rc::downgrade(&detector));
+    *phone.questions.asks_now.borrow_mut() = Some(Box::new(move |pane| {
+        let terminal = asking_core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.terminal);
+        terminal.zip(asking_detector.upgrade()).is_some_and(|(terminal, detector)| detector.asks(&terminal))
+    }));
+    let stopping = Rc::downgrade(&tasks);
+    *phone.questions.stopped.borrow_mut() = Some(Box::new(move |pane, thread| stopping.upgrade().is_some_and(|tasks| tasks.stopped_asking(pane, thread))));
+    let answering = Rc::downgrade(&tasks);
+    *phone.questions.answered.borrow_mut() = Some(Box::new(move |task| {
+        if let Some(tasks) = answering.upgrade() {
+            tasks.answered_while_stopped(task);
+        }
+    }));
+    phone.questions.recover();
+    let (heeding, heed_core) = (wire.clone(), core.weak());
+    *phone.questions.heed.borrow_mut() = Some(Box::new(move |pane| {
+        if let Some(terminal) = heed_core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.terminal) {
+            heeding.heed(&terminal);
+        }
+    }));
     let (stats_link, stats_phone) = (Rc::downgrade(&app), Rc::downgrade(&phone));
     *stats.on_change.borrow_mut() = Some(Box::new(move |repo| {
         if let Some(app) = stats_link.upgrade() {
@@ -1037,6 +1075,7 @@ fn run() -> Result<(), String> {
             Event::Typed { terminal } => {
                 if let Some(pane) = terminals.pane_of(&terminal) {
                     runs.typed(&pane);
+                    phone.typed(&pane);
                 }
             }
             Event::Drained { terminal, serial } => {
@@ -1049,6 +1088,7 @@ fn run() -> Result<(), String> {
                     core.with_pane_mut(&pane, |p| p.status = status.map(String::from));
                     app.status(&pane, core.pane(&pane).and_then(|p| p.status().map(String::from)).as_deref());
                     tasks.status(&pane, status, ended);
+                    phone.agent_status(&pane, status);
                     runs.status(&pane, ended);
                     tasks.worker_status(&pane, ended);
                 }
@@ -1138,12 +1178,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::AppMessage { conn, message } => {
-                if let Some(mut request) = app.message(conn, message) {
-                    if request["cmd"] == "replica" {
-                        if let Some(args) = request.get_mut("args").and_then(Value::as_object_mut) {
-                            args.remove(kanna_net::PEER);
-                        }
-                    }
+                if let Some(request) = app.message(conn, message) {
                     if let Some(refused) = machines::refuse_link(&request).filter(|_| !app.is_here(conn)) {
                         app.answer_app(conn, refused);
                         continue;
@@ -1182,6 +1217,13 @@ fn run() -> Result<(), String> {
                 accounts.changed();
             }
             Event::PeerRequest { from, request, reply } => accounts.peer(&from, request, reply),
+            Event::PeerReplica { request, reply, .. } if shutdown.is_some() => {
+                reply(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "stopping", "message": "this Kanna is stopping" } }))
+            }
+            Event::PeerReplica { peer, request, reply } => {
+                let tasks = tasks.clone();
+                core.handle_with(request, move |args, responder| tasks.from_peer(&peer, &args, responder), reply)
+            }
             Event::AccountBroken(account) => {
                 let agent = match account["agent"].as_str() {
                     Some("claude") => "Claude",

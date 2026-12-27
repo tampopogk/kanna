@@ -2,7 +2,7 @@
 
 **Status:** built, on the LAN ([slice 1](mobile-app.md#9-build-order)), with more than one machine ([slice 3](mobile-machines.md#3-the-link-moves)) and away from the LAN ([slice A](mobile-app.md#9-build-order)); connecting as a state of its own (§5) · **Tested:** the link's states by `kanna-net`'s `link_state` unit tests, e2e `phone_link` (a daemon stopped for 4 s, then one that's gone), `FlowTests` `testAMachineSlowToAnswerSaysConnectingNotOffline` and `testAMachineThatIsGoneSaysOfflineOnceTheDialFails` · **Part of:** [Kanna on the phone](mobile-app.md) · **Builds on:** [identity and pairing](machine-identity.md), [one link per machine](machine-links.md), [remote terminals §3](remote-terminals.md#3-your-relay)
 
-How a phone becomes yours and reaches your machines. It pairs once, with any one machine, and from then on can reach any of them, though it holds one link at a time, to the current repo's planner machine: on the LAN directly, away through your relay, moving to a direct path when one opens. This holds no account and needs no server of Kanna's, as for [your machines](machines.md#1-rules).
+How a phone becomes yours and reaches your machines. It signs in to your Kanna Cloud account ([signing in pairs your devices §7](cloud-pairing.md#7-the-phone), proposed), or it pairs once, with any one machine, and from then on can reach any of them, though it holds one link at a time, to the current repo's planner machine: on the LAN directly, away through your relay, moving to a direct path when one opens. This holds no account and needs no server of Kanna's, as for [your machines](machines.md#1-rules).
 
 ## Contents
 
@@ -61,6 +61,7 @@ sequenceDiagram
 - **Who opens the stream** is now separate from who speaks first: with `joining`, the dialer is B. The code is 128 random bits, since nobody types it.
 - **`kanna phone pair`** shows the same QR in a terminal, for a Linux machine you're logged in to. Adding still takes a gesture in a Kanna.app, so a machine with no app refuses (`gesture_required`).
 - **The gesture stays on the Mac.** The phone waits on *Confirm on the Mac*.
+- **Sign in instead:** the pairing screen leads with Sign in with Apple and GitHub; a phone that signs in needs no code, no relay token and no direct path ([signing in pairs your devices §7](cloud-pairing.md#7-the-phone)).
 - **Pair with another machine,** at the foot of the repo sheet, forgets this machine, its chat and the key, and goes back to pairing. Revoking from the Mac does the same to a phone when it next dials.
 - **One log per install:** dev, staging and production Kannas are separate logs ([build channels](build-channels.md)), and an install pairs with one of them. The store's *Kanna* pairs with whichever the user runs, Staging included, and *Kanna Dev* installs beside it for a dev Kanna ([iPhone release](ios-release.md#1-decisions)).
 
@@ -78,6 +79,7 @@ A new stream kind, `phone`, opened by a key with the `phone` role. It stays out 
 |---|---|---|
 | `hello` | The machine's name, every project with its planner machine, your machines' keys and addresses, the log, the relay and its token. A machine with no relay leaves out both, and the phone keeps the ones it has | [Machines and Stats §3](mobile-machines.md#3-the-link-moves) |
 | `chat.read {repo, after}`, `chat.send`, `chat.choose` | The conversation | [chat §3](mobile-chat.md#3-the-conversation) |
+| `chat.answer {repo, id, seq, answers}`, `task.answer {task, id, seq, answers}` | Answer an agent's question dialog | [questions §7](mobile-questions.md#7-wire-and-store) |
 | `machines {repo}` | The repo's machines | [Machines and Stats §6](mobile-machines.md#6-machines) |
 | `planner.move {repo, machine}` | Sets the planner machine | [Machines and Stats §4](mobile-machines.md#4-moving-the-planner) |
 | `tasks.list {repo}`, `task.read {task}`, `task.send {task, id, text}`, `task.pick {task, desk, room?}` | The Shelf | [Shelf](mobile-shelf.md) |

@@ -44,6 +44,90 @@ final class FlowTests: XCTestCase {
         tabBar("Shelf")
     }
 
+    private func asks(_ text: String) {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna"]
+        app.launch()
+        say(text)
+        see("Which approach should the app take?")
+    }
+
+    func testAPlannersQuestionsAreAnsweredFromThePhone() {
+        asks("plan the app")
+        see("Asked in its terminal")
+        see("SwiftUI on the phone")
+        XCTAssertFalse(app.buttons["dialog-next"].isEnabled)
+        shot("dialog")
+        say("What about pricing?")
+        see("Waits until the question is answered")
+        shot("dialog-message")
+        tap("Web")
+        see("How do people sign in?")
+        tap("Passkeys")
+        see("Choose any")
+        tap("Trials")
+        tap("Invoices")
+        tap("Something else")
+        let words = app.textFields["own-words"]
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Something else opens the keyboard on its field")
+        words.typeText("Gift cards, too")
+        shot("dialog-several")
+        app.buttons["dialog-next"].tap()
+        see("Who is it for first?")
+        app.buttons["dialog-back"].tap()
+        see("Choose any")
+        app.buttons["dialog-next"].tap()
+        tap("Teachers")
+        see("Review your answers")
+        see("Trials, Invoices, Gift cards, too")
+        shot("dialog-review")
+        app.buttons["dialog-submit"].tap()
+        see("Answering in its terminal")
+        see("You answered on the phone")
+        XCTAssertFalse(app.staticTexts["Waits until the question is answered"].exists)
+        see("I'll write the tasks")
+        shot("dialog-answered")
+    }
+
+    func testAQuestionAnsweredAtTheMacSaysSo() {
+        asks("plan the app, answered at the Mac")
+        see("Answered at the Mac")
+        XCTAssertFalse(app.buttons["dialog-next"].exists)
+        shot("dialog-mac")
+    }
+
+    func testAQuestionTouchedAtTheMacCantBeSubmitted() {
+        asks("plan the app, touched")
+        see("Someone has started answering this")
+        XCTAssertFalse(app.buttons["dialog-next"].exists)
+        shot("dialog-touched")
+    }
+
+    func testAnswersTheTerminalDidntTakeSaySo() {
+        asks("plan the app, no luck")
+        tap("Native")
+        tap("Apple")
+        tap("Coupons")
+        app.buttons["dialog-next"].tap()
+        tap("Students")
+        app.buttons["dialog-submit"].tap()
+        see("Couldn't answer from here")
+        shot("dialog-failed")
+    }
+
+    func testATaskThatStoppedWhenItAskedIsAnsweredOnItsPage() {
+        shelf()
+        tap("Review build output")
+        say("ask me first")
+        see("It asks in its terminal")
+        tap("Native")
+        see("It stopped when it asked")
+        shot("dialog-task")
+        app.buttons["dialog-submit"].tap()
+        see("You answered on the phone")
+        see("Working")
+    }
+
     func testShelfListsTheRepoSTasks() {
         shelf()
         see("studio's Desk")
@@ -55,6 +139,24 @@ final class FlowTests: XCTestCase {
         see("not started")
         see("5 done lately")
         shot("shelf")
+    }
+
+    func testAQueuedTaskShowsInTheMergeQueueWithItsStageAndPlace() {
+        shelf()
+        app.swipeUp()
+        see("Merging")
+        see("testing · 1st in line")
+        see("queued · 2nd in line, after Stats in local time")
+        see("merge failed · test failed: quiz_rounds")
+        shot("merging")
+        tap("Stats in local time")
+        see("In the merge queue · 1st in line")
+        XCTAssertFalse(app.buttons["pick"].exists, "a queued task can't be picked")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.swipeUp()
+        tap("done lately")
+        see("landed")
+        shot("landed")
     }
 
     func testPickThroughAFullDesk() {
@@ -384,7 +486,9 @@ final class FlowTests: XCTestCase {
         see("no machine is connected")
         shot("demo")
         app.buttons["end-demo"].tap()
-        see("Pair with one of your machines")
+        XCTAssertTrue(app.buttons["scan"].waitForExistence(timeout: 15), "missing: the first screen's pairing button")
+        XCTAssertTrue(app.buttons["demo"].exists, "missing: the first screen's demo button")
+        XCTAssertFalse(app.buttons["chip"].exists)
     }
 
     func testAPhoneTooOldForItsMacSaysToUpdate() {
@@ -554,6 +658,31 @@ final class FlowTests: XCTestCase {
         shot("two-planners")
     }
 
+    func testTappingTheChatTabShowsTheLatestMessage() {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna", "-longChat", "YES"]
+        app.launch()
+        let last = app.staticTexts["Earlier note 40 of 40."]
+        XCTAssertTrue(last.waitForExistence(timeout: 15))
+        XCTAssertTrue(last.isHittable, "the chat opens at the latest message")
+        for _ in 0..<4 { app.swipeDown() }
+        XCTAssertTrue(app.staticTexts["Earlier note 1 of 40."].waitForExistence(timeout: 5))
+        XCTAssertFalse(last.exists && last.isHittable)
+        tabBar("Chat")
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        let shown = NSPredicate(format: "isHittable == true")
+        wait(for: [expectation(for: shown, evaluatedWith: last)], timeout: 5)
+        shot("chat-tab-to-latest")
+        for _ in 0..<4 { app.swipeDown() }
+        tabBar("Shelf")
+        tabBar("Chat")
+        wait(for: [expectation(for: shown, evaluatedWith: app.staticTexts["Earlier note 40 of 40."])], timeout: 5)
+        tabBar("Shelf")
+        tap("Keep terminal output")
+        see("On studio's Desk")
+        tabBar("Shelf")
+        see("2 of 3")
+    }
+
     func testTheRepoSwitcherMovesTheLink() {
         app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna"]
         app.launch()
@@ -566,6 +695,76 @@ final class FlowTests: XCTestCase {
         app.buttons["repo-switcher"].tap()
         tap("kanna")
         XCTAssertTrue(app.staticTexts["Direct · LAN"].waitForExistence(timeout: 8))
+    }
+
+    private func crowd(_ projects: Int) {
+        app.launchArguments = ["-fixture", "YES", "-paired", "YES", "-repo", "kanna", "-projects", "\(projects)"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Direct · LAN"].waitForExistence(timeout: 8))
+        app.buttons["repo-switcher"].tap()
+    }
+
+    private func pickerRows() -> [XCUIElement] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'repo-' AND identifier != 'repo-switcher'")).allElementsBoundByIndex.filter(\.isHittable)
+    }
+
+    func testACrowdedPickerShowsRecentThenAll() {
+        crowd(20)
+        see("Opened on this phone")
+        XCTAssertTrue(app.buttons["all-repos"].waitForExistence(timeout: 5))
+        see("All 20 projects")
+        XCTAssertEqual(pickerRows().count, 4, "the current project and three more")
+        XCTAssertTrue(app.buttons["repo-tabo"].exists, "a planner asking you fills Recent before you've opened any")
+        XCTAssertTrue(app.buttons["repo-tampopomyoko-stay"].exists, "so does a task that needs you")
+        XCTAssertTrue(app.buttons["pair-again"].isHittable)
+        see("1 needs you on mbp · 2 working on studio")
+        shot("recent-20")
+
+        app.buttons["all-repos"].tap()
+        XCTAssertTrue(app.navigationBars["All projects"].waitForExistence(timeout: 5))
+        see("kanna · mbp")
+        see("kanna · studio")
+        shot("all-20")
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("kong")
+        XCTAssertTrue(app.buttons["repo-kanji-kongbu"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["repo-tabo"].exists)
+        shot("search")
+        search.typeText("\n")
+        XCTAssertTrue(app.buttons["repo-switcher"].staticTexts["kanji-kongbu"].waitForExistence(timeout: 5))
+
+        app.buttons["repo-switcher"].tap()
+        XCTAssertTrue(app.buttons["repo-kanji-kongbu"].waitForExistence(timeout: 5))
+        let rows = pickerRows()
+        XCTAssertEqual(rows.first?.identifier, "repo-kanji-kongbu", "the project opened last comes first")
+        XCTAssertEqual(rows.dropFirst().first?.identifier, "repo-kanna")
+
+        app.buttons["all-repos"].tap()
+        app.searchFields.firstMatch.tap()
+        app.searchFields.firstMatch.typeText("booking\n")
+        XCTAssertTrue(app.buttons["chip"].waitForExistence(timeout: 5))
+        let name = app.buttons["repo-switcher"].frame
+        XCTAssertLessThan(name.maxX, app.buttons["chip"].frame.minX, "a long name stops before the chip")
+        XCTAssertTrue(app.tabBars.firstMatch.isHittable)
+        shot("long-name")
+    }
+
+    func testEightProjectsShowFourRecentAndAll() {
+        crowd(8)
+        see("All 8 projects")
+        XCTAssertEqual(pickerRows().count, 4)
+        XCTAssertTrue(app.buttons["pair-again"].isHittable)
+        shot("recent-8")
+    }
+
+    func testAFewProjectsAreAllInTheSheet() {
+        crowd(0)
+        see("From your machines")
+        XCTAssertTrue(app.buttons["repo-kmux"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["all-repos"].exists)
+        XCTAssertEqual(pickerRows().count, 2)
     }
 
     func testAnAsleepPlannerMachineStillLetsYouMoveIt() {

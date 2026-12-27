@@ -87,9 +87,15 @@ struct MachinesView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    if let cloud = store.cloud {
+                        CloudCard(cloud: cloud).padding(.top, 18)
+                    }
                 }
             }
-            .refreshable { store.refreshMachines() }
+            .refreshable {
+                store.refreshMachines()
+                await store.cloud?.refresh()
+            }
         }
         .background(K.bg)
         .offlineSub(store)

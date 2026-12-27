@@ -10,6 +10,7 @@ pub struct View {
     pub names: BTreeMap<String, BTreeSet<String>>,
     pub revoked: BTreeSet<String>,
     pub descriptors: BTreeMap<String, Value>,
+    pub account: BTreeSet<String>,
 }
 
 impl View {
@@ -99,7 +100,7 @@ impl PeerLog {
     }
 
     fn view_of<'a>(&'a self, ids: impl Iterator<Item = &'a String>) -> View {
-        let mut view = View { names: BTreeMap::new(), revoked: BTreeSet::new(), descriptors: BTreeMap::new() };
+        let mut view = View { names: BTreeMap::new(), revoked: BTreeSet::new(), descriptors: BTreeMap::new(), account: BTreeSet::new() };
         let anchor_key = self.anchor["key"].as_str().unwrap_or_default().to_string();
         view.names.entry(self.anchor["name"].as_str().unwrap_or_default().to_string()).or_default().insert(anchor_key.clone());
         view.descriptors.insert(anchor_key.clone(), self.anchor.clone());

@@ -45,7 +45,7 @@ impl Instance {
         let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let daemon = spawn_daemon(&dir, &env);
         let instance = Instance { daemon, dir, env };
-        wait_for("the daemon's socket", || UnixStream::connect(instance.socket()).is_ok());
+        instance.wait_until_serving();
         instance
     }
 
@@ -80,7 +80,13 @@ impl Instance {
 
     pub fn start_again(&mut self) {
         self.daemon = spawn_daemon(&self.dir, &self.env);
+        self.wait_until_serving();
+    }
+
+    fn wait_until_serving(&self) {
         wait_for("the daemon's socket", || UnixStream::connect(self.socket()).is_ok());
+        let reply = self.call("list", json!({}));
+        assert!(reply["panes"].is_array(), "the daemon didn't serve: {reply}");
     }
 
     pub fn start_again_within(&mut self, wait: Duration) {

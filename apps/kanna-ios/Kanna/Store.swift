@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import os
 
-private let quizLog = Logger(subsystem: "dev.kanna.phone", category: "quiz")
+private let quizLog = Logger(subsystem: "build.kanna.app", category: "quiz")
 
 private func log(_ text: String) {
     quizLog.error("\(text, privacy: .public)")
@@ -17,6 +17,7 @@ final class Store {
     private static let reviveLimit = Duration.seconds(3)
     private static let slowAfter = Duration.milliseconds(1500)
     @ObservationIgnored let backend: Backend
+    @ObservationIgnored let cloud: Cloud?
     @ObservationIgnored private let keep: Keep
     @ObservationIgnored private var items: [String: [Item]] = [:]
     @ObservationIgnored private var queued: [Queued] = []
@@ -48,6 +49,8 @@ final class Store {
     var repos: [Repo] = []
     var currentID = UserDefaults.standard.string(forKey: "repo") ?? ""
     var showRepos = false
+    var busy: [String: [Busy]] = [:]
+    var recent = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
     var showChipPop = false
     var wrapByDefault = true
     var fullLine: Int?
@@ -62,11 +65,13 @@ final class Store {
     var outdated: String?
     var roundTrip = 0
     var tab = AppTab.chat
+    var toLatest = 0
     var shelfPath: [String] = []
     var pendingPick: String?
     var pickFull: String?
     var fullFor: String?
     var pickError: String?
+    var drafts: [String: DialogDraft] = [:]
     var picking: Set<String> = []
     var quizPath: [String] = []
     var roundOpen = false
@@ -97,7 +102,9 @@ final class Store {
     init(backend: Backend, fixture: Bool) {
         self.backend = backend
         self.fixture = fixture
+        cloud = fixture ? nil : Cloud.configured.map { service in Cloud(service: service) { [weak backend] in backend?.phoneName ?? "iPhone" } }
         keep = Keep(memory: fixture)
+        if fixture { recent = [] }
         paired = backend.paired != nil
         backend.onNotice = { [weak self] in self?.notice($0) }
         backend.onLost = { [weak self] in self?.lost() }
@@ -116,6 +123,35 @@ final class Store {
         kept = keep.page("quiz/kept") ?? QuizKept()
         plays = kept.plays
         if paired { step(.dial) }
+        cloud?.onSignedIn = { [weak self] in await self?.joinFromCloud() }
+        cloud?.onSignedOut = { [weak self] in self?.leftCloud() }
+    }
+
+    func joinFromCloud() async {
+        guard backend.paired == nil, let cloud else { return }
+        pairStep = .confirm
+        do {
+            let found = try await cloud.machines()
+            let machines = found["machines"] as? [[String: Any]] ?? []
+            guard let chosen = machines.first, let key = chosen["key"] as? String else {
+                throw Refused(code: "no_machine", message: "None of your machines is signed in to Kanna Cloud yet. Sign in on your Mac too, or pair with a code.")
+            }
+            backend.adopt(Paired(name: backend.phoneName, machine: chosen["name"] as? String ?? "", key: key, addrs: chosen["addrs"] as? [String] ?? [], good: nil, known: nil, relay: chosen["relay"] as? String, cloud: true))
+            let hello = try await backend.connect(to: nil)
+            arrived(hello, on: hello.key)
+            step(.answered(.lan))
+            pairStep = .done
+            await measure()
+        } catch {
+            backend.leave()
+            pairError = error.localizedDescription
+            pairStep = .start
+        }
+    }
+
+    func leftCloud() {
+        guard backend.paired?.cloud == true else { return }
+        forgetPairing(keepingKey: true)
     }
 
     var repo: Repo {
@@ -132,7 +168,7 @@ final class Store {
     var machineName: String { backend.paired?.machine ?? "the Mac" }
     var asOf: String { lastSeen.map { Self.clock.string(from: $0) } ?? "never" }
 
-    private static let clock: DateFormatter = {
+    static let clock: DateFormatter = {
         let format = DateFormatter()
         format.timeStyle = .short
         format.dateStyle = .none
@@ -449,7 +485,7 @@ final class Store {
         guard !id.isEmpty else { return }
         let here = linked?.name
         let held = (items[id] ?? []).filter { $0.machine == here }
-        let unread = held.first { $0.kind == "me" && $0.read == nil }?.seq
+        let unread = held.first { ($0.kind == "me" && $0.read == nil) || Self.unsettled($0) }?.seq
         let after = max(0, (unread ?? (held.last?.seq ?? 0) + 1) - 1)
         let page = try await backend.read(repo: id, after: after)
         merge(page.items, repo: id)
@@ -530,6 +566,11 @@ final class Store {
                 } else if from == machine {
                     chat.append(ChatItem(id: "\(key)-ask", kind: .ask((item.doc.choices ?? []).map { AskOption(label: $0.label, why: $0.why ?? "") }), seq: item.seq))
                 }
+            case "dialog":
+                if let dialog = Dialog(item, id: key, who: "\(repos[index].name)'s planner", machine: from, here: from == machine) {
+                    last = dialog.questions.first?.question ?? last
+                    chat.append(ChatItem(id: key, kind: .dialog(dialog), seq: item.seq))
+                }
             case "show":
                 chat.append(ChatItem(id: key, kind: .planner([.code(snippet(item, repo: id))]), seq: item.seq))
             case "sys":
@@ -554,6 +595,7 @@ final class Store {
         let shelf = shelves[id]
         repos[index].desks = shelf?.desks ?? []
         repos[index].done = shelf?.done ?? []
+        repos[index].landed = shelf?.landed ?? []
         repos[index].tasks = (shelf?.tasks ?? []).map { work($0, repo: id, machine: repos[index].plannerMachine) }
         repos[index].map = maps[id]?.subsystems ?? []
         let page = roundPages[id]
@@ -573,6 +615,8 @@ final class Store {
         item.branch = task.branch
         item.firstMessage = page?.task.message ?? task.message
         item.unreachable = task.unreachable == true
+        item.queue = task.queue
+        item.failed = task.failed
         item.picking = picking.contains(task.id)
         var thread: [Message] = (page?.thread ?? []).enumerated().map { index, line in
             let time = Self.clock.string(from: Date(timeIntervalSince1970: line.at))
@@ -582,13 +626,20 @@ final class Store {
             let message = Message(id: id, from: task.name, time: Self.clock.string(from: Date(timeIntervalSince1970: at)), text: "", at: at, said: said)
             thread.insert(message, at: thread.firstIndex { $0.at > at } ?? thread.count)
         }
-        for words in page?.said ?? [] {
+        let dialogs = (page?.items ?? []).compactMap { Dialog($0, id: "\(task.id)/item/\($0.seq)", task: task.id, who: task.name, machine: task.machine ?? machine) }
+        item.asksInTerminal = dialogs.contains { $0.state.unsettled }
+        let asked = dialogs.flatMap(\.questions).map(\.question)
+        for words in page?.said ?? [] where !(words.asking && asked.contains { words.text.contains($0) }) {
             let id = "\(task.id)/said/\(words.at)"
             reply(id, words.at, [ChatItem(id: id, kind: .planner(Self.blocks(words.text)))])
         }
         for entry in page?.items ?? [] {
             let id = "\(task.id)/item/\(entry.seq)"
             let answered = page?.thread.contains { $0.you && $0.at > entry.at } == true
+            if entry.kind == "dialog" {
+                if let dialog = dialogs.first(where: { $0.seq == entry.seq }) { reply(id, entry.at, [ChatItem(id: id, kind: .dialog(dialog), seq: entry.seq, task: task.id)]) }
+                continue
+            }
             reply(id, entry.at, taskItems(entry, task: task.id, id: id, answered: answered))
         }
         let sent = Set((page?.thread ?? []).compactMap(\.client))
@@ -617,8 +668,9 @@ final class Store {
 
     private static func receipt(_ line: ThreadLine, _ status: Status) -> Receipt {
         if line.read != nil { return .read }
+        if line.waits == "question" { return .waitingQuestion }
         switch status {
-        case .waiting, .blocked, .stopped, .ready, .conflicts, .stale: return .waitingStart
+        case .waiting, .blocked, .stopped, .ready, .conflicts, .stale, .failed: return .waitingStart
         case .working, .needs: return .waitingTurn
         default: return .sent
         }
@@ -670,6 +722,7 @@ final class Store {
 
     private func receipt(_ item: Item, _ planner: Planner) -> Receipt {
         if item.read != nil { return .read }
+        if item.waits == "question", asking(item) { return .waitingQuestion }
         switch planner {
         case .working, .elsewhere, .asks, .blocked: return .waitingTurn
         case .starting, .stopped: return .waitingPlanner
@@ -955,10 +1008,35 @@ final class Store {
         flush()
     }
 
+    static let keptRecent = 20
+
+    func refreshBusy() {
+        guard linked != nil else { return }
+        Task { if let page = try? await backend.busy() { busy = Dictionary(grouping: page.projects, by: \.repo) } }
+    }
+
+    func needsYou(_ repo: Repo) -> Bool {
+        repo.planner == .asks || repo.planner == .blocked || busy[repo.id, default: []].contains { $0.needs > 0 }
+    }
+
+    private func working(_ repo: Repo) -> Bool {
+        if case .working = repo.planner { return true }
+        return busy[repo.id, default: []].contains { $0.working > 0 }
+    }
+
+    var reposByUse: [Repo] {
+        let opened = ([currentID] + recent).reduce(into: [String]()) { ids, id in if !ids.contains(id) { ids.append(id) } }.compactMap { id in repos.first { $0.id == id } }
+        let rest = repos.filter { repo in !opened.contains { $0.id == repo.id } }
+        let rank = { (repo: Repo) in self.needsYou(repo) ? 0 : self.working(repo) ? 1 : 2 }
+        return opened + rest.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
     func selectRepo(_ id: String) {
         if id != currentID { closeRound() }
         currentID = id
         UserDefaults.standard.set(id, forKey: "repo")
+        recent = Array(([id] + recent.filter { old in old != id && repos.contains { $0.id == old } }).prefix(Self.keptRecent))
+        UserDefaults.standard.set(recent, forKey: "recentRepos")
         showRepos = false
         guard paired else { return }
         if linked == nil || (repo.plannerKey != linked?.key && !repo.plannerKey.isEmpty) {
@@ -971,6 +1049,11 @@ final class Store {
         afterTabChange()
     }
 
+    func select(_ new: AppTab) {
+        if new == tab, new == .chat { toLatest += 1 }
+        tab = new
+    }
+
     func afterTabChange() {
         switch tab {
         case .shelf: refreshShelf()
@@ -979,7 +1062,7 @@ final class Store {
             askedStats = .distantPast
             refreshStats()
         case .quiz: openQuiz()
-        case .chat: break
+        case .chat: toLatest += 1
         }
     }
 
@@ -1070,9 +1153,9 @@ final class Store {
         }
     }
 
-    func forgetPairing() {
+    func forgetPairing(keepingKey: Bool = false) {
         generation += 1
-        backend.forget()
+        if keepingKey { backend.leave() } else { backend.forget() }
         keep.wipe()
         items = [:]
         queued = []
@@ -1159,6 +1242,55 @@ final class Store {
         if let index = pages[task]?.items.firstIndex(where: { $0.seq == seq }) {
             pages[task]?.items[index].doc.chosen = choice
             rebuild(currentID)
+        }
+    }
+
+    private static func unsettled(_ item: Item) -> Bool {
+        item.kind == "dialog" && DialogState(rawValue: item.doc.state ?? "")?.unsettled == true
+    }
+
+    private func asking(_ message: Item) -> Bool {
+        items.values.contains { $0.contains(message) && $0.contains(where: { Self.unsettled($0) && $0.machine == message.machine }) }
+    }
+
+    var dialogOpen: Bool { (items[currentID] ?? []).contains { Self.unsettled($0) && $0.machine == repo.plannerMachine } }
+
+    func draft(_ dialog: Dialog) -> DialogDraft { drafts[dialog.id] ?? DialogDraft(dialog.questions) }
+
+    private func mark(_ dialog: Dialog, repo: String, _ state: DialogState) {
+        if let task = dialog.task {
+            if let index = pages[task]?.items.firstIndex(where: { $0.seq == dialog.seq }) { pages[task]?.items[index].doc.state = state.rawValue }
+        } else if let index = items[repo]?.firstIndex(where: { $0.kind == "dialog" && $0.seq == dialog.seq && $0.machine == dialog.machine }) {
+            items[repo]?[index].doc.state = state.rawValue
+        }
+        rebuild(repo)
+    }
+
+    func answer(_ dialog: Dialog) {
+        let draft = draft(dialog)
+        let answers = dialog.questions.enumerated().compactMap { draft.answer($0.offset, $0.element) }
+        guard live, answers.count == dialog.questions.count else { return }
+        let repo = currentID
+        let id = UUID().uuidString
+        mark(dialog, repo: repo, .sending)
+        Task {
+            do {
+                if let task = dialog.task {
+                    try await backend.answer(task: task, id: id, seq: dialog.seq, answers: answers)
+                    await read(task)
+                } else {
+                    merge([try await backend.answer(repo: repo, id: id, seq: dialog.seq, answers: answers)], repo: repo)
+                }
+            } catch {
+                drafts[dialog.id, default: draft].error = "Couldn't send that: \(error.localizedDescription)"
+                mark(dialog, repo: repo, dialog.state)
+                guard live else { return }
+                if let task = dialog.task {
+                    await read(task)
+                } else if let page = try? await backend.read(repo: repo, after: dialog.seq - 1) {
+                    merge(page.items, repo: repo)
+                }
+            }
         }
     }
 

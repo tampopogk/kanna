@@ -7,6 +7,7 @@ struct Shortcut: Equatable {
 
     static func cmd(_ key: String) -> Shortcut { Shortcut(key: key, modifiers: .command) }
     static func shiftCmd(_ key: String) -> Shortcut { Shortcut(key: key, modifiers: [.command, .shift]) }
+    static func ctrlCmd(_ key: String) -> Shortcut { Shortcut(key: key, modifiers: [.command, .control]) }
 
     init?(_ trigger: ghostty_input_trigger_s) {
         let key: String?
@@ -33,6 +34,7 @@ struct Shortcut: Equatable {
     var label: String {
         (modifiers.contains(.control) ? "⌃" : "") + (modifiers.contains(.option) ? "⌥" : "") + (modifiers.contains(.shift) ? "⇧" : "")
             + (modifiers.contains(.command) ? "⌘" : "") + key.replacingOccurrences(of: "\r", with: "↩").replacingOccurrences(of: "\u{08}", with: "⌫").replacingOccurrences(of: "\u{7f}", with: "⌦")
+            .replacingOccurrences(of: String(UnicodeScalar(NSLeftArrowFunctionKey)!), with: "←").replacingOccurrences(of: String(UnicodeScalar(NSRightArrowFunctionKey)!), with: "→")
     }
 
     private static let physical: [ghostty_input_key_e: String] = {

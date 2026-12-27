@@ -156,6 +156,7 @@ extension AppController {
                 throw KannaError("not_found", "no tab bar for \(tab)")
             }
             controller.window.orderFront(nil)
+            if !plus { controller.tabBar.reveal(tab) }
             let point = plus ? controller.tabBar.plusCenter : controller.tabBar.convert(controller.tabBar.center(of: tab)!, from: nil)
             to = try screen(controller.tabBar, point)
         } else {

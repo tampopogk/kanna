@@ -33,7 +33,7 @@ struct MainTabs: View {
 
     var body: some View {
         @Bindable var s = store
-        TabView(selection: $s.tab) {
+        TabView(selection: Binding(get: { store.tab }, set: { store.select($0) })) {
             Tab("Chat", systemImage: "bubble.left", value: AppTab.chat) {
                 NavigationStack { ChatView() }
             }

@@ -1,13 +1,5 @@
 shown_windows() { state | python3 -c 'import json, sys; print(" ".join(w["id"] for w in json.load(sys.stdin)["windows"]))'; }
 
-real_key() { raw "{\"id\":1,\"cmd\":\"debug.key\",\"args\":{\"key\":\"$1\",\"real\":true}}" >/dev/null; sleep 0.3; }
-planner_desk() {
-  raw '{"id":1,"cmd":"desk","args":{"action":"desk","new":true}}' | grep -q '"ok":true' || return 1
-  check wait_for 5 eval '[[ "$(dwin d1 key)" == True ]]' || return 1
-  check wait_for 10 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"d1\"}}" | field lead)" == term-* ]]' || return 1
-  raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field lead
-}
-
 scenario desk_window_cycle M4
 desk_window_cycle() {
   start_daemon && start_app || return 1
@@ -737,6 +729,74 @@ print(next((i["shortcut"] for i in items if i["menu"] == "Task" and i["item"] ==
   check test "$(search selection)" == "$was" || { echo "desk_keys: ⇧⌘P didn't come back"; desk search; return 1; }
   key escape
   check test "$(desk responder),$(search keyed)" == "TerminalSurfaceView,False" || { desk responder; return 1; }
+}
+
+scenario shelf_search_stays M4
+shelf_search_stays() {
+  local agent="$repo_root/tools/mock-agent/mock-agent" repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo"
+  mkdir -p "$repo" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "shelf_search_stays line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  start_daemon || { echo "shelf_search_stays line $LINENO"; return 1; }
+  env -u KANNA_NO_INITIAL_WINDOW KANNA_START_DIR="$repo" "$app" --bg >>"$out/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 10 app_attached || { echo "the app did not attach"; return 1; }
+  desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
+  search() { desk search."$1"; }
+  type() { raw "{\"id\":1,\"cmd\":\"debug.type\",\"args\":{\"focused\":true,\"text\":\"$1\"}}" >/dev/null; sleep 0.3; }
+  state_of() { (cd "$repo" && kanna task list) | placed | awk -v n="$1" '$2 " " $3 == n { print $4 " " $5 }'; }
+  ids() { local list="" n; for n in "$@"; do list+="${list:+, }\"$(tid $n)\""; done; echo "[$list]"; }
+  kept() { want="$(ids "$@")"; check wait_for 5 eval '[[ "$(search query)" == fix && "$(search found)" == "$want" ]]' || { echo "shelf_search_stays: the search didn't stay $where"; desk search; return 1; }; }
+  check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { echo "shelf_search_stays: no planning terminal"; kanna workspace list --all; return 1; }
+  local name where want
+  for name in "Fix A" "Fix B" "Fix C" "Fix D" "Fix E" "Docs pass"; do (cd "$repo" && kanna task new "$name" "hello" --agent "$agent") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }; done
+  check wait_for 5 eval '[[ "$(desk shelf)" == *"$(tid 6)"* && "$(search shown)" == True ]]' || { desk shelf; return 1; }
+  key cmd+f; type fix
+  where="as typed"; kept 1 2 3 4 5 || return 1
+
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$(tid 1)\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { echo "shelf_search_stays: couldn't click Fix A"; return 1; }
+  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Fix A" ]]' || { echo "shelf_search_stays: the click didn't move Fix A to the Desk"; desk note; return 1; }
+  where="through a click's move to the Desk"; kept 2 3 4 5 || return 1
+
+  key cmd+f; key down
+  check test "$(search selection)" == "$(tid 2)" || { desk search; return 1; }
+  key return
+  check wait_for 10 eval '[[ "$(desk running)" == 2 && "$(desk shelf)" != *"$(tid 2)"* ]]' || { echo "shelf_search_stays: ↩ didn't move Fix B to the Desk"; desk tasks; desk note; return 1; }
+  where="through ↩'s move to the Desk"; kept 3 4 5 || return 1
+
+  (cd "$repo" && kanna task pick "$(tid 3)") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(desk running)" == 3 ]]' || { desk tasks; return 1; }
+  where="through kanna task pick"; kept 4 5 || return 1
+
+  (cd "$repo" && kanna task start "$(tid 4)") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(state_of "Fix D")" =~ ^Shelf\ (idle|working)$ ]]' || { (cd "$repo" && kanna task list); return 1; }
+  where="through a Shelf task starting"; kept 4 5 || return 1
+  (cd "$repo" && kanna task stop "$(tid 4)") >/dev/null || { echo "shelf_search_stays line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(state_of "Fix D")" == "Shelf stopped" ]]' || { (cd "$repo" && kanna task list); return 1; }
+  where="through a Shelf task stopping"; kept 4 5 || return 1
+
+  key cmd+f; key cmd+down; key up
+  check test "$(search selection)" == "$(tid 4)" || { desk search; return 1; }
+  key return
+  check wait_for 5 eval '[[ "$(desk note)" == "The Desk is full: move a task to the Shelf first (drag it, or ⇧⌘⌫ on its row)." ]]' || { echo "shelf_search_stays: a full Desk didn't refuse"; desk note; return 1; }
+  where="through the Desk's note"; kept 4 5 || return 1
+
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$(pane "Fix C" id)\",\"window\":\"d1\",\"drop\":\"shelf\"}}" | grep -q '"ok":true' || { echo "shelf_search_stays: couldn't drag Fix C"; return 1; }
+  check wait_for 10 eval '[[ "$(desk running)" == 2 ]]' || { echo "shelf_search_stays: the drag didn't move Fix C to the Shelf"; desk tasks; return 1; }
+  where="through a drag to the Shelf"; kept 3 4 5 || return 1
+
+  key cmd+f; key cmd+up
+  check test "$(search selection)" == "$(tid 1)" || { desk search; return 1; }
+  key return
+  check wait_for 10 eval '[[ "$(desk title)" == *" — Fix A" && "$(desk page)" == False ]]' || { echo "shelf_search_stays: ↩ didn't make Fix A active"; desk title; return 1; }
+  where="with the task shown"; kept 3 4 5 || return 1
+  key cmd+.
+  check wait_for 5 eval '[[ "$(desk page)" == True ]]' || return 1
+  where="back on the Desk view"; kept 3 4 5 || return 1
+  check test "$(search shown)" == True || { echo "shelf_search_stays: the search field is hidden"; desk search; return 1; }
+
+  key cmd+f; key escape
+  check test "$(search query)" == "" || { echo "shelf_search_stays: esc didn't clear the search"; desk search; return 1; }
+  check test "$(search found)" == "$(ids 3 4 5 6)" || { desk search; return 1; }
 }
 
 scenario desk_zoom M4

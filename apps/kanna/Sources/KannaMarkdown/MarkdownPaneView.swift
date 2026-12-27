@@ -3,6 +3,7 @@ import KannaDocs
 import KannaOverview
 import KannaPerf
 import Markdown
+import UniformTypeIdentifiers
 
 @MainActor
 public final class MarkdownPaneView: NSView, NSTextViewDelegate {
@@ -12,6 +13,7 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
     public var onFocus: (() -> Void)? { didSet { textView.onFocus = onFocus } }
     public var onOpenMarkdown: ((String) -> Void)?
     public var onOpenCode: ((String, Int) -> Void)?
+    public var onOpenPage: ((String) -> Void)?
     public var onHistory: ((Bool) -> Void)?
     public var onZoom: (() -> Void)?
     public var onComments: ((NSView) -> Void)?
@@ -226,7 +228,7 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
         if bar.threads.on != (side > 0) { bar.threads.on = side > 0 }
         panel.frame = NSRect(x: max(0, bounds.width - rule - side), y: 0, width: side, height: height)
         if updateInset(), sides(height: height).overview != shown.overview { needsLayout = true }
-        if let y = startScrollY, bounds.height > 0 {
+        if let y = startScrollY, bounds.height > 0, loads > 0 {
             startScrollY = nil
             scroll(toY: y)
         } else if let position {
@@ -544,6 +546,13 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
             : URL(fileURLWithPath: documentPath).deletingLastPathComponent().appendingPathComponent(file)).standardizedFileURL, line: line)
     }
 
+    public nonisolated static func page(_ path: String) -> Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        if ["html", "htm", "svg", "pdf"].contains(ext) { return true }
+        guard let type = UTType(filenameExtension: ext) else { return false }
+        return type.conforms(to: .image) || type.conforms(to: .audiovisualContent)
+    }
+
     var openWeb: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
@@ -563,6 +572,8 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
                     onOpenCode?(file.path, line)
                 } else if file.type == "file", ["md", "markdown", "mdown"].contains((file.path as NSString).pathExtension.lowercased()) {
                     onOpenMarkdown?(file.path)
+                } else if file.type == "file", Self.page(file.path), let onOpenPage {
+                    onOpenPage(file.path)
                 } else if canReveal {
                     reveal(url)
                 }

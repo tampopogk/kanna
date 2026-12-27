@@ -1,5 +1,6 @@
 use crate::db::{Db, QueueRow, StageRow};
 use crate::runs::{self, Runs, Started};
+use crate::task_events::{self, Merged};
 use crate::tasks::{self, git, Tasks};
 use kanna_mux::json::{json, num, opt, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
@@ -9,6 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod batch;
+mod settle;
+
+pub use batch::Batch;
 
 pub const PIPELINE: &str = "merge-queue";
 
@@ -58,19 +64,68 @@ pub fn main_branch(repo: &Path) -> Option<String> {
     git(repo, &["branch", "--show-current"]).ok().filter(|b| !b.is_empty())
 }
 
-pub fn test_command(repo: &Path) -> Option<String> {
-    let file = repo.join(".kanna/config.json");
-    let value: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+pub const PIPELINE_FILE: &str = ".kanna/pipelines/merge-queue.kojo";
+
+pub const CONFIG_FILE: &str = ".kanna/config.json";
+
+pub const PROMPTS_FOLDER: &str = ".kanna/prompts";
+
+pub const TESTS_FILES: [&str; 2] = [PIPELINE_FILE, CONFIG_FILE];
+
+pub fn merge_test(config: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(config).ok()?;
     value.get("merge")?.get("test")?.as_str().map(str::trim).filter(|c| !c.is_empty()).map(String::from)
 }
 
-pub fn pipeline_text(folder: &Path, repo: &Path) -> Option<(String, String)> {
-    let own = folder.join(format!(".kanna/pipelines/{PIPELINE}.kojo"));
-    if let Ok(text) = fs::read_to_string(&own) {
-        return Some((text, own.display().to_string()));
+pub fn has_tests(pipeline: Option<&str>, config: Option<&str>) -> bool {
+    pipeline.is_some() || config.and_then(merge_test).is_some()
+}
+
+pub fn pipeline_from(pipeline: Option<String>, config: Option<&str>) -> Option<(String, String)> {
+    if let Some(text) = pipeline {
+        return Some((text, PIPELINE_FILE.to_string()));
     }
-    test_command(repo)?;
+    config.and_then(merge_test)?;
     Some((DEFAULT_PIPELINE.to_string(), format!("the default {PIPELINE}.kojo")))
+}
+
+pub type Tests = (Option<(String, String)>, Option<String>, BTreeMap<String, String>);
+
+pub struct Merging {
+    pub merged: Merged,
+    pub pipeline: Option<String>,
+    pub config: Option<String>,
+}
+
+impl Merging {
+    pub fn of(repo: &Path, main: &str, head: &str) -> Result<Merging, String> {
+        let merged = task_events::merged(repo, main, head)?;
+        let mut files = merged.files(&TESTS_FILES).into_iter();
+        let (pipeline, config) = (files.next().flatten(), files.next().flatten());
+        Ok(Merging { merged, pipeline, config })
+    }
+
+    pub fn has_tests(&self) -> bool {
+        has_tests(self.pipeline.as_deref(), self.config.as_deref())
+    }
+
+    pub fn pipeline(&self) -> Option<(String, String)> {
+        pipeline_from(self.pipeline.clone(), self.config.as_deref())
+    }
+
+    pub fn merge_test(&self) -> Option<String> {
+        self.config.as_deref().and_then(merge_test)
+    }
+
+    pub fn tests(&self) -> Tests {
+        (self.pipeline(), self.merge_test(), self.prompts())
+    }
+
+    pub fn prompts(&self) -> BTreeMap<String, String> {
+        let paths: Vec<String> = self.merged.listed(PROMPTS_FOLDER).into_iter().filter(|p| p.ends_with(".md") && !p[PROMPTS_FOLDER.len() + 1..].contains('/')).collect();
+        let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+        names.iter().zip(self.merged.files(&names)).filter_map(|(path, text)| Some((Path::new(path).file_stem()?.to_string_lossy().into_owned(), text?))).collect()
+    }
 }
 
 pub struct Tested<'a> {
@@ -98,17 +153,6 @@ pub fn judge_prompt(t: &Tested) -> String {
     fill(JUDGE_TEXT, t)
 }
 
-fn prompts(folder: &Path) -> BTreeMap<String, String> {
-    fs::read_dir(folder.join(".kanna/prompts"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md"))
-        .filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), fs::read_to_string(&p).ok()?)))
-        .collect()
-}
-
 pub fn ordinal(n: usize) -> String {
     let suffix = match (n % 10, n % 100) {
         (_, 11..=13) => "th",
@@ -125,6 +169,7 @@ pub struct Queue {
     tasks: Weak<Tasks>,
     runs: Weak<Runs>,
     live: RefCell<Vec<QueueRow>>,
+    batches: RefCell<Vec<Batch>>,
     soon: Cell<bool>,
     retry: Cell<Option<Instant>>,
     pub on_needs: RefCell<Option<Box<dyn Fn(&str, &str, &str)>>>,
@@ -143,7 +188,11 @@ impl Queue {
         for row in &live {
             log!("kanna-daemon: {} carries on in the merge queue ({}, {})", row.id, row.task, row.state);
         }
-        Queue { db, tasks, runs, live: RefCell::new(live), soon: Cell::new(true), retry: Cell::new(None), on_needs: RefCell::default() }
+        let batches = Queue::open_batches(&db);
+        for batch in &batches {
+            log!("kanna-daemon: {} carries on in the merge queue ({} entries)", batch.id, batch.live().len());
+        }
+        Queue { db, tasks, runs, live: RefCell::new(live), batches: RefCell::new(batches), soon: Cell::new(true), retry: Cell::new(None), on_needs: RefCell::default() }
     }
 
     pub fn install(self: &Rc<Self>, core: &CoreHandle, runs: &Rc<Runs>) {
@@ -165,6 +214,22 @@ impl Queue {
                 this.run_tells(run, text);
             }
         }));
+        let entering = Rc::downgrade(self);
+        *runs.on_entries.borrow_mut() = Some(Box::new(move |run| entering.upgrade().map(|this| this.batch_entries(run)).unwrap_or_default()));
+        let leaving = Rc::downgrade(self);
+        *runs.on_left.borrow_mut() = Some(Box::new(move |run, entry, stage, ended| {
+            if let Some(this) = leaving.upgrade() {
+                this.entry_left(run, entry, stage, ended);
+            }
+        }));
+        let basing = Rc::downgrade(self);
+        *runs.on_base.borrow_mut() = Some(Box::new(move |run, stage| basing.upgrade().and_then(|this| this.base_untested(run, stage))));
+        let settling = Rc::downgrade(self);
+        *runs.on_settle.borrow_mut() = Some(Box::new(move |run| {
+            if let Some(this) = settling.upgrade() {
+                this.ask_settle(run);
+            }
+        }));
         let this = Rc::downgrade(self);
         core.add_command(
             "queue",
@@ -183,7 +248,10 @@ impl Queue {
             Some("cancel") => self.cancel(args),
             Some("list") => self.list(args),
             Some("log") => self.log(args),
-            other => Err(bad(format!("unknown queue action {other:?} (add, cancel, list or log)"))),
+            Some("putback") => self.putback(args),
+            Some("pick") => self.pick(args),
+            Some("batch") => self.batch_report(args),
+            other => Err(bad(format!("unknown queue action {other:?} (add, cancel, list, log, batch, putback or pick)"))),
         }
     }
 
@@ -228,10 +296,11 @@ impl Queue {
         if ahead == 0 {
             return Err(KmuxError::new("nothing", format!("{short} has no commits that aren't in {main}")));
         }
-        if pipeline_text(&folder, &repo).is_none() {
-            return Err(KmuxError::new("no_tests", "this repo has no tests for the merge queue: set merge.test in .kanna/config.json (kanna config schema), or write .kanna/pipelines/merge-queue.kojo"));
-        }
         let branch = git(&folder, &["branch", "--show-current"]).unwrap_or_default();
+        let merging = Merging::of(&repo, &main_head, &head).map_err(|error| failed(format!("can't merge {short} into {main} to see its tests: {error}")))?;
+        if !merging.has_tests() {
+            return Err(KmuxError::new("no_tests", format!("{main} merged with {short} has no tests for the merge queue: set merge.test in {CONFIG_FILE} (kanna config schema), or write {PIPELINE_FILE}, and commit it")));
+        }
         let name = entry.name.clone().unwrap_or_else(|| short.clone());
         let message = string(args, "message").map(str::trim).filter(|m| !m.is_empty()).map_or_else(|| format!("Merge branch '{branch}': {name}"), |m| if m.starts_with("Merge ") { m.to_string() } else { format!("Merge branch '{branch}': {m}") });
         let by = string(args, "by").unwrap_or("user").to_string();
@@ -283,6 +352,10 @@ impl Queue {
         row.ended_at = Some(now());
         self.drop_asks(&mut row);
         self.save(&row);
+        if string(&row.doc, "batch").is_some() {
+            self.batch_take_out(&row);
+            return self.soon.set(true);
+        }
         if let (Some(run), Some(runs)) = (row.run.clone(), self.runs.upgrade()) {
             runs.stop_owned(&run, "taken out of the merge queue");
         }
@@ -322,7 +395,7 @@ impl Queue {
                 value
             })
             .collect();
-        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows))]))
+        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref())))]))
     }
 
     fn log(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -392,8 +465,12 @@ impl Queue {
         let outputs: Vec<(Value, String, Vec<u8>)> = ended
             .iter()
             .map(|s| {
-                let visit = if s.visit > 1 { format!(" \u{b7} visit {}", s.visit) } else { String::new() };
-                let bytes = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
+                let visit = match &s.instance {
+                    Some(instance) => format!(" \u{b7} {instance}"),
+                    None if s.visit > 1 => format!(" \u{b7} visit {}", s.visit),
+                    None => String::new(),
+                };
+                let bytes = source(s).and_then(|p| read_file(&p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
                 (json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()) }), format!("{}{visit} \u{b7} {}", self.shown(row, &s.stage), said(s)), bytes)
             })
             .collect();
@@ -471,14 +548,35 @@ impl Queue {
                 repos.push(row.repo.clone());
             }
         }
+        for batch in self.batches.borrow().clone() {
+            if !repos.contains(&batch.repo) {
+                repos.push(batch.repo.clone());
+            }
+        }
         for repo in repos {
-            let mine: Vec<&QueueRow> = rows.iter().filter(|q| q.repo == repo).collect();
+            let mut mine: Vec<&QueueRow> = rows.iter().filter(|q| q.repo == repo).collect();
+            mine.sort_by(|a, b| batch::line(a).total_cmp(&batch::line(b)));
             if let Some(landing) = mine.iter().find(|q| q.state == "landing") {
                 self.land(&landing.id);
                 continue;
             }
+            if let Some(batch) = self.batch_in(&repo) {
+                self.step_batch(&batch);
+                continue;
+            }
             if let Some(testing) = mine.iter().find(|q| q.state == "testing") {
-                self.check_run(testing);
+                match string(&testing.doc, "batch") {
+                    Some(gone) => {
+                        log!("kanna-daemon: {} was in {gone}, which is over, so it's back in line", testing.id);
+                        let mut row = (*testing).clone();
+                        row.state = "queued".into();
+                        row.run = None;
+                        patch(&mut row.doc, json!({ "batch": null, "settled": true, "stage": null, "label": null, "in": null }));
+                        self.save(&row);
+                        self.soon.set(true);
+                    }
+                    None => self.check_run(testing),
+                }
                 continue;
             }
             if let Some(next) = mine.iter().find(|q| q.state == "queued") {
@@ -511,6 +609,9 @@ impl Queue {
             Ok(base) => base,
             Err(error) => return self.fail(&row.id, &format!("can't read {main}: {error}"), vec![]),
         };
+        if let Some(size) = Merging::of(&repo, &base, &row.head).ok().and_then(|merging| merging.pipeline()).and_then(|(text, _)| batch::batch_size(&text)) {
+            return self.begin_batch(&row.repo, &main, &base, size);
+        }
         let attempt = row.doc.get("attempt").and_then(Value::as_u64).unwrap_or(1);
         let mut n = 1;
         while n < 1000 && git(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/queue/{}-{n}", row.task)]).is_ok() {
@@ -521,21 +622,27 @@ impl Queue {
             Ok(worker) => worker,
             Err(error) => return self.fail(&row.id, &format!("can't get the queue's worktree ready: {error}"), vec![]),
         };
-        let worktree = Path::new(&worker);
         let message = text(&row.doc, "message");
-        let own = own_pipeline(worktree);
+        let merging = match Merging::of(&repo, &base, &row.head) {
+            Ok(merging) => merging,
+            Err(error) => {
+                self.save(&row);
+                return self.fail(&row.id, &format!("can't merge it into {main} to read its pipeline: {error}"), vec![]);
+            }
+        };
+        let own = merging.pipeline.is_some();
         patch(&mut row.doc, json!({ "worker": worker, "queueBranch": branch, "base": base, "main": main, "own": own, "merge": null, "stage": null, "label": null, "labels": null, "result": null, "answers": null, "resolved": null, "conflicts": null, "logs": null, "logOf": null, "needs": null, "told": null, "asks": null }));
-        let Some((pipeline, shown)) = pipeline_text(worktree, &repo) else {
+        let Some((pipeline, shown)) = merging.pipeline() else {
             self.save(&row);
-            return self.fail(&row.id, "this repo has no tests for the merge queue any more: set merge.test, or write .kanna/pipelines/merge-queue.kojo", vec![]);
+            return self.fail(&row.id, &format!("{main} merged with it has no tests for the merge queue any more: set merge.test, or write {PIPELINE_FILE}"), vec![]);
         };
         patch(&mut row.doc, json!({ "since": now(), "attempt": attempt, "labels": labels(&pipeline) }));
-        let mut prompts = prompts(worktree);
+        let mut prompts = merging.prompts();
         let tested = Tested { name: &text(&row.doc, "name"), branch: &text(&row.doc, "branch"), main: &main, base: &base, head: &row.head, queue_branch: &branch };
         prompts.entry(RESOLVE_PROMPT.to_string()).or_insert_with(|| resolve_prompt(&tested));
         prompts.entry(PROMPT.to_string()).or_insert_with(|| judge_prompt(&tested));
         let mut env = BTreeMap::from([(HEAD_VAR.to_string(), row.head.clone()), (MESSAGE_VAR.to_string(), message.clone())]);
-        if let Some(command) = test_command(&repo) {
+        if let Some(command) = merging.merge_test() {
             env.insert(TEST_VAR.to_string(), command);
         }
         match self.start_run(&mut row, pipeline, shown, &base, message.clone(), prompts, env) {
@@ -573,6 +680,9 @@ impl Queue {
     }
 
     fn run_moved(&self, run: &str) {
+        if self.batches.try_borrow().is_ok_and(|batches| batches.iter().any(|b| b.run.as_deref() == Some(run))) {
+            return self.batch_moved(run);
+        }
         let Some(mut row) = self.live.try_borrow().ok().and_then(|live| live.iter().find(|q| q.run.as_deref() == Some(run) && q.state == "testing").cloned()) else { return };
         let Some(place) = self.runs.upgrade().and_then(|runs| runs.place_of(run)) else { return };
         let needs = place.why.filter(|_| matches!(place.state.as_str(), "paused" | "waiting"));
@@ -591,6 +701,9 @@ impl Queue {
     }
 
     fn run_tells(&self, run: &str, said: &str) {
+        if self.batch_of_run(run).is_some() {
+            return self.batch_tells(run, said);
+        }
         let Some(mut row) = self.live.borrow().iter().find(|q| q.run.as_deref() == Some(run) && q.state == "testing").cloned() else { return };
         let why = self.runs.upgrade().and_then(|runs| runs.place_of(run)).and_then(|p| p.why).unwrap_or_else(|| said.lines().next().unwrap_or("").to_string());
         log!("kanna-daemon: {} waits for you: {why}", row.id);
@@ -608,6 +721,9 @@ impl Queue {
     }
 
     fn run_ended(self: &Rc<Self>, run: &str, outcome: Result<String, String>) {
+        if self.batch_of_run(run).is_some() {
+            return self.batch_ended(run, outcome);
+        }
         let Some(mut row) = self.live.borrow().iter().find(|q| q.run.as_deref() == Some(run)).cloned() else { return };
         if row.state != "testing" {
             return;
@@ -627,7 +743,7 @@ impl Queue {
             let merge = merge_commit(Path::new(&row.repo), &text(&row.doc, "base"), &row.head, tested);
             patch(&mut row.doc, json!({ "merge": opt(merge.as_deref()) }));
         }
-        let conflicts = crate::task_events::conflicts(Path::new(&row.repo), &text(&row.doc, "base"), &row.head).unwrap_or_default();
+        let conflicts = task_events::conflicts(Path::new(&row.repo), &text(&row.doc, "base"), &row.head).unwrap_or_default();
         let resolved = !conflicts.is_empty();
         let failed = last.as_ref().is_some_and(|s| s.verdict.as_deref() == Some("fail"));
         let stage = last.as_ref().map_or("its pipeline".to_string(), |s| self.shown(&row, &s.stage));
@@ -764,6 +880,15 @@ impl Queue {
         row.ended_at = Some(now());
         patch(&mut row.doc, json!({ "landed": at, "why": null }));
         self.save(row);
+        if let Some(run) = &row.run {
+            let mut landed = json!({ "landedAt": row.ended_at, "landedBy": "queue" });
+            if text(&row.doc, "tested") == at {
+                landed["landing"] = json!(at);
+            }
+            if let Err(error) = self.db.patch_run(run, &landed) {
+                log!("kanna-daemon: couldn't save when {run} landed: {error}");
+            }
+        }
         self.release_worker(row, true);
         if let Some(tasks) = self.tasks.upgrade() {
             tasks.landed(&row.task);
@@ -812,7 +937,10 @@ impl Queue {
             }
             said.push('.');
         }
-        said.push_str(&format!(" {main} is unchanged and your branch is as you left it."));
+        match string(&row.doc, "batchNote") {
+            Some(note) => said.push_str(note),
+            None => said.push_str(&format!(" {main} is unchanged and your branch is as you left it.")),
+        }
         if let Some(kept) = &kept {
             said.push_str(&format!(" The log of {}: {kept}.", self.shown(&row, &log_of)));
         }
@@ -843,8 +971,20 @@ impl Queue {
     }
 }
 
+fn read_file(from: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(from)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{from} isn't a file")));
+    }
+    let mut bytes = vec![];
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn copy_readable(from: &str, to: &Path) -> std::io::Result<()> {
-    fs::write(to, readable(&String::from_utf8_lossy(&fs::read(from)?)))
+    fs::write(to, readable(&String::from_utf8_lossy(&read_file(from)?)))
 }
 
 const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
@@ -923,10 +1063,6 @@ fn prepare_worker(repo: &Path, branch: &str, base: &str) -> Result<String, Strin
     git(&folder, &["checkout", "-q", "-f", "-B", branch, base])?;
     git(&folder, &["clean", "-fdq"])?;
     Ok(shown)
-}
-
-pub fn own_pipeline(folder: &Path) -> bool {
-    folder.join(format!(".kanna/pipelines/{PIPELINE}.kojo")).is_file()
 }
 
 const DEFAULT_PIPELINE: &str = include_str!("merge_queue/pipeline.kojo");
@@ -1008,16 +1144,14 @@ mod tests {
 
     #[test]
     fn kanna_s_pipeline_merges_resolves_only_a_conflict_runs_merge_test_as_a_command_and_judges_only_a_failure() {
-        let dir = std::env::temp_dir().join(format!("kanna-merge-queue-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join(".kanna")).unwrap();
-        assert_eq!(pipeline_text(&dir, &dir), None, "no merge.test and no pipeline: nothing to test with");
-        fs::write(dir.join(".kanna/config.json"), r#"{"version": 1, "merge": {"test": "sh test.sh"}, "tasks": {"timeout": 60}}"#).unwrap();
-        let (text, shown) = pipeline_text(&dir, &dir).unwrap();
+        assert_eq!(pipeline_from(None, None), None, "no merge.test and no pipeline: nothing to test with");
+        assert_eq!(pipeline_from(None, Some(r#"{"version": 1, "tasks": {"timeout": 60}}"#)), None);
+        let config = r#"{"version": 1, "merge": {"test": "sh test.sh"}, "tasks": {"timeout": 60}}"#;
+        let (text, shown) = pipeline_from(None, Some(config)).unwrap();
         assert_eq!((text.as_str(), shown.as_str()), (DEFAULT_PIPELINE, "the default merge-queue.kojo"), "the default pipeline is a plain Kojo file, with nothing filled in");
         let pipeline = kanna_pipe::parse(&text).unwrap();
         assert_eq!(pipeline.start, "merge", "the merge is the pipeline's first stage");
-        assert_eq!(labels(&text), json!({ "merge": "merging", "resolve": "resolving conflicts", "test": "testing", "judge": "judging a failure" }), "the pipeline names what each stage shows while it runs");
+        assert_eq!(labels(&text), json!({ "merge": "merging", "resolve": "resolving conflicts", "test": "testing", "judge": "judging a failure", "settle": "narrowing" }), "the pipeline names what each stage shows while it runs");
         let merge = pipeline.stage("merge").unwrap();
         assert!(matches!(&merge.kind, kanna_pipe::Kind::Run { command } if command == MERGE_COMMAND), "{text}");
         let resolve = pipeline.stage("resolve").unwrap();
@@ -1031,12 +1165,13 @@ mod tests {
         let judge = pipeline.stage("judge").unwrap();
         assert!(judge.agent().is_some_and(|a| a.verdict && a.agent == kanna_pipe::REPO_AGENT), "{text}");
         assert_eq!((judge.prompt(), judge.within), (Some(PROMPT), None));
-        assert_eq!(pipeline.max_sessions(&kanna_pipe::Sizes::new()), 2, "at most a resolver and a judge an entry");
+        assert_eq!(pipeline.max_sessions(&kanna_pipe::Sizes::new()), 54, "at most a resolver for each of 8 entries and a judge, for the first candidate and each of the loop's 5 more");
         let fresh = || runs::Doc { taken: vec![0; pipeline.arrows.len()], ..runs::Doc::default() };
         let to = |name: &str| runs::Next::Stage { name: name.into(), reset: false };
         let mut doc = fresh();
         assert_eq!(runs::decide(&pipeline, &mut doc, "merge", Some(kanna_pipe::Verdict::Pass), Some(vec![])), to("test"), "a clean merge goes straight to the tests, with no resolver");
-        assert_eq!(runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Pass), Some(vec![])), runs::Next::Done, "a pass lands with no agent");
+        assert_eq!(runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Pass), Some(vec![])), to("settle"), "a pass goes to settle with no agent");
+        assert_eq!(runs::decide(&pipeline, &mut doc, "settle", Some(kanna_pipe::Verdict::Pass), None), runs::Next::Done, "and a settled batch is done");
         let mut doc = fresh();
         assert_eq!(runs::decide(&pipeline, &mut doc, "merge", Some(kanna_pipe::Verdict::Fail), Some(vec!["CONFLICT (content): Merge conflict in shared.txt".into()])), to("resolve"), "a conflict goes to the resolver");
         assert_eq!(runs::decide(&pipeline, &mut doc, "resolve", Some(kanna_pipe::Verdict::Pass), None), to("test"), "and its resolution is tested");
@@ -1046,14 +1181,53 @@ mod tests {
         let mut doc = fresh();
         runs::decide(&pipeline, &mut doc, "merge", Some(kanna_pipe::Verdict::Pass), None);
         assert_eq!(runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Fail), Some(vec!["FAILED a".into()])), to("judge"));
-        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Pass), None), runs::Next::Done);
+        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Pass), None), to("settle"));
         let mut doc = fresh();
         runs::decide(&pipeline, &mut doc, "test", Some(kanna_pipe::Verdict::Fail), None);
-        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Fail), None), runs::Next::Stuck);
+        assert_eq!(runs::decide(&pipeline, &mut doc, "judge", Some(kanna_pipe::Verdict::Fail), None), to("settle"), "the judge's fail goes to settle too");
+        assert_eq!(runs::decide(&pipeline, &mut doc, "settle", Some(kanna_pipe::Verdict::Fail), None), to("merge"), "an unsettled batch merges its next candidate");
         assert!(runs::ends_owned(true, Some("timed out")) && !runs::ends_owned(false, Some("timed out")) && !runs::ends_owned(true, None), "a queue run's stage that times out ends the entry, with no judge");
-        fs::create_dir_all(dir.join(".kanna/pipelines")).unwrap();
-        fs::write(dir.join(".kanna/pipelines/merge-queue.kojo"), "check = run true\ncheck -[pass]-> done\n").unwrap();
-        assert!(pipeline_text(&dir, &dir).unwrap().0.starts_with("check = run true"), "the repo's own pipeline wins");
+        assert!(pipeline_from(Some("check = run true\ncheck -[pass]-> done\n".into()), Some(config)).unwrap().0.starts_with("check = run true"), "the repo's own pipeline wins");
+    }
+
+    #[test]
+    fn the_pipeline_is_the_merge_s_main_s_unless_the_branch_changes_it() {
+        let dir = std::env::temp_dir().join(format!("kanna-merged-pipeline-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let sh = |script: &str| {
+            let out = std::process::Command::new("/bin/sh").arg("-c").arg(script).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let p = PIPELINE_FILE;
+        sh("git init -q -b main && git config user.name e && git config user.email e@e && echo x >x && git add . && git commit -q -m first");
+        sh("git checkout -q -b old && echo old >old && git add . && git commit -q -m old");
+        sh(&format!("git checkout -q -b adds main && mkdir -p .kanna/pipelines && echo 'mine = run true' >{p} && git add . && git commit -q -m adds"));
+        sh("git checkout -q -b configures main && mkdir -p .kanna && echo '{\"merge\": {\"test\": \"sh t.sh\"}}' >.kanna/config.json && git add . && git commit -q -m configures");
+        sh("git checkout -q main && git branch untested");
+        sh(&format!("mkdir -p .kanna/pipelines .kanna/prompts && echo 'main = run true' >{p} && echo judge >.kanna/prompts/merge-judge.md && git add . && git commit -q -m pipeline"));
+        sh(&format!("git checkout -q -b edits main && echo 'edited = run true' >{p} && git commit -q -am edits"));
+        sh(&format!("git checkout -q -b drops main && git rm -q {p} && git commit -q -m drops && git checkout -q main"));
+        let merging = |branch: &str| Merging::of(&dir, "main", &git(&dir, &["rev-parse", branch]).unwrap()).unwrap();
+
+        let old = merging("old");
+        assert!(old.has_tests(), "a branch made before main had its pipeline merges into a tree that has it");
+        assert_eq!(old.pipeline().unwrap().0, "main = run true\n", "main's pipeline runs on it");
+        assert_eq!(old.prompts().get("merge-judge").map(String::as_str), Some("judge\n"), "and main's prompts");
+        assert_eq!(merging("edits").pipeline().unwrap().0, "edited = run true\n", "a branch that edits the pipeline runs its own");
+        let adds = merging("adds");
+        assert_eq!(adds.merged.conflicts, vec![p.to_string()], "it added one before main did");
+        assert_eq!(adds.pipeline().unwrap().0, "mine = run true\n", "a pipeline that conflicts is the branch's, not one with markers in it");
+        assert!(!merging("drops").has_tests(), "a branch that removes the pipeline leaves the merge with none");
+        assert_eq!(merging("drops").pipeline(), None);
+        assert!(merging("configures").has_tests(), "merge.test in the merge counts too");
+        assert_eq!(merging("configures").merge_test().as_deref(), Some("sh t.sh"));
+
+        sh("git checkout -q untested");
+        let at = |branch: &str| git(&dir, &["rev-parse", branch]).unwrap();
+        assert!(!Merging::of(&dir, &at("untested"), &at("old")).unwrap().has_tests(), "a repo without tests has none on either side");
+        let checked = task_events::conflicts_all(&dir, &at("main"), &[at("old"), at("drops")]).unwrap();
+        assert_eq!(checked.iter().map(|m| m.tests).collect::<Vec<_>>(), vec![true, false], "the background check sees the same");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1069,6 +1243,19 @@ mod tests {
         fs::write(&mine, r#"{"version": 1, "tasks": {"agent": "my-wrapper --fast"}}"#).unwrap();
         assert_eq!(tasks::stage_agent_name(&[mine], kanna_pipe::REPO_AGENT), tasks::DEFAULT_AGENT, "a command isn't an agent a stage can name");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_default_pipeline_takes_a_batch_of_8_and_settles_a_failure_by_halves() {
+        let pipeline = kanna_pipe::parse(DEFAULT_PIPELINE).unwrap();
+        let prompts = BTreeMap::from([(PROMPT.to_string(), String::new()), (RESOLVE_PROMPT.to_string(), String::new())]);
+        let context = kanna_pipe::Context { prompts, name: Some(PIPELINE.to_string()), ..kanna_pipe::Context::default() };
+        assert_eq!(pipeline.check(&context), Ok(()));
+        assert_eq!(pipeline.batch.as_ref().map(|b| b.size), Some(8));
+        assert!(pipeline.settle().is_some_and(|s| matches!(s.kind, kanna_pipe::Kind::Settle { halves: true })));
+        assert_eq!(pipeline.stages.iter().filter(|s| s.each_entry).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["merge", "resolve"]);
+        let ours = kanna_pipe::parse(include_str!("../../../.kanna/pipelines/merge-queue.kojo")).unwrap();
+        assert_eq!(ours.check(&context), Ok(()), "this repo's own merge-queue.kojo");
     }
 
     #[test]
@@ -1334,6 +1521,43 @@ mod tests {
         let log = queue.log(&json!({ "queue": "queue-1" })).unwrap();
         let rule = "\u{2500}".repeat(8);
         assert_eq!(log["text"].as_str().unwrap(), format!("{rule} testing \u{b7} failed {rule}\nrunning tests\ntest broken_thing ... FAILED\x1b[0m\n\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_s_time_to_land_is_how_long_the_queue_took_to_move_main_not_zero() {
+        let (queue, dir) = judging("time-to-land", false);
+        let repo = PathBuf::from(&state(&queue).repo);
+        let started = crate::stats::now() - 1500.0;
+        let then = format!("@{} +0000", started as i64);
+        let g = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&repo).args(["-c", "user.email=e@e", "-c", "user.name=e"]).args(args).env("GIT_AUTHOR_DATE", &then).env("GIT_COMMITTER_DATE", &then).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        g(&["init", "-q", "-b", "main"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let base = g(&["rev-parse", "HEAD"]);
+        g(&["checkout", "-qb", "a"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "work"]);
+        let head = g(&["rev-parse", "HEAD"]);
+        g(&["checkout", "-qb", "queue/task-1-1", "main"]);
+        g(&["merge", "-q", "--no-ff", "-m", "Merge branch 'a': A", "a"]);
+        let merge = g(&["rev-parse", "HEAD"]);
+        g(&["checkout", "-q", "main"]);
+        queue.db.run(&format!("update runs set started_at = {started}, ended_at = {}, state = 'done', outcome = 'handed back' where id = 'run-1'", started + 1400.0));
+        let mut row = state(&queue);
+        row.state = "landing".into();
+        row.head = head;
+        patch(&mut row.doc, json!({ "base": base, "tested": merge, "merge": merge }));
+        queue.save(&row);
+        queue.land("queue-1");
+        let landed = state(&queue);
+        assert_eq!(landed.state, "landed", "{:?}", landed.doc);
+        let run = queue.db.runs(None).unwrap().remove(0);
+        assert_eq!((&run.doc["landing"], &run.doc["landedBy"], run.doc["landedAt"].as_f64()), (&json!(merge), &json!("queue"), landed.ended_at));
+        let took = crate::pipelines::numbers(&run, &[], &[], 1, crate::stats::now()).to_land.unwrap();
+        assert!((1500.0..1560.0).contains(&took), "the merge commit was written as the run started, and main moved 1500s later: {took}");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -48,6 +48,17 @@ pub extern "C" fn kanna_machines_client(key_path: *const c_char) -> *mut c_char 
 }
 
 #[no_mangle]
+pub extern "C" fn kanna_machines_claim(device: *const c_char) -> *mut c_char {
+    let machines = match machines() {
+        Ok(machines) => machines,
+        Err(error) => return give(error),
+    };
+    let Some(device) = text(device).filter(|d| kanna_net::is_key(d)) else { return give(failure("bad_request", "no device key")) };
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    give(machines.client.claim(&device, time))
+}
+
+#[no_mangle]
 pub extern "C" fn kanna_machines_link(request: *const c_char) -> *mut c_char {
     let request: Value = match text(request).map(|t| serde_json::from_str(&t)) {
         Some(Ok(request)) => request,

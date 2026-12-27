@@ -245,6 +245,7 @@ final class TabDrag {
         move(end)
         motion.stop()
         morphing = nil
+        for controller in app.controllers.values { controller.tabBar.edgeScroll(at: nil) }
         if let (controller, gap) = over {
             if controller === source && gap == origin {
                 home()
@@ -275,6 +276,15 @@ final class TabDrag {
             } else {
                 controller.tabBar.clearGap(owner: owner, animated: !still)
             }
+            if controller === over?.controller {
+                let bar = controller.tabBar
+                bar.edgeScroll(at: bar.convert(controller.window.convertPoint(fromScreen: cursor), from: nil).x) { [weak self] in
+                    guard let self else { return }
+                    move(cursor)
+                }
+            } else {
+                controller.tabBar.edgeScroll(at: nil)
+            }
         }
     }
 
@@ -283,7 +293,7 @@ final class TabDrag {
             let w = size.width * Self.scale, h = size.height * Self.scale
             return NSRect(x: point.x - 40 * Self.scale, y: point.y + 12 * Self.scale - h, width: w, height: h)
         }
-        let bar = controller.tabBar, span = bar.tabsSpan(hiding: tab)
+        let bar = controller.tabBar, span = bar.tabsSpan(hiding: tab, width: width)
         let inBar = bar.convert(controller.window.convertPoint(fromScreen: point), from: nil)
         let x = min(max(inBar.x - grab, span.lowerBound), span.upperBound)
         return slot(in: controller, NSRect(x: x, y: 0, width: width, height: TabBar.height))
@@ -308,6 +318,7 @@ final class TabDrag {
     private func home() {
         over = (source, origin)
         showGaps()
+        source.tabBar.edgeScroll(at: nil)
         ghost.setPreview(false, still: still)
         settle(in: source, gap: origin)
     }
@@ -350,7 +361,10 @@ final class TabDrag {
 
     private func finish() {
         motion.stop()
-        for controller in app.controllers.values { controller.tabBar.clearGap(owner: owner, animated: false) }
+        for controller in app.controllers.values {
+            controller.tabBar.edgeScroll(at: nil)
+            controller.tabBar.clearGap(owner: owner, animated: false)
+        }
         ghost.close()
     }
 

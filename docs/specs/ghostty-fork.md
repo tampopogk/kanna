@@ -57,3 +57,4 @@ Fixes to Ghostty's own code that `kanna4` carries ahead of upstream. Each is a c
 | Commit on `kanna4` | Fixes | Upstream | Spec |
 |---|---|---|---|
 | 7d7b0b79b | renderer: preedit ending on the left half of a wide character walked past a run's shaped cells (`index out of bounds` in `rebuildRow`) | not fixed in `main` a3d8530d2; no PR yet | [terminal preedit](terminal-preedit.md) |
+| f8d6d9d40 | font: a CJK fallback (Han, kana, CJK punctuation, fullwidth forms) is chosen by the user's languages (`CTFontCreateForString`) and never taken from a fallback face a symbol loaded, which drew kanji in a Korean or Chinese font with Japanese first | not fixed in `main`; no PR yet | [terminal](terminal.md#4-the-apps-terminal-views) |

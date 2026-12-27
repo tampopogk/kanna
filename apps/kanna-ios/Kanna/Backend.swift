@@ -18,6 +18,11 @@ struct Doc: Codable, Equatable {
     var round: String?
     var title: String?
     var about: String?
+    var questions: [DialogQuestion]?
+    var state: String?
+    var by: String?
+    var answers: [[String]]?
+    var ended: Double?
 }
 
 struct Item: Codable, Equatable {
@@ -28,6 +33,7 @@ struct Item: Codable, Equatable {
     var read: Double?
     var doc: Doc
     var machine: String?
+    var waits: String?
 }
 
 struct Page: Codable {
@@ -70,6 +76,7 @@ struct Paired: Codable {
     var good: String?
     var known: [Reach]?
     var relay: String?
+    var cloud: Bool?
 }
 
 struct MachineInfo: Codable, Equatable, Identifiable {
@@ -89,6 +96,17 @@ struct MachineInfo: Codable, Equatable, Identifiable {
     var ms: Double?
     var since: Double?
     var seen: Double?
+}
+
+struct Busy: Codable, Equatable {
+    var repo: String
+    var machine: String
+    var working: Int
+    var needs: Int
+}
+
+struct BusyPage: Codable, Equatable {
+    var projects: [Busy]
 }
 
 struct MachinesPage: Codable, Equatable {
@@ -175,6 +193,15 @@ struct ShelfTask: Codable, Equatable {
     var after: [Named]?
     var message: String?
     var unreachable: Bool?
+    var queue: QueueSpot?
+    var failed: String?
+}
+
+struct QueueSpot: Codable, Equatable {
+    var stage: String
+    var position: Int?
+    var after: String?
+    var why: String?
 }
 
 struct Desk: Codable, Equatable, Identifiable {
@@ -187,6 +214,7 @@ struct ShelfPage: Codable, Equatable {
     var tasks: [ShelfTask]
     var desks: [Desk]
     var done: [String]
+    var landed: [String]?
 }
 
 struct ThreadLine: Codable, Equatable {
@@ -196,6 +224,7 @@ struct ThreadLine: Codable, Equatable {
     var text: String
     var read: Double?
     var client: String?
+    var waits: String?
 }
 
 struct Said: Codable, Equatable {
@@ -239,6 +268,8 @@ protocol Backend: AnyObject {
     var phoneName: String { get }
     var paired: Paired? { get }
     func pair(scanned: String) async throws -> Paired
+    func adopt(_ machine: Paired)
+    func leave()
     func connect(to machine: Reach?) async throws -> Hello
     func networkChanged()
     func askLocalNetwork()
@@ -247,16 +278,19 @@ protocol Backend: AnyObject {
     func read(repo: String, after: Int) async throws -> Page
     func send(repo: String, id: String, text: String) async throws -> Item
     func choose(repo: String, id: String, seq: Int, choice: String) async throws -> Item
+    func answer(repo: String, id: String, seq: Int, answers: [DialogAnswer]) async throws -> Item
     func tasks(repo: String) async throws -> ShelfPage
     func task(_ id: String) async throws -> TaskPage
     func tell(task: String, id: String, text: String) async throws
     func choose(task: String, id: String, seq: Int, choice: String) async throws
+    func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws
     func pick(task: String, desk: String, room: String?) async throws
     func quizMap(repo: String) async throws -> MapPage
     func quizRounds(repo: String) async throws -> RoundsPage
     func quizAnswer(round: String, n: Int, pick: Int, again: String?) async throws
     func quizAhead(repo: String, about: String?, again: Bool) async throws
     func machines(repo: String) async throws -> MachinesPage
+    func busy() async throws -> BusyPage
     func stats(repo: String) async throws -> StatsPage
     func move(repo: String, machine: String) async throws -> Moved
     func close()

@@ -48,7 +48,6 @@ final class Links: TerminalLink {
     private var dials: [String: Dial] = [:]
     private(set) var ports: [String: [Int: Int]] = [:]
     private(set) var peers: [JSON] = []
-    private(set) var vms: [JSON] = []
     private(set) var phones: [JSON] = []
     private(set) var name: String?
     var configure: ((DaemonLink) -> Void)?
@@ -58,11 +57,13 @@ final class Links: TerminalLink {
     private var cert: JSON?
     private var relayToken: JSON = .null
     private var certifying = false
+    private var claimed: Date?
     private var timer: Timer?
     private let keyPath: String?
     private let commands: Commands
 
     static let refreshInterval: TimeInterval = 10
+    static let claimInterval: TimeInterval = 3600
 
     init(local: DaemonLink, commands: Commands, keyPath: String?) {
         self.local = local
@@ -101,7 +102,7 @@ final class Links: TerminalLink {
     }
 
     func path(of machine: String) -> JSON {
-        guard let key = (peers + vms).first(where: { $0["name"]?.string == machine })?["key"]?.string, appKey != nil else { return .null }
+        guard let key = peers.first(where: { $0["name"]?.string == machine })?["key"]?.string, appKey != nil else { return .null }
         return Self.call { kanna_machines_path(key) }
     }
 
@@ -123,7 +124,6 @@ final class Links: TerminalLink {
         guard status["ok"]?.bool == true else { return }
         name = status["name"]?.string
         peers = (status["peers"]?.array ?? []).filter { $0["me"]?.bool != true }
-        vms = status["cloud"]?.array ?? []
         phones = status["phones"]?.array ?? []
         if status["relay_token"]?.bool == true {
             local.request("machine.relay_token", [:]) { [weak self] reply in
@@ -134,9 +134,9 @@ final class Links: TerminalLink {
         } else {
             relayToken = .null
         }
-        let wanted = status["paired"]?.bool == true && status["broken"] == .null ? peers.filter { peer in
+        let wanted = (status["paired"]?.bool == true || status["account"]?.string != nil) && status["broken"] == .null ? peers.filter { peer in
             peer["trusted"]?.bool == true && peer["revoked"]?.bool != true && peer["conflict"]?.bool != true && peer["name"]?.string != nil
-        } + vms : vms
+        } : []
         if !wanted.isEmpty, appKey == nil, let keyPath {
             appKey = Self.call { kanna_machines_client(keyPath) }["key"]?.string
         }
@@ -149,6 +149,13 @@ final class Links: TerminalLink {
                     self.cert = cert
                     refresh()
                 }
+            }
+        }
+        if let appKey, let device = status["key"]?.string, claimed.map({ Date().timeIntervalSince($0) >= Self.claimInterval }) ?? true {
+            claimed = Date()
+            let claim = Self.call { kanna_machines_claim(device) }
+            if claim["key"]?.string == appKey {
+                local.request("cloud", ["action": "app", "claim": claim])
             }
         }
         let nearby = Dictionary((status["nearby"]?.array ?? []).compactMap { n in n["key"]?.string.map { ($0, n["addrs"]?.array ?? []) } }, uniquingKeysWith: { a, _ in a })

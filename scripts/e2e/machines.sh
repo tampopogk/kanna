@@ -6,121 +6,6 @@ machine_vm() {
   check test "$(machines links.0.machine) $(machines links.0.daemon.machine) $(machines links.0.path.path)" == "vm vm direct" || { raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
 }
 
-scenario cloud_task M4 1800
-cloud_task() {
-  local host="${KANNA_E2E_CLOUD_HOST:-jeremyhale@172.16.0.11}" tarball="${KANNA_E2E_CLOUD_TARBALL:-}"
-  ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" true </dev/null 2>/dev/null || { echo "(cloud_task skipped: can't reach $host)"; return 0; }
-  [[ -f "$tarball" ]] || { echo "(cloud_task skipped: KANNA_E2E_CLOUD_TARBALL names no Linux tarball of this build: scripts/build-linux.sh)"; return 0; }
-  [[ -x "$rust_dir/kanna-cloud" ]] || { echo "(cloud_task skipped: no $rust_dir/kanna-cloud: scripts/build.sh)"; return 0; }
-  export KANNA_MACHINE_MDNS=0 KANNA_MACHINE_PORT=0
-  export KANNA_CLOUD_RECORDS="$KANNA_STATE_DIR/kanna-cloud/vms"
-  trap 'cloud_release; stop_instances; stop_agents; stop_jobs' EXIT
-  cloud_task_run "$host" "$tarball"
-}
-
-cloud_release() {
-  local left; left="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(" ".join(v["instance"] for v in json.load(sys.stdin)["vms"]))')"
-  for vm in $left; do "$rust_dir/kanna-cloud" release "$vm" --yes >/dev/null 2>&1 || echo "cloud_task: couldn't release $vm"; done
-  [[ -f "$KANNA_STATE_DIR/kanna-cloud/relay.pid" ]] && kill "$(cat "$KANNA_STATE_DIR/kanna-cloud/relay.pid")" 2>/dev/null
-  return 0
-}
-
-cloud_task_run() {
-  local host="$1" tarball="$2"
-  desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
-  "$rust_dir/kanna-cloud" setup-host "$host" >>"$out/cloud-setup.log" 2>&1 </dev/null || { echo "cloud_task: setup-host failed"; return 1; }
-  local cloud="$KANNA_STATE_DIR/kanna-cloud/kanna-cloud"
-  mkdir -p "${cloud%/*}"
-  cat >"$cloud" <<PY
-#!/usr/bin/env python3
-import json, os, subprocess, sys
-real, tool, here = "$rust_dir/kanna-cloud", "$mock_agent", "${cloud%/*}"
-if sys.argv[1] != "provision":
-    os.execv(real, [real] + sys.argv[1:])
-made = subprocess.run([real] + sys.argv[1:] + ["--tool", tool], stdout=subprocess.PIPE, text=True)
-if made.returncode:
-    sys.exit(made.returncode)
-record = json.loads(made.stdout.strip().splitlines()[-1])
-address, port = record["addrs"][0].rsplit(":", 1)
-relay = subprocess.Popen([sys.executable, "$repo_root/tools/udp-relay", "0", address, port, "--via", "$host"], stdout=subprocess.PIPE, text=True, start_new_session=True)
-open(here + "/relay.pid", "w").write(str(relay.pid))
-record["addrs"] = ["127.0.0.1:" + relay.stdout.readline().strip()]
-print(json.dumps(record))
-PY
-  chmod +x "$cloud"
-  python3 - "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$cloud" "$host" "$("$rust_dir/kanna-cloud" key)" "$tarball" <<'PY' || return 1
-import json, sys
-path, command, host, key, tarball = sys.argv[1:]
-config = json.load(open(path))
-config["cloud"] = {"command": command, "host": host, "key": key, "tarball": tarball, "agents": "none"}
-json.dump(config, open(path, "w"))
-PY
-  start_daemon || return 1
-  start_app || return 1
-  kanna machine name mbp >/dev/null || return 1
-  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/notes"
-  mkdir -p "$repo" && git -C "$repo" init -q -b main && git -C "$repo" config user.email e@e && git -C "$repo" config user.name Cloud
-  echo notes >"$repo/notes.txt"
-  git -C "$repo" add -A && git -C "$repo" commit -q -m first && git -C "$repo" remote add origin https://example.com/team/notes.git || return 1
-  repo="$(cd "$repo" && pwd -P)"
-  local opened; opened="$(cd / && kanna "$repo")" || { echo "cloud_task: no Desk: $opened"; return 1; }
-  local task; task="$(cd "$repo" && kanna task new "Cloud work" "work 1" --cloud --json | field task.id)" || { echo "cloud_task line $LINENO"; return 1; }
-  [[ "$task" == task-* ]] || { echo "cloud_task: no task: $task"; return 1; }
-  local started=$SECONDS
-  check wait_for 1200 eval 'kanna machine --json | field cloud.0.name | grep -q cloud- || grep -q "$task didn.t start on the cloud" "$out/daemon.log"' || { echo "cloud_task: no VM was vouched for"; tail -20 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; kanna task list --json; return 1; }
-  ! grep -q "$task didn.t start on the cloud" "$out/daemon.log" || { echo "cloud_task: the provision failed"; grep "$task didn.t start on the cloud" "$out/daemon.log"; tail -30 "$KANNA_STATE_DIR/transfers/$task.cloud.log"; return 1; }
-  local machine; machine="$(kanna machine --json | field cloud.0.name)"
-  echo "cloud_task: the VM was ready in $((SECONDS - started))s"
-  check test "$(kanna machine --json | field paired)" == False || { echo "cloud_task: the VM joined the machines"; return 1; }
-  vm_log() {
-    echo "--- the provision's log"
-    tail -15 "$KANNA_STATE_DIR/transfers/$task.cloud.log"
-    local name; name="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(" ".join(v["instance"] for v in json.load(sys.stdin)["vms"][:1]))')"
-    [[ -n "$name" ]] || { echo "--- no VM left to read"; return 0; }
-    echo "--- $name's own log"
-    ssh -o BatchMode=yes "$host" -- "sudo incus exec $name -- journalctl _UID=1000 -n 40 --no-pager" </dev/null
-  }
-  check wait_for 60 eval 'kanna --host "$machine" task list --all --json | grep -q "$task"' || { echo "cloud_task: the task never reached its VM"; kanna machine --json; tail -30 "$out/daemon.log"; vm_log; return 1; }
-  linked() { raw '{"id":1,"cmd":"debug.machines"}' | python3 -c 'import json, sys
-sys.exit(0 if any(l.get("machine") == sys.argv[1] and l.get("attached") for l in json.load(sys.stdin)["links"]) else 1)' "$machine"; }
-  check wait_for 30 linked || { echo "cloud_task: the app didn't link to the VM"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
-  kanna task pick "$task" >/dev/null || { echo "cloud_task: pick"; return 1; }
-  local agent
-  check wait_for 30 eval 'agent="$(desk tasks.0.task)"; [[ "$agent" == term-*@$machine ]]' || { echo "cloud_task: the task isn't on the Desk"; desk tasks; return 1; }
-  check test "$(desk places.0)" == "cloud · Direct · LAN" || { echo "cloud_task: where the task says it is"; desk places; return 1; }
-  raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent"'","window":"d1"}}' >/dev/null
-  check wait_for 10 eval '[[ "$(desk window.dock.pane)" == "$agent" ]]' || { echo "cloud_task: the task didn't dock"; return 1; }
-  check wait_for 20 eval 'kanna --host "$machine" read "${agent%@*}" | grep -q mock-agent' || { echo "cloud_task: the agent isn't the mock"; kanna --host "$machine" read "${agent%@*}"; return 1; }
-  kanna --host "$machine" send "${agent%@*}" 'typed from the mac
-' >/dev/null || { echo "cloud_task line $LINENO"; return 1; }
-  check wait_for 10 eval 'raw "{\"id\":1,\"cmd\":\"debug.text\",\"args\":{\"pane\":\"$agent\"}}" | field text | grep -q "typed from the mac"' || { echo "cloud_task: the app's view of the agent didn't read back"; raw "{\"id\":1,\"cmd\":\"debug.text\",\"args\":{\"pane\":\"$agent\"}}"; return 1; }
-  sleep 0.5; snap d1 cloud_task >/dev/null
-
-  local instance; instance="$("$rust_dir/kanna-cloud" list --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["vms"][0]["instance"])')"
-  local worktree="/home/kanna/.kanna-v4/repos/team/notes/.kanna-worktrees/$task"
-  vm_shell() { ssh -o BatchMode=yes "$host" -- "sudo incus exec $instance --user 1000 --group 1000 --cwd $worktree --env HOME=/home/kanna --env PATH=/home/kanna/.local/bin:/usr/local/bin:/usr/bin:/bin --env KANNA_SOCKET=/home/kanna/.local/share/kanna-prod/kanna.sock -- bash -c '$1'" </dev/null; }
-  vm_shell 'test -z "$(git config --global --get-regexp credential)" && ! test -e ~/.git-credentials && ! test -e ~/.ssh/id_ed25519' || { echo "cloud_task: the VM holds a git credential"; return 1; }
-  vm_shell 'echo cloud-change >cloud.txt' || { echo "cloud_task line $LINENO"; return 1; }
-  local diff; diff="$(vm_shell "KANNA_TERMINAL=${agent%@*} kanna open diff --tab --name cloud-diff --json" | field pane.id)@$machine"
-  diffpane() { raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}" | field "$1"; }
-  check wait_for 15 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' || { echo "cloud_task: the app doesn't show the VM's diff"; raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"$diff\"}}"; vm_shell 'git status --short'; echo "--- the VM's diffs"; vm_shell 'kanna raw "{\"cmd\":\"diffs\"}"'; wait_for 30 eval '[[ "$(diffpane files)" == *cloud.txt* ]]' && echo "--- it showed 30s later" || echo "--- not shown 30s later either"; vm_log; return 1; }
-  (cd "$repo" && kanna task send "$task" "a word from the Mac") >/dev/null || { echo "cloud_task: a message to the task"; return 1; }
-  check wait_for 10 eval 'kanna --host "$machine" task messages --json | grep -q "a word from the Mac"' || { echo "cloud_task: the message didn't reach the VM"; return 1; }
-  vm_shell "KANNA_TERMINAL=${agent%@*} kanna task send planner \"a word from the cloud\"" >/dev/null || { echo "cloud_task: a message from the task"; return 1; }
-  check wait_for 10 eval 'kanna task messages --json | grep -q "a word from the cloud"' || { echo "cloud_task: the message didn't reach the Mac"; return 1; }
-
-  local done; done="$(kanna task done "$task" --json)" || { echo "cloud_task: done: $done"; return 1; }
-  local branch; branch="$(echo "$done" | field branch)"
-  check test "$(git -C "$repo" show "$branch:cloud.txt")" == cloud-change || { echo "cloud_task: the branch didn't come home: $done"; return 1; }
-  check test "$(git -C "$repo" branch --show-current)" == main || return 1
-  check wait_for 60 eval '[[ "$("$rust_dir/kanna-cloud" list --json)" == "{\"vms\":[]}" ]]' || { echo "cloud_task: the VM is still listed"; "$rust_dir/kanna-cloud" list; return 1; }
-  ssh -o BatchMode=yes "$host" -- "sudo incus list -c n -f csv" </dev/null | grep -qx "$instance" && { echo "cloud_task: $instance is still on the host"; return 1; }
-  ssh -o BatchMode=yes "$host" -- "sudo incus network forward show kcloud0 \$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')" </dev/null | grep -q "$instance" && { echo "cloud_task: a door to $instance is left"; return 1; }
-  check wait_for 15 eval '[[ "$(kanna machine --json | field cloud)" == "[]" ]]' || { echo "cloud_task: the voucher wasn't withdrawn"; kanna machine --json; return 1; }
-  check wait_for 15 eval '! raw "{\"id\":1,\"cmd\":\"debug.machines\"}" | grep -q "$machine"' || { echo "cloud_task: the app kept its link to a VM that's gone"; return 1; }
-  stop_app
-}
-
 scenario machine_two_apps M4
 machine_two_apps() {
   local vm vm_pid vm_app
@@ -449,7 +334,7 @@ machine_remote_messages() {
   check wait_for 15 heard "peer: \[message from planner\] from the planner on this Mac" || { echo "machine_remote_messages: vm's agent didn't read the planner's message"; vmk read "$pane"; vmk task messages "$task"; return 1; }
 
   sent="$(cd "$repo" && KANNA_TERMINAL="$aterm" kanna task send "$short" "from a prompting task" 2>&1)" || { echo "machine_remote_messages: a prompting task's message to vm: $sent"; return 1; }
-  [[ "$sent" == *"warning: Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass"* ]] || { echo "machine_remote_messages: the sender wasn't told vm's Claude holds it: $sent"; return 1; }
+  [[ "$sent" == "held: Claude holds it for your approval in its terminal: its sender runs prompting and this Claude runs bypass" ]] || { echo "machine_remote_messages: the sender wasn't told vm's Claude holds it: $sent"; return 1; }
   check wait_for 15 heard "held peer message" || { echo "machine_remote_messages: vm's Claude didn't hold the prompting task's message"; vmk read "$pane"; return 1; }
   ! heard "peer: \[message from task-[0-9a-f]*[^]]*\] from a prompting task" || { echo "machine_remote_messages: vm's Claude read a message it should hold"; return 1; }
   local list; check wait_for 10 eval 'list="$(kanna task messages "$short")"; grep -q "held .*from a prompting task" <<<"$list"' || { echo "machine_remote_messages: task messages doesn't say it's held: $list"; return 1; }
@@ -637,6 +522,12 @@ print(len(v) if isinstance(v, list) else v)' "$1" "$2"; }
   ! rv screenshot spec -o "$vm/spec.png" >/dev/null 2>&1 || { echo "machine_remote_files: a screenshot replaced a file without --force"; return 1; }
   md ',"follow":"other.md"' >/dev/null
   check wait_for 5 eval '[[ "$(md | field name)" == docs/other.md ]] && md | field text | grep -q "Another doc"' || { echo "machine_remote_files: following a link in vm's doc"; md | field name; return 1; }
+  printf '<title>Page</title><p>PAGE ON VM</p>\n' >"$worktree/docs/page.html"
+  md ',"follow":"page.html"' >/dev/null
+  page() { raw "{\"id\":1,\"cmd\":\"debug.web\",\"args\":{\"pane\":\"$spec\"}}"; }
+  check wait_for 10 eval 'page | field text | grep -q "PAGE ON VM"' || { echo "machine_remote_files: a link to vm's page didn't show it in the doc's pane"; page; return 1; }
+  rv navigate spec --back >/dev/null || { echo "machine_remote_files line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(md | field name)" == docs/other.md ]]' || { echo "machine_remote_files: back from vm's page didn't show the doc"; return 1; }
 
   local diffed; diffed="$(rv open md docs/spec.md --diff main --tab --name spec-diff --json | field pane.id)@vm" || { echo "machine_remote_files line $LINENO"; return 1; }
   check wait_for 10 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"debug.md\",\"args\":{\"pane\":\"$diffed\"}}" | field changes)" == 1 ]]' || { echo "machine_remote_files: vm's doc against main"; raw "{\"id\":1,\"cmd\":\"debug.md\",\"args\":{\"pane\":\"$diffed\"}}"; return 1; }
@@ -839,4 +730,60 @@ WANT
   raw '{"id":1,"cmd":"debug.click","args":{"deskView":"d1"}}' >/dev/null
   local hidden; hidden="$(cd "$rwork" && rk screenshot spec-remote -o "$vm/hidden.png" --json 2>&1)"
   [[ "$(field hidden <<<"$hidden")" == True && "$(head -c 4 "$vm/hidden.png" | tail -c 3)" == PNG ]] || { echo "remote_workspace: a parked pane wasn't drawn off screen: $hidden"; return 1; }
+}
+
+scenario planner_moves M4
+planner_moves() {
+  local claude="${KANNA_E2E_CLAUDE:-$(command -v claude)}" codex="${KANNA_E2E_CODEX:-$(command -v codex)}"
+  [[ -x "$claude" ]] || { echo "planner_moves: claude isn't installed (or set KANNA_E2E_CLAUDE)"; return 1; }
+  [[ -x "$codex" ]] || { echo "planner_moves: codex isn't installed (or set KANNA_E2E_CODEX)"; return 1; }
+  unset CODEX_HOME CLAUDE_CONFIG_DIR
+  local vm vm_pid agents="$KANNA_STATE_DIR/agents" harness="$repo_root/tools/agent-harness" vm_home agent real home side
+  vm_home="$(mktemp -d "$KANNA_STATE_DIR/vm-home.XXXX")" && mkdir -p "$agents" "$vm_home/.kanna-v4" && cp "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$vm_home/.kanna-v4/" || { echo "planner_moves line $LINENO"; return 1; }
+  vm_home="$(cd "$vm_home" && pwd -P)"
+  python3 -I "$harness/mock_server.py" --log "$agents/mock.jsonl" >"$agents/port" 2>"$agents/mock.log" &
+  check wait_for 10 eval '[[ -s "$agents/port" ]]' || { echo "planner_moves: the mock model didn't start"; return 1; }
+  for side in mbp vm; do
+    [[ $side == mbp ]] && home="$(cd "$KANNA_AGENTS_HOME" && pwd -P)" || home="$vm_home"
+    for agent in claude codex; do
+      [[ $agent == claude ]] && real="$claude" || real="$codex"
+      python3 -I "$harness/isolate.py" --agent $agent --real "$real" --home "$home" --port "$(cat "$agents/port")" --trust "$home/.kanna-v4/repos/team/claude-notes" --trust "$home/.kanna-v4/repos/team/codex-notes" --out "$agents/$side/$agent" || { echo "planner_moves line $LINENO"; return 1; }
+    done
+  done
+  export KANNA_PLANNING_AGENTS="$agents/mbp/claude $agents/mbp/codex"
+  machine_paired_vm planner_moves "$vm_home" "$agents/vm/claude $agents/vm/codex" || return 1
+  asked() { python3 -c 'import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1])]
+print(sum(1 for l in lines if l.get("turn") and l["path"].startswith(sys.argv[2]) and sys.argv[3] in l["prompt"] and all(any(w in h for h in l["history"]) for w in sys.argv[4:])))' "$agents/mock.jsonl" "$@"; }
+  lead() { python3 -c 'import json, sys
+reply = json.load(sys.stdin)
+planners = [w["dock"]["pane"] for w in reply["workspaces"] if "planner" in w["where"]]
+print(next((p["id"] + " " + (p.get("status") or "none") for p in reply["panes"] if p["id"] in planners and p["cwd"] == sys.argv[1]), " none"))' "$1"; }
+  here_lead() { raw '{"id":1,"cmd":"list","args":{}}' | lead "$here"; }
+  there_lead() { vraw '{"id":1,"cmd":"list","args":{}}' | lead "$there"; }
+  local role="You are the Kanna planning agent." here there path pane state said
+  for agent in claude codex; do
+    [[ $agent == claude ]] && path=/v1/messages || path=/v1/responses
+    here="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/$agent-notes" there="$vm_home/.kanna-v4/repos/team/$agent-notes"
+    mkdir -p "$here/.kanna" && git -C "$here" init -q -b main && printf '{"version": 1, "planning": {"agent": "%s"}}\n' "$agent" >"$here/.kanna/config.json" && git -C "$here" add -A && git -C "$here" -c user.email=e@e -c user.name=e commit -q -m first && git -C "$here" remote add origin "https://example.com/team/$agent-notes.git" || { echo "planner_moves line $LINENO"; return 1; }
+    here="$(cd "$here" && pwd -P)"
+    raw "{\"id\":1,\"cmd\":\"tasks\",\"args\":{\"action\":\"plan\",\"app\":\"daemon\",\"folder\":\"$here\",\"script\":\"${bin%/Helpers}/Resources/planner.sh\"}}" >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 60 eval '[[ "$(asked "$path" "$role")" == 1 ]]' || { echo "planner_moves: $agent wasn't told it's the planning agent"; read -r pane state <<<"$(here_lead)"; kanna read "$pane"; return 1; }
+    check wait_for 30 eval '[[ "$(here_lead)" == *" idle" ]]' || { echo "planner_moves: $agent isn't idle: $(here_lead)"; return 1; }
+    read -r pane state <<<"$(here_lead)"
+    kanna send "$pane" "NOTE_HERE $agent" >/dev/null && check wait_for 60 eval '[[ "$(asked "$path" "NOTE_HERE $agent" "$role")" -ge 1 ]]' || { echo "planner_moves: $agent didn't take the note"; kanna read "$pane"; return 1; }
+    sleep 3
+    said="$(KANNA_TERMINAL="$pane" kanna planner move vm)" && [[ "$said" == *"Moving to vm when this turn ends"*"clones it"* ]] || { echo "planner_moves: $agent: $said"; return 1; }
+    check wait_for 90 eval '[[ "$(asked "$path" "now, moved from mbp" "$role" "NOTE_HERE $agent")" == 1 ]]' || { echo "planner_moves: $agent on vm wasn't told it moved, in the same conversation"; tail -5 "$out/daemon.log" "$out/daemon-vm.log"; vmk read "$(there_lead | cut -d' ' -f1)"; return 1; }
+    check wait_for 30 eval '[[ "$(there_lead)" == *" idle" ]]' || { echo "planner_moves: $agent on vm isn't idle: $(there_lead)"; return 1; }
+    (cd "$here" && kanna task send planner "SENT_LATE $agent") >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 60 eval '[[ "$(asked "$path" "SENT_LATE $agent" "$role" "NOTE_HERE $agent")" -ge 1 ]]' || { echo "planner_moves: a message left on mbp didn't reach $agent on vm"; (cd "$here" && kanna task messages); return 1; }
+    check wait_for 30 eval '[[ "$(there_lead)" == *" idle" ]]' || { echo "planner_moves: $agent on vm isn't idle: $(there_lead)"; return 1; }
+    sleep 3
+    (cd "$here" && kanna planner move --back) >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 90 eval '[[ "$(asked "$path" "now, moved from vm" "$role" "NOTE_HERE $agent" "SENT_LATE $agent")" == 1 ]]' || { echo "planner_moves: $agent didn't come back with what was said on both"; tail -5 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+    [[ "$(asked "$path" "$role")" == 1 ]] || { echo "planner_moves: $agent was told it's the planner again"; return 1; }
+    check wait_for 20 eval '[[ "$(there_lead)" == " none" ]]' || { echo "planner_moves: a planner is still on vm: $(there_lead)"; return 1; }
+  done
+  stop_tied "$agents" "$KANNA_AGENTS_HOME/.codex" "$vm_home"
 }

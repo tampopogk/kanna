@@ -14,6 +14,15 @@ struct File {
     keys: Vec<String>,
     #[serde(default)]
     session: Option<String>,
+    #[serde(default)]
+    asking: Option<AskingFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskingFile {
+    stop: String,
+    resume: String,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +39,12 @@ pub struct Exit {
     pub shown: Regex,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asking {
+    Tell,
+    AsksAgain,
+}
+
 #[derive(Clone, Debug)]
 pub struct Quit {
     pub agent: String,
@@ -37,6 +52,7 @@ pub struct Quit {
     pub rest: Option<String>,
     pub keys: Vec<String>,
     pub session: Option<Regex>,
+    pub asking: Option<Asking>,
 }
 
 impl Quit {
@@ -47,7 +63,13 @@ impl Quit {
             return Err("session needs a group that captures the ID".into());
         }
         let exit = file.exit.map(|exit| Regex::new(&exit.shown).map(|shown| Exit { text: exit.text, shown }).map_err(|e| format!("exit: {e}"))).transpose()?;
-        Ok(Quit { agent: file.agent, exit, rest: file.rest, keys: file.keys, session })
+        let asking = file.asking.map(|asking| match (asking.stop.as_str(), asking.resume.as_str()) {
+            ("hang-up", "tell") => Ok(Asking::Tell),
+            ("hang-up", "asks again") => Ok(Asking::AsksAgain),
+            ("hang-up", other) => Err(format!("asking: resume is \"tell\" or \"asks again\", not \"{other}\"")),
+            (other, _) => Err(format!("asking: stop is \"hang-up\", not \"{other}\"")),
+        }).transpose()?;
+        Ok(Quit { agent: file.agent, exit, rest: file.rest, keys: file.keys, session, asking })
     }
 
     pub fn of(agent: &str) -> Option<Quit> {
@@ -74,6 +96,16 @@ mod tests {
             assert_eq!(quit.rest.as_deref(), Some("esc"), "{name} rests with esc");
             assert!(crate::program::known_agents().contains(&name), "{name} isn't an agent Kanna knows");
         }
+    }
+
+    #[test]
+    fn claude_and_codex_are_hung_up_while_they_ask_and_only_claude_is_told() {
+        assert_eq!(Quit::of("claude").unwrap().asking, Some(Asking::Tell));
+        assert_eq!(Quit::of("codex").unwrap().asking, Some(Asking::AsksAgain));
+        assert_eq!(Quit::of("opencode").unwrap().asking, None, "not measured, so not stopped while it asks");
+        assert_eq!(Quit::of("antigravity").unwrap().asking, None);
+        assert!(Quit::parse(r#"{"agent": "x", "keys": [], "asking": {"stop": "esc", "resume": "tell"}}"#).is_err());
+        assert!(Quit::parse(r#"{"agent": "x", "keys": [], "asking": {"stop": "hang-up", "resume": "maybe"}}"#).is_err());
     }
 
     #[test]

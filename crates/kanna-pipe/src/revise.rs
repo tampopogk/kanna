@@ -90,6 +90,7 @@ pub fn emitted(current: &Pipeline, emitter: &str, block: &str, context: &Context
                 added.push((raw[found.line - 1].trim().to_string(), Origin::New));
             }
             Line::Budget(found) => errors.push(Error::new(found.line, Rule::Emits, "a kojo block can't change the budget")),
+            Line::Batch(found) => errors.push(Error::new(found.line, Rule::Emits, "a kojo block can't change the batch")),
             Line::Flow(_, arrows) => {
                 for arrow in arrows {
                     let group = if arrow.from == emitter { &mut ahead } else { &mut after };

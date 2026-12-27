@@ -1,6 +1,6 @@
 # Kanna on the Phone
 
-**Status:** slices 1 to 4 and A built, the rest planned · **Parts:** [link and pairing](mobile-link.md), [chat and the planner](mobile-chat.md), [Shelf](mobile-shelf.md), [Machines and Stats](mobile-machines.md), [quiz](mobile-quiz.md) · **Mockup:** [`references/mockups/mobile.html`](../../references/mockups/mobile.html) · **Prototype:** [`references/prototypes/mobile`](../../references/prototypes/mobile/README.md) · **Builds on:** [your machines](machines.md), [agent messaging](agent-messaging.md), [planning terminal](planning-agent.md)
+**Status:** slices 1 to 4 and A built, the rest planned · **Parts:** [link and pairing](mobile-link.md), [chat and the planner](mobile-chat.md), [Shelf](mobile-shelf.md), [Machines and Stats](mobile-machines.md), [quiz](mobile-quiz.md), [project picker](mobile-project-picker.md), [an agent's questions](mobile-questions.md) · **Mockup:** [`references/mockups/mobile.html`](../../references/mockups/mobile.html) · **Prototype:** [`references/prototypes/mobile`](../../references/prototypes/mobile/README.md) · **Builds on:** [your machines](machines.md), [agent messaging](agent-messaging.md), [planning terminal](planning-agent.md)
 
 A native SwiftUI iPhone app that lets you steer a repo from your pocket by talking to its planning agent. You chat with **the repo's planner, one repo at a time**, and it answers through the `kanna` CLI, so there is one agent and never a second cook in the kitchen. You see only what it chooses to tell you: no tool calls, no terminal, no noise.
 
@@ -62,6 +62,7 @@ flowchart LR
 | Quiz | The mastery map, subsystems, rounds | [quiz](mobile-quiz.md) |
 | Stats | The daemon's `stats` reply for the repo, redrawn for a thumb | [Machines and Stats §7](mobile-machines.md#7-stats), [Stats §2](stats.md#2-the-numbers) |
 | Machines | The repo's machines, each one's path from the planner machine and what's on it; *Run the planner here* | [Machines and Stats](mobile-machines.md) |
+| The name at the top | The project picker: recent projects, then all of them with a search | [project picker](mobile-project-picker.md) |
 
 ![The Shelf: the list, a task to pick, a running task, a task that needs you, Pick](mobile-shelf.png)
 
@@ -77,7 +78,7 @@ flowchart LR
 
 ## 4. Decisions
 
-D1 to D13 are the mockup's; the [prototype's README](../../references/prototypes/mobile/README.md#the-decisions-for-the-spec-task) has how each came out in its flows.
+D1 to D13 are the mockup's, D14 [its own](../../references/mockups/phone-questions.html); the [prototype's README](../../references/prototypes/mobile/README.md#the-decisions-for-the-spec-task) has how each came out in its flows.
 
 | | Decision | Settled as | Designed in |
 |---|---|---|---|
@@ -94,6 +95,7 @@ D1 to D13 are the mockup's; the [prototype's README](../../references/prototypes
 | D11 | When a streak breaks | Falls away. Mac rounds count towards the map | [quiz §3](mobile-quiz.md#3-subsystems-and-mastery) |
 | D12 | Rounds written ahead | Starting a round starts writing the next | [quiz §1](mobile-quiz.md#1-rounds-written-ahead) |
 | D13 | A phone in the peer log | Its own device key and a `phone` role; the Mac shows the code | [link §1–2](mobile-link.md#1-a-phone-in-the-peer-log) |
+| D14 | An agent's question dialog | Shown on the phone from the session file, answered by keys into its terminal; permission prompts later | [questions](mobile-questions.md) |
 
 ## 5. What depends on a real iPhone
 
@@ -167,7 +169,7 @@ xcodebuild test -project Kanna.xcodeproj -scheme Kanna -destination 'platform=iO
 - **`FlowTests`** run the prototype's flows against `FixtureBackend`, with `-fixture YES`.
 - **`DeviceTests`** run on a real iPhone against a real daemon. `testScanAskAnswer` skips without `TEST_RUNNER_KANNA_ASK`, `TEST_RUNNER_KANNA_ANSWER` and `TEST_RUNNER_KANNA_REPO`; the answer must be words the question doesn't contain, or the test finds its own bubble. `testPair` skips without `TEST_RUNNER_KANNA_PAIR`, and scans a code the Mac shows. `testAway` is for a paired phone with its Wi-Fi off, skips without `TEST_RUNNER_KANNA_AWAY_ASK`, `TEST_RUNNER_KANNA_ANSWER` and `TEST_RUNNER_KANNA_REPO`, fails if the chip says LAN, and prints its timings on lines starting `kanna-away`. `testQuizRound` skips without `TEST_RUNNER_KANNA_QUIZ_REPO`, and plays a round that's ready to the end. `testShelf` skips without `TEST_RUNNER_KANNA_TASK` and `TEST_RUNNER_KANNA_REPO`, and with `TEST_RUNNER_KANNA_TELL` and `TEST_RUNNER_KANNA_DESK` also messages and picks that task. `testMachinesAndStats` skips without `TEST_RUNNER_KANNA_REPO` and `TEST_RUNNER_KANNA_MACHINE`, and with `TEST_RUNNER_KANNA_MOVE_TO` also moves the planner.
 - **The icon** is drawn in [iPhone app icon](ios-app-icon.md).
-- **Releasing it** to TestFlight and the App Store, as the next version of v2's *Kanna*: [iPhone release](ios-release.md). A Debug build is *Kanna Dev*, `dev.kanna.phone`; a Release build is *Kanna*, `build.kanna.app`.
+- **Releasing it** to TestFlight and the App Store, as the next version of v2's *Kanna*: [iPhone release](ios-release.md). Its three apps, *Kanna Dev*, *Kanna Staging* and *Kanna*, are in [iPhone release §3](ios-release.md#1-decisions).
 - **`Store`** holds what the views read, over a `Backend`: `LiveBackend` on the Rust library, `FixtureBackend` for tests. SwiftData keeps the chat and the queue.
 
 **Where the code goes:**

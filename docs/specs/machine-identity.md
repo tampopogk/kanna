@@ -2,7 +2,7 @@
 
 **Status:** built in slice 2 (`crates/kanna-net`, the daemon's `machine` command and `kanna machine`), except the app's own endpoint key (slice 3) · **Part of:** [your machines](machines.md) · **Model:** [fleet-pairing](../../references/prototypes/fleet-pairing/README.md)
 
-How one of your machines knows another is yours, with no account and no server. The rule, here and in [Kanna Cloud](kanna-cloud.md): **trust comes from your devices, never from a server.**
+How one of your machines knows another is yours, with no account and no server. The rule for the peer log, here and in [Kanna Cloud](kanna-cloud.md): **its trust comes from your devices, never from a server.** Signing in to a Kanna Cloud account is the other way a device becomes yours, trusted once each device has checked Apple's proof of its sign-in itself, and kept beside the log, never in it ([signing in pairs your devices](cloud-pairing.md)).
 
 ## Contents
 
@@ -22,6 +22,7 @@ How one of your machines knows another is yours, with no account and no server. 
 
 - **Why two:** an iroh endpoint *is* its key, so the daemon and the app can't share one. The relay would register only the latest, and the daemon would drop off while the app is open.
 - **A remote daemon accepts** an endpoint whose certificate chains to a device in its peer log. The certificate is in the header of the app's `control` stream ([links §1](machine-links.md#1-making-a-link)).
+- **On Kanna's relay** the app's key is admitted by the reverse: its own signature naming its device, which the daemon reports to Kanna Cloud ([app keys](cloud-app-keys.md)).
 - **The CLI has no endpoint:** `kanna --host NAME` asks the local daemon to dial NAME and forwards the command, so a short-lived process never registers with a relay.
 
 ## 2. Pairing
@@ -50,7 +51,7 @@ The exchange copies the [model](../../references/prototypes/fleet-pairing/README
 - **One session takes the code:** the first exchange that proves the code uses it up; any other session still running is refused (`code_used`). The inviter keeps the add before it hands the log over, so if the newcomer never gets it, the newcomer is still unpaired and pairs again with a new code (same name, same key: no conflict).
 - **Every machine on the LAN is tried:** a candidate that refuses before the code is proven (unreachable, wrong code, no offer, expired, used up) doesn't stop the search.
 - **The gesture:** the daemon asks Kanna.app (`app.machine.confirm`), which shows a sheet naming the machine, its key and addresses; it waits two minutes. With no app attached the add is refused (`gesture_required`): a headless server joins a fleet, it never adds to one.
-- **Finding the newcomer:** while a code is open, the daemon advertises `pair` in its mDNS record (service `kanna`); `kanna machine pair CODE` tries each machine on the LAN that advertises it. From another network, `--peer KEY@HOST[:PORT]` names it; `kanna machine pair` prints that line with each of its addresses. iroh's mDNS listens only on a machine's default interface, so a machine whose LAN isn't its default route (a VM with a second NIC) is paired with `--peer`.
+- **Finding the newcomer:** while a code is open, the daemon advertises `pair` in its mDNS record (service `kanna`); `kanna machine pair CODE` tries each machine on the LAN that advertises it. From another network, `--peer KEY@HOST[:PORT]` names it; `kanna machine pair` prints that line with each of its addresses. Machines signed in to one Kanna Cloud account need no code at all ([signing in pairs your devices](cloud-pairing.md), proposed). iroh's mDNS listens only on a machine's default interface, so a machine whose LAN isn't its default route (a VM with a second NIC) is paired with `--peer`.
 - **macOS Local Network privacy:** macOS refuses LAN traffic (`EHOSTUNREACH`) and Bonjour to a process whose app hasn't been allowed on the local network. The daemon is Kanna.app's helper, so Kanna.app declares `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_kanna._udp`), and macOS asks once. A daemon started from elsewhere (a terminal, a test) gets its terminal's permission; loopback is never refused.
 - **Not trust on first use:** v2's enrollment trusted whatever key it was first handed, so its introducer could put its own key in once. Here both sides prove the code.
 - **Signing a peer takes a gesture in the app,** never a command alone (§4).

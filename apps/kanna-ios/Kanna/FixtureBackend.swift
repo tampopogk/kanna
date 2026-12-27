@@ -17,6 +17,7 @@ final class FixtureBackend: Backend {
     private let emptyQuiz: Bool
     private let writerFails: Bool
     private var unseen: Set<String> = []
+    private var crowded = 0
     private let slowDial = UserDefaults.standard.bool(forKey: "slowDial")
     private let outdated = UserDefaults.standard.bool(forKey: "outdated")
     private var slowAnswer = UserDefaults.standard.bool(forKey: "slowAnswer")
@@ -36,6 +37,11 @@ final class FixtureBackend: Backend {
         busy = planner == "busy"
         statuses = ["kanna": planner == "busy" ? "elsewhere" : "idle", "kmux": "not_running"]
         let defaults = UserDefaults.standard
+        crowded = defaults.integer(forKey: "projects")
+        for project in Self.crowd {
+            planners[project.repo] = project.planner
+            statuses[project.repo] = project.status
+        }
         down = defaults.bool(forKey: "gone")
         writerSeconds = defaults.bool(forKey: "slowWriter") ? nil : defaults.bool(forKey: "writerFails") ? 8 : 3
         emptyQuiz = defaults.bool(forKey: "emptyQuiz")
@@ -46,6 +52,9 @@ final class FixtureBackend: Backend {
             ups["tests-1"] = true
             if defaults.bool(forKey: "plannerWakes") { unseen = ["studio"] }
         }
+        if defaults.bool(forKey: "longChat") {
+            for n in 1...40 { _ = put("kanna", "say", Doc(text: "Earlier note \(n) of 40.")) }
+        }
     }
 
     func pair(scanned: String) async throws -> Paired {
@@ -54,14 +63,38 @@ final class FixtureBackend: Backend {
         return Self.machine
     }
 
+    private static let projectNames = Dictionary(uniqueKeysWithValues: crowd.map { ($0.repo, $0.name) })
+
     private static let names = ["studio", "mbp", "dev-1", "tests-1", "pi"]
 
     private static func reach(_ name: String) -> Reach { Reach(name: name, key: "key-\(name)", addrs: []) }
 
+    static let crowd: [(repo: String, name: String, planner: String, status: String)] = [
+        ("pencilword", "pencilword", "studio", "working"),
+        ("tabo", "tabo", "studio", "asks"),
+        ("tampopomyoko-stay", "tampopomyoko-stay", "mbp", "idle"),
+        ("kanji-kongbu", "kanji-kongbu", "studio", "idle"),
+        ("kanna-mbp", "kanna", "mbp", "idle"),
+        ("tampopomyoko-stay-booking-site-for-the-summer", "tampopomyoko-stay-booking-site-for-the-summer", "studio", "idle"),
+        ("dotfiles", "dotfiles", "mbp", "idle"),
+        ("homelab", "homelab", "studio", "idle"),
+        ("r720-ansible", "r720-ansible", "studio", "not_running"),
+        ("recipes", "recipes", "mbp", "idle"),
+        ("sumi", "sumi", "studio", "idle"),
+        ("notes", "notes", "mbp", "idle"),
+        ("blog", "blog", "studio", "not_running"),
+        ("photo-sort", "photo-sort", "studio", "idle"),
+        ("ledger", "ledger", "mbp", "idle"),
+        ("kmux-themes", "kmux-themes", "studio", "idle"),
+        ("garden-log", "garden-log", "mbp", "not_running"),
+        ("tiny-term", "tiny-term", "studio", "idle"),
+    ]
+
     private func helloNow() -> Hello {
-        let projects = ["kanna", "kmux"].map { repo -> Project in
+        let names = Self.projectNames
+        let projects = (["kanna", "kmux"] + Self.crowd.prefix(max(0, crowded - 2)).map(\.repo)).map { repo -> Project in
             let planner = planners[repo] ?? "studio"
-            return Project(repo: repo, name: repo, planner: planner, plannerKey: "key-\(planner)", status: planner == linked ? statuses[repo] ?? "idle" : nil, since: Date().timeIntervalSince1970)
+            return Project(repo: repo, name: names[repo] ?? repo, planner: planner, plannerKey: "key-\(planner)", status: planner == linked ? statuses[repo] ?? "idle" : nil, since: Date().timeIntervalSince1970)
         }
         return Hello(name: linked, key: "key-\(linked)", addrs: [], projects: projects, machines: Self.names.map(Self.reach))
     }
@@ -205,14 +238,35 @@ final class FixtureBackend: Backend {
     private static let code = Doc(file: "crates/kanna-daemon/src/agents.rs", line: 160, commit: "270bf73", hot: [161, 161], lines: ["fn agent_for(name: &str) -> Option<Agent> {", "    let kind = kinds().get(name)?;", "    Some(Agent::new(kind, \"codex\"))", "}"])
 
     func send(repo: String, id: String, text: String) async throws -> Item {
-        let item = put(repo, "me", Doc(text: text), client: id)
+        var item = put(repo, "me", Doc(text: text), client: id)
+        if statuses[repo] == "asks", let last = chats[repo + linked]?.last(where: { $0.kind == "dialog" }), ["open", "touched"].contains(last.doc.state ?? ""), let index = chats[repo + linked]?.indices.last {
+            item.waits = "question"
+            chats[repo + linked]?[index] = item
+            return item
+        }
         Task { await run(repo, text) }
         return item
     }
 
     private func run(_ repo: String, _ text: String) async {
         await wait(0.5)
-        if repo == "kmux" {
+        if text.contains("plan the app") {
+            markRead(repo)
+            status(repo, "working")
+            await wait(0.5)
+            let ends = text.contains("at the Mac") ? "mac" : text.contains("touched") ? "touched" : text.contains("no luck") ? "failed" : "phone"
+            say(repo, "say", Doc(text: "Four things to settle before I write the tasks."))
+            say(repo, "dialog", Self.asked(ends))
+            status(repo, "asks")
+            guard ends == "mac" || ends == "touched" else { return }
+            await wait(3)
+            if ends == "mac" {
+                settle(repo, "answered", by: "mac", [["Native"], ["Apple"], ["Trials"], ["Students"]])
+                status(repo, "idle")
+            } else {
+                settle(repo, "touched")
+            }
+        } else if repo == "kmux" {
             say(repo, "sys", Doc(text: "No planner was running for kmux, so one is starting on \(linked)"))
             status(repo, "starting")
             await wait(6)
@@ -240,6 +294,55 @@ final class FixtureBackend: Backend {
         }
     }
 
+    static func asked(_ ends: String) -> Doc {
+        func options(_ pairs: [(String, String)]) -> [DialogOption] { pairs.map { DialogOption(label: $0.0, description: $0.1) } }
+        return Doc(text: ends, questions: [
+            DialogQuestion(header: "Approach", question: "Which approach should the app take?", multi: false, options: options([("Native", "SwiftUI on the phone"), ("Web", "A page in Safari")])),
+            DialogQuestion(header: "Sign-in", question: "How do people sign in?", multi: false, options: options([("Passkeys", "No passwords at all"), ("Email link", "A link in their inbox"), ("Apple", "Sign in with Apple")])),
+            DialogQuestion(header: "Billing", question: "Which billing features?", multi: true, options: options([("Trials", "Fourteen days free"), ("Coupons", "Codes at checkout"), ("Invoices", "PDFs by email")])),
+            DialogQuestion(header: "Target", question: "Who is it for first?", multi: false, options: options([("Teachers", "Classrooms"), ("Students", "Homework")])),
+        ], state: "open")
+    }
+
+    private func settle(_ repo: String, _ state: String, by: String? = nil, _ answers: [[String]]? = nil) {
+        let key = repo + linked
+        guard let index = chats[key]?.lastIndex(where: { $0.kind == "dialog" }) else { return }
+        chats[key]?[index].doc.state = state
+        chats[key]?[index].doc.by = by
+        chats[key]?[index].doc.answers = answers
+        if by != nil { chats[key]?[index].doc.ended = Date().timeIntervalSince1970 }
+        for message in chats[key]?.indices ?? 0..<0 where chats[key]?[message].waits != nil && by != nil {
+            chats[key]?[message].waits = nil
+            chats[key]?[message].read = Date().timeIntervalSince1970
+            if let item = chats[key]?[message] { onNotice?(.chat(repo: repo, item: item)) }
+        }
+        if let item = chats[key]?[index] { onNotice?(.chat(repo: repo, item: item)) }
+    }
+
+    func answer(repo: String, id: String, seq: Int, answers: [DialogAnswer]) async throws -> Item {
+        guard let item = chats[repo + linked]?.first(where: { $0.seq == seq }), item.doc.state == "open" else { throw Refused(code: "answered", message: "it was answered already") }
+        settle(repo, "sending")
+        Task {
+            await wait(1.5)
+            if item.doc.text == "failed" { return settle(repo, "failed") }
+            settle(repo, "answered", by: "phone", answers.map(\.shown))
+            status(repo, "working")
+            await wait(1)
+            say(repo, "say", Doc(text: "Thanks. I'll write the tasks."))
+            status(repo, "idle")
+        }
+        return chats[repo + linked]?.first { $0.seq == seq } ?? item
+    }
+
+    func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws {
+        guard let index = spoken[task]?.firstIndex(where: { $0.seq == seq }) else { throw Refused(code: "gone", message: "it isn't asked any more") }
+        spoken[task]?[index].doc.state = "answered"
+        spoken[task]?[index].doc.by = "phone"
+        spoken[task]?[index].doc.answers = answers.map(\.shown)
+        spoken[task]?[index].doc.ended = Date().timeIntervalSince1970
+        set(task) { $0.status = "working"; $0.since = Date().timeIntervalSince1970 }
+    }
+
     func choose(repo: String, id: String, seq: Int, choice: String) async throws -> Item {
         if let index = chats[repo + linked]?.firstIndex(where: { $0.seq == seq }) {
             chats[repo + linked]?[index].doc.chosen = choice
@@ -255,8 +358,8 @@ final class FixtureBackend: Backend {
         return item
     }
 
-    private static func task(_ name: String, _ status: String, desk: String? = nil, machine: String? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil) -> ShelfTask {
-        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message)
+    private static func task(_ name: String, _ status: String, desk: String? = nil, machine: String? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil, queue: QueueSpot? = nil, failed: String? = nil) -> ShelfTask {
+        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message, queue: queue, failed: failed)
     }
 
     private var shelf = ShelfPage(tasks: [
@@ -265,6 +368,9 @@ final class FixtureBackend: Backend {
         task("Restore task tabs", "idle", desk: "mbp", machine: "mbp", ago: 120, message: "Bring a task's tabs back in their order after a relaunch."),
         task("Fix the page_comments pinch", "idle", desk: "mbp", machine: "mbp", ago: 180, message: "A pinch over a comment shouldn't zoom the page's comments away."),
         task("Shelf trailing edge", "working", desk: "mbp", machine: "mbp", ago: 1, message: "The Shelf's last row is cut off at some widths."),
+        task("Stats in local time", "merging", machine: "studio", ago: 3, branch: "stats-timezone", message: "Show the Stats tab's days in the viewer's timezone.", queue: QueueSpot(stage: "testing", position: 1)),
+        task("Phone status bar", "merging", machine: "studio", ago: 1, branch: "phone-status-bar", message: "Tapping the status bar goes to the top of the chat.", queue: QueueSpot(stage: "queued", position: 2, after: "Stats in local time")),
+        task("Quiz score badge", "failed", machine: "dev-1", ago: 25, branch: "quiz-badge", message: "Show the round's score on the Quiz tab.", failed: "test failed: quiz_rounds"),
         task("Polish project search", "working", machine: "studio", ago: 4, branch: "project-search", message: "Rank a project's exact name above a fuzzy match."),
         task("Agent prompts setting", "idle", machine: "dev-1", after: "Task events", message: "Let a project set the prompts its agents start with."),
         task("Pane titles in tooltips", "stale", machine: "dev-1", after: "Restore task tabs", message: "Show a pane's whole title in its tab's tooltip."),
@@ -272,7 +378,7 @@ final class FixtureBackend: Backend {
         task("Native diff viewer", "waiting", message: "Show a task's branch diff in a tab, side by side, with comments like doc markup."),
         task("Check tab restoration", "blocked", agent: "codex", after: "Restore task tabs", message: "Reopen a project after a crash and check every tab comes back in its place, with its scroll and zoom."),
         task("Schedule history page", "waiting", message: "A page with every schedule's firings and replies, and an export of them."),
-    ], desks: [Desk(machine: "studio", open: true), Desk(machine: "mbp", open: false)], done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"])
+    ], desks: [Desk(machine: "studio", open: true), Desk(machine: "mbp", open: false)], done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"], landed: ["Schedules tab", "Task events"])
 
     private var threads: [String: [ThreadLine]] = [
         "Keep terminal output": [
@@ -289,6 +395,18 @@ final class FixtureBackend: Backend {
 
     private func speak(_ task: String, _ kind: String, _ doc: Doc) {
         spoken[task, default: []].append(Item(seq: (spoken[task]?.count ?? 0) + 1, at: Date().timeIntervalSince1970, kind: kind, doc: doc))
+    }
+
+    func busy() async throws -> BusyPage {
+        let known = Set(helloNow().projects.map(\.repo))
+        return BusyPage(projects: [
+            Busy(repo: "kanna", machine: "studio", working: 2, needs: 0),
+            Busy(repo: "kanna", machine: "mbp", working: 0, needs: 1),
+            Busy(repo: "pencilword", machine: "studio", working: 1, needs: 0),
+            Busy(repo: "tampopomyoko-stay", machine: "mbp", working: 0, needs: 1),
+            Busy(repo: "tampopomyoko-stay-booking-site-for-the-summer", machine: "studio", working: 1, needs: 0),
+            Busy(repo: "homelab", machine: "r720-1", working: 1, needs: 0),
+        ].filter { known.contains($0.repo) })
     }
 
     func tasks(repo: String) async throws -> ShelfPage {
@@ -324,7 +442,13 @@ final class FixtureBackend: Backend {
             if let index = threads[task]?.lastIndex(where: { $0.you }) { threads[task]?[index].read = Date().timeIntervalSince1970 }
             changed()
             await wait(1)
-            if text.contains("show me") {
+            if text.contains("ask me") {
+                var doc = Self.asked("phone")
+                doc.questions = Array((doc.questions ?? []).prefix(1))
+                doc.state = "stopped"
+                speak(task, "dialog", doc)
+                set(task) { $0.status = "needs"; $0.since = Date().timeIntervalSince1970 }
+            } else if text.contains("show me") {
                 speak(task, "say", Doc(text: "It's **here**, in `build_view.swift`:"))
                 speak(task, "show", Doc(file: "apps/build_view.swift", line: 12, commit: "abcdef1234", hot: [13, 13], lines: ["let old = palette.legacy", "let new = palette.status"]))
                 speak(task, "ask", Doc(text: "Which do I keep?", choices: [Choice(label: "The new one", why: "Restyle the crash page"), Choice(label: "Both")]))
@@ -475,6 +599,8 @@ final class FixtureBackend: Backend {
     func askLocalNetwork() {}
 
     func forget() { paired = nil }
+    func adopt(_ machine: Paired) { paired = machine }
+    func leave() { paired = nil }
 
     func link() async -> Link {
         if down { return Link(path: .off, milliseconds: 0) }

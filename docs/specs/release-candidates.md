@@ -26,6 +26,7 @@ Every staging release is a **candidate** for one production version. The user wo
 | `--fail vX.Y.Z-staging.N [REASON]` | marks a candidate failed |
 | `--status` | the open version: its candidates with age, crashes, failed or not, and what the release branch has gained since each |
 
+- **The phone:** `--staging` ends by installing the candidate's iPhone app, *Kanna Staging*, on the phones paired with the Mac, and `--promote` by uploading the release's, *Kanna*, to TestFlight ([iPhone release](ios-release.md)); a dry run builds and checks it and sends it nowhere.
 - **`--dry-run`** goes with every one of them and changes nothing on origin or GitHub: `--staging` and `--promote` build, sign, notarize and verify as a real run does; `--pick` picks and then puts the release worktree back; `--fail` says what it would record.
 - **The gates run in a dry run too** and are reported as warnings, so a rehearsal shows what a real run would refuse before any build.
 - **A plain `release.sh`** (no mode) is refused: it says to make a candidate and promote it.
@@ -150,6 +151,8 @@ Production and Staging are different apps (name, bundle ID, state folder, update
 - **The candidate's own build:** `scripts/build.sh` and `scripts/build-linux.sh` run from the worktree, so the build steps are the commit's. Packaging (strip, sign, DMG, notarize, feeds) is the running `release.sh`'s, so a release fix made during the soak applies.
 - **Checked:** the worktree is at the commit and clean; each app's `KannaCommit` and the Linux tarball's `release.json` name that commit. The build number is the same, since it counts the same commit's history.
 - **The toolchain** (`rustc`, Swift, Xcode) is written in the candidate's tag; the soak report says when this Mac's has changed since. It doesn't refuse.
+
+- **The phone** follows the same rule: the candidate's commit is archived again as *Kanna* at the promote, in the phone's own worktree, `.worktrees/release-ios`.
 
 Nothing compares bytes: signing times and notarization differ every run.
 

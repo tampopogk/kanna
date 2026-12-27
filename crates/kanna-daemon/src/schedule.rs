@@ -552,6 +552,13 @@ impl Scheduler {
 
     pub fn watch_deliveries(self: &Rc<Self>, tasks: &Tasks) {
         let this = Rc::downgrade(self);
+        *tasks.on_schedules.borrow_mut() = Some(Box::new(move |repo| {
+            if let Some(this) = this.upgrade() {
+                this.schedules.seed(repo);
+                this.schedules.changed();
+            }
+        }));
+        let this = Rc::downgrade(self);
         *tasks.on_delivered.borrow_mut() = Some(Box::new(move |messages| {
             if let Some(this) = this.upgrade().filter(|_| messages.iter().any(|m| m.sender.starts_with(SCHEDULE))) {
                 this.schedules.changed();

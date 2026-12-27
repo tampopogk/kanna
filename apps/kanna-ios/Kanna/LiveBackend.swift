@@ -119,6 +119,22 @@ final class LiveBackend: Backend {
         return result
     }
 
+    func adopt(_ machine: Paired) {
+        close()
+        if secret == nil { secret = Keychain.read() }
+        Keychain.keepRelayToken(nil)
+        paired = machine
+        save()
+    }
+
+    func leave() {
+        close()
+        paired = nil
+        pairing = nil
+        try? FileManager.default.removeItem(at: Self.file)
+        Keychain.keepRelayToken(nil)
+    }
+
     private func open(_ key: String, _ addrs: [String], relayed: Bool) async throws -> UInt64 {
         var request: [String: Any] = ["key": key, "addrs": addrs, "header": ["kind": "phone", "phone": 1]]
         if relayed, let relay = paired?.relay {
@@ -295,6 +311,15 @@ final class LiveBackend: Backend {
         return sent.item
     }
 
+    func answer(repo: String, id: String, seq: Int, answers: [DialogAnswer]) async throws -> Item {
+        let sent: Sent = try await call("chat.answer", ["repo": repo, "id": id, "seq": seq, "answers": answers.map(\.wire)])
+        return sent.item
+    }
+
+    func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws {
+        let _: Done = try await call("task.answer", ["task": task, "id": id, "seq": seq, "answers": answers.map(\.wire)])
+    }
+
     private struct Done: Decodable {}
 
     func tasks(repo: String) async throws -> ShelfPage {
@@ -341,6 +366,10 @@ final class LiveBackend: Backend {
 
     func machines(repo: String) async throws -> MachinesPage {
         try await call("machines", ["repo": repo])
+    }
+
+    func busy() async throws -> BusyPage {
+        try await call("projects.busy", [:])
     }
 
     func stats(repo: String) async throws -> StatsPage {

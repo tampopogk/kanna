@@ -41,7 +41,7 @@ fn comments_end_at_hash_but_not_inside_a_question() {
 #[test]
 fn syntax_errors_name_their_line() {
     only("b = claude\n\nb -> done\nwhat is this\n", Rule::Syntax, "t.kojo:4: expected a stage (`name = …`), a flow (`a -> b`) or the budget (`budget = N sessions, 8h`)");
-    only("b = gemini\nb -> done", Rule::Syntax, "t.kojo:1: unknown agent 'gemini'; use claude, codex, opencode, agy, agent for the repo's tasks.agent, or run, ask or merge");
+    only("b = gemini\nb -> done", Rule::Syntax, "t.kojo:1: unknown agent 'gemini'; use claude, codex, opencode, agy, agent for the repo's tasks.agent, or run, ask, merge or settle");
     only("b = claude:max\nb -> done", Rule::Syntax, "t.kojo:1: claude takes the efforts low, medium, high, not 'max'");
     only("b = claude\nb -[fail, sometimes]-> done", Rule::Syntax, "t.kojo:2: unknown or repeated arrow option 'sometimes'; use pass or fail, max N, reset and progress, each once");
     only("b = claude\nb -[max 0]-> done", Rule::Syntax, "t.kojo:2: `max 0`: max takes a whole number above 0");
@@ -188,4 +188,60 @@ fn agent_names_the_repo_s_agent() {
     let agent = pipeline.stages[0].agent().unwrap();
     assert_eq!((agent.agent.as_str(), agent.effort.as_deref(), agent.verdict), (kanna_pipe::REPO_AGENT, Some("high"), true));
     assert!(parse("b = agent:xhigh\nb -> done").is_err(), "only codex takes xhigh, and agent may not be codex");
+}
+
+const BATCH: &str = "batch = 8\nmerge = run git merge \"$KANNA_MERGE_HEAD\" each entry label \"merging\"\nfix = claude prompt fix verdict each entry\ntest = run make test within 30m\nreview = claude verdict\nsettle = settle by halves label \"narrowing\"\nmerge -[pass]-> test\nmerge -[fail]-> fix\nfix -[pass]-> test\ntest -[pass]-> settle\ntest -[fail]-> review\nreview -> settle\nsettle -[fail, max 5]-> merge\nsettle -> done\n";
+
+#[test]
+fn a_batch_has_each_entry_stages_a_candidate_s_stages_and_a_settle_stage() {
+    let pipeline = load(BATCH, &context()).unwrap();
+    assert_eq!(pipeline.batch.as_ref().map(|b| b.size), Some(8));
+    let merge = pipeline.stage("merge").unwrap();
+    assert!(merge.each_entry);
+    assert_eq!(merge.kind, kanna_pipe::Kind::Run { command: "git merge \"$KANNA_MERGE_HEAD\"".into() });
+    assert_eq!(merge.label.as_deref(), Some("merging"));
+    assert!(pipeline.stage("fix").unwrap().each_entry);
+    assert!(pipeline.stage("fix").unwrap().agent().unwrap().each.is_none());
+    assert!(!pipeline.stage("test").unwrap().each_entry);
+    assert_eq!(pipeline.stage("settle").unwrap().kind, kanna_pipe::Kind::Settle { halves: true });
+    assert_eq!(pipeline.settle().map(|s| s.name.as_str()), Some("settle"));
+    assert_eq!(pipeline.entered("merge"), Some("test"));
+    assert_eq!(pipeline.max_sessions(&Default::default()), 6 * (8 + 1));
+    let plain = load(&BATCH.replace("settle by halves", "settle"), &context()).unwrap();
+    assert_eq!(plain.stage("settle").unwrap().kind, kanna_pipe::Kind::Settle { halves: false });
+}
+
+#[test]
+fn a_batch_s_size_is_1_to_32_and_given_once() {
+    for bad in ["batch = 0", "batch = 33", "batch = many", "batch = 4 at once"] {
+        let found = errors(&BATCH.replace("batch = 8", bad));
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+        assert_eq!(found[0].1, Rule::Syntax, "{bad}");
+    }
+    assert_eq!(errors(&format!("{BATCH}batch = 4\n")).iter().map(|e| e.1).collect::<Vec<_>>(), vec![Rule::Syntax]);
+}
+
+#[test]
+fn each_entry_and_settle_need_a_batch_and_a_batch_is_the_merge_queue_s() {
+    let found = errors(&BATCH.replace("batch = 8\n", "\n"));
+    assert_eq!(found.iter().map(|e| e.1).collect::<Vec<_>>(), vec![Rule::Batch, Rule::Batch, Rule::Batch]);
+    let mut feature = context();
+    feature.name = Some("feature".into());
+    assert_eq!(load(BATCH, &feature).unwrap_err().iter().map(|e| e.rule).collect::<Vec<_>>(), vec![Rule::Batch]);
+    feature.name = Some("merge-queue".into());
+    assert!(load(BATCH, &feature).is_ok());
+}
+
+#[test]
+fn only_settle_leads_back_to_the_each_entry_stages_and_takes_a_candidate_s_verdict() {
+    only(&BATCH.replace("review -> settle", "review -[fail, max 2]-> merge\nreview -> settle"), Rule::Batch, "t.kojo:12: 'review' runs once on the candidate, so it can't lead back to 'merge', which runs for each entry: only a settle stage sets up another candidate");
+    only(&BATCH.replace("fix -[pass]-> test", "fix -[pass]-> settle"), Rule::Batch, "t.kojo:9: 'fix' runs for each entry, so it can't lead to 'settle': settle takes the verdict of a stage that ran on the candidate");
+    assert_eq!(errors("batch = 2\nmerge = run git merge x each entry\ntest = run make test\ntest -> done\nmerge -> test\n")[0], ("t.kojo:1: a batch's run starts at a stage with each entry, the one that merges each entry, and 'test' has none".to_string(), Rule::Batch));
+}
+
+#[test]
+fn each_entry_takes_no_placement_attempts_or_guard_and_settle_only_by_halves() {
+    only(&BATCH.replace("each entry label", "each entry on mini label"), Rule::Syntax, "t.kojo:2: an `each entry` stage runs where the queue lands, so it takes no `on`");
+    only(&BATCH.replace("fix = claude prompt fix verdict each entry", "fix = claude prompt fix verdict each entry x3 by test"), Rule::Syntax, "t.kojo:3: `each entry` doesn't go with xN or guard");
+    only(&BATCH.replace("settle by halves", "settle by thirds"), Rule::Syntax, "t.kojo:6: `settle` narrows a failed batch `by halves`, or with no word after it only as its judge says");
 }

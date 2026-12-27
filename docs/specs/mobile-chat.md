@@ -65,20 +65,34 @@ A repo has one planner machine for the phone. It holds the chat, the quiz and St
 | Idle | The planner reports idle, nothing waits |
 | Working · 2m | A turn runs, and it's on the phone's message |
 | Working on something else · 14m | A turn runs with the phone's message still waiting: you're at the Mac, or it's a task's message |
-| Asks you | The last item is an unanswered `ask` |
-| Needs you at studio | It reports `blocked`, with its [last words](mobile-shelf.md#3-last-words); the phone can't answer an approval |
+| Asks you | The last item is an unanswered `ask`, or its agent waits on a question dialog the phone can answer ([questions](mobile-questions.md)) |
+| Needs you at studio | It reports `blocked` for anything but a question dialog, with its [last words](mobile-shelf.md#3-last-words); the phone can't answer an approval |
 | Starting on studio | Windowless planner starting (§4) |
 | Not running | No planner runs on the machine: your next message starts one (§4) |
 
 **Rules:**
 
-- **No interrupting.** A message [reaches the agent](agent-messaging.md#2-delivery) like any other, and shows *Waiting for its turn to end* until it's delivered. An answer the planner gave before then counts: the chat doesn't nudge it for silence. A Stop button could end work you started at the Desk and can't see from here.
+- **No interrupting.** A message [reaches the agent](agent-messaging.md#2-delivery) like any other, and shows *Waiting for its turn to end* until it's delivered, or *Waits until the question is answered* while the agent's question dialog is open ([questions §5](mobile-questions.md#5-messages-while-it-asks)). An answer the planner gave before then counts: the chat doesn't nudge it for silence. A Stop button could end work you started at the Desk and can't see from here.
 - **Sent by the phone, delivered as `phone`:** `messages.from` is `phone`, the prompt reads `[message from phone] TEXT`, and its permission class is the recipient's, [as for a message from you](agent-messaging.md#2-delivery).
 - **Once:** `chat.send` carries the phone's UUID, and a repeat is answered with the same item.
 - **Receipts** are the phone's item against `messages.delivered`: *Read* means the agent took it.
 - **A turn that ends with no reply:** if a phone message was taken and the turn ended with nothing sent, the daemon leaves the planner one `[message from kanna]`: *The phone is waiting: answer with kanna phone say*. If that turn ends silent too, the chat shows *The planner finished without answering*.
 - **The Mac sees everything:** the messages and the `kanna phone` commands are in the planner's terminal. What you type at the Mac doesn't go to the phone.
 - **Agents that take messages:** Claude and Codex, [as for every message](agent-messaging.md#1-sending). Another agent as planner shows a *can't take messages* line.
+
+**Where it opens.** A chat's useful end is the newest message, so the chat goes there wherever iOS would go to the top of a list:
+
+| You | The chat |
+|---|---|
+| Tap the Chat tab while it shows | Scrolls to the latest message, animated |
+| Switch to the Chat tab from another | Opens at the latest message: it doesn't keep your place, and what arrived while you were away shows |
+| Switch repo | Opens at that repo's latest message |
+| A new item arrives | Scrolls to it, as before |
+| Tap the status bar | Goes to the top, the oldest message, as everywhere in iOS: the one quick way back to the start, since everything else goes to the end |
+
+- **A task's conversation** ([its page](mobile-shelf.md#3-what-a-task-says)) opens at its latest message when it has a thread. Tapping the Shelf tab there goes back to the Shelf, which iOS does for every tab with pages, and the Shelf's list is read from the top. The status bar goes to the top there too.
+- **No other list on the phone** is read from the bottom.
+- **There's no jump-to-latest button:** the Chat tab is it.
 
 ## 4. A planner with no window
 
@@ -114,12 +128,12 @@ stateDiagram-v2
 |---|---|
 | `repo`, `seq` | The key; `seq` counts up per repo, and `chat.read {after}` reads from it, as an offset does for terminals |
 | `at` | When |
-| `kind` | `me`, `say`, `ask`, `show`, `round`, `sys` |
+| `kind` | `me`, `say`, `ask`, `show`, `round`, `sys`, `dialog` ([an agent's questions](mobile-questions.md)) |
 | `client` | The phone's UUID, for `me` |
 | `message` | → `messages.id`, for `me` |
 | `doc` | The text, choices and the choice made, or the card's lines and commit |
 
-**Tests:** e2e `phone_chat` on a private instance with the mock agent as claude and as codex: a headless phone sends with the planner busy, idle and absent; the reply arrives through `kanna phone`; a resend delivers once; a task agent is refused; a silent turn is nudged once; a windowless planner is adopted by a Desk and goes windowless again; a windowless planner whose keeper died is replaced by the next message. e2e `desk_planner_keeper_lost`: a Desk gets a new planner after the same.
+**Tests:** e2e `phone_chat` on a private instance with the mock agent as claude and as codex: a headless phone sends with the planner busy, idle and absent; the reply arrives through `kanna phone`; a resend delivers once; a task agent is refused; a silent turn is nudged once; a windowless planner is adopted by a Desk and goes windowless again; a windowless planner whose keeper died is replaced by the next message. e2e `desk_planner_keeper_lost`: a Desk gets a new planner after the same. `FlowTests` `testTappingTheChatTabShowsTheLatestMessage`: in a long chat scrolled to the top, tapping the Chat tab, or leaving it for the Shelf and coming back, shows the last message.
 
 ## 6. Rejected
 

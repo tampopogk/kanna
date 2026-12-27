@@ -360,6 +360,57 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
     );
 "), Step::Sql("
     alter table messages add column held text;
+"), Step::Sql("
+    alter table messages add column origin text;
+    alter table messages add column remote text check (remote is null or json_valid(remote));
+"), Step::Sql("
+    create table merge_batches (
+        id text primary key,
+        repo text not null,
+        base text not null,
+        run text,
+        state text not null check (state in ('open', 'ended')),
+        started_at real not null,
+        ended_at real,
+        doc text not null default '{}' check (json_valid(doc))
+    );
+    create index merge_batches_by_repo on merge_batches (repo, state, started_at);
+    create table queue_tests (
+        id integer primary key,
+        repo text not null,
+        tested text not null,
+        stage text not null,
+        verdict text not null,
+        at real not null,
+        doc text not null default '{}' check (json_valid(doc))
+    );
+    create index queue_tests_by_commit on queue_tests (repo, tested, stage, id);
+"), Step::Sql("
+    create table phone_chat_wider (
+        repo text not null,
+        seq integer not null,
+        at real not null,
+        kind text not null check (kind in ('me', 'say', 'ask', 'show', 'round', 'sys', 'dialog')),
+        client text,
+        message integer references messages (id),
+        read integer not null default 0,
+        doc text not null default '{}' check (json_valid(doc)),
+        primary key (repo, seq)
+    );
+    insert into phone_chat_wider (repo, seq, at, kind, client, message, read, doc) select repo, seq, at, kind, client, message, read, doc from phone_chat;
+    drop table phone_chat;
+    alter table phone_chat_wider rename to phone_chat;
+    create unique index phone_chat_once on phone_chat (repo, client) where client is not null;
+"), Step::Sql("
+    create table planner_moves (
+        id text primary key,
+        project text not null,
+        role text not null check (role in ('out', 'in')),
+        peer text not null,
+        state text not null,
+        doc text not null default '{}' check (json_valid(doc)),
+        at real not null
+    );
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -477,6 +528,8 @@ pub struct Message {
     pub mode: Option<String>,
     pub comment: Option<Comment>,
     pub held: Option<String>,
+    pub origin: Option<String>,
+    pub remote: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -985,8 +1038,14 @@ impl Db {
         Ok(doc.and_then(|doc| serde_json::from_str(&doc).ok()))
     }
 
+    pub fn planners(&self) -> rusqlite::Result<Vec<(String, Value)>> {
+        let mut statement = self.conn.prepare("select path, doc from planners")?;
+        let rows = statement.query_map([], |r| Ok((r.get(0)?, doc_of(r.get(1)?))))?;
+        rows.collect()
+    }
+
     pub fn put_planner(&self, path: &str, doc: &Value) -> rusqlite::Result<()> {
-        self.conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
+        put_planner_in(&self.conn, path, doc)
     }
 
     pub fn reports(&self) -> rusqlite::Result<Vec<(String, Value)>> {
@@ -1050,11 +1109,11 @@ impl Db {
             "insert into messages (recipient, repo, sender, at, text, mode, comment) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![recipient, repo, sender, at, text, mode, comment.map(Comment::json)],
         )?;
-        Ok(Message { id: self.conn.last_insert_rowid(), recipient: recipient.into(), repo: repo.into(), sender: sender.into(), at, delivered: None, text: text.into(), mode: mode.map(String::from), comment: comment.cloned(), held: None })
+        Ok(Message { id: self.conn.last_insert_rowid(), recipient: recipient.into(), repo: repo.into(), sender: sender.into(), at, delivered: None, text: text.into(), mode: mode.map(String::from), comment: comment.cloned(), held: None, origin: None, remote: None })
     }
 
     pub fn waiting_messages(&self) -> rusqlite::Result<Vec<Message>> {
-        self.select_messages(&format!("select {MESSAGE} from messages where delivered is null and held is null order by at, id"), [])
+        self.select_messages(&format!("select {MESSAGE} from messages where delivered is null and held is null and remote is null order by at, id"), [])
     }
 
     pub fn messages(&self, recipient: Option<&str>) -> rusqlite::Result<Vec<Message>> {
@@ -1109,6 +1168,16 @@ impl Db {
         rows.collect()
     }
 
+    pub fn phone_dialogs(&self) -> rusqlite::Result<Vec<(String, PhoneItem)>> {
+        let mut statement = self.conn.prepare("select seq, at, kind, client, message, doc, repo from phone_chat where kind = 'dialog' and json_extract(doc, '$.state') in ('open', 'touched', 'sending', 'failed') order by at")?;
+        let rows = statement.query_map([], |r| Ok((r.get(6)?, Self::phone_item_row(r)?)))?;
+        rows.collect()
+    }
+
+    pub fn phone_dialog(&self, thread: &str) -> rusqlite::Result<Option<PhoneItem>> {
+        self.conn.query_row("select seq, at, kind, client, message, doc from phone_chat where repo = ?1 and kind = 'dialog' order by seq desc limit 1", [thread], Self::phone_item_row).optional()
+    }
+
     pub fn phone_asked(&self, thread: &str) -> rusqlite::Result<Option<f64>> {
         self.conn.query_row("select at from phone_chat where repo = ?1 and seq = (select max(seq) from phone_chat where repo = ?1) and kind = 'ask' and json_extract(doc, '$.chosen') is null", [thread], |r| r.get(0)).optional()
     }
@@ -1156,13 +1225,31 @@ impl Db {
         tx.commit()
     }
 
+    pub fn set_message_origin(&self, id: i64, origin: &str) -> rusqlite::Result<()> {
+        self.conn.execute("update messages set origin = ?2 where id = ?1", params![id, origin]).map(|_| ())
+    }
+
+    pub fn put_sent_copy(&self, recipient: &str, repo: &str, sender: &str, text: &str, remote: &Value) -> rusqlite::Result<Message> {
+        let at = now();
+        self.conn.execute("insert into messages (recipient, repo, sender, at, text, remote) values (?1, ?2, ?3, ?4, ?5, ?6)", params![recipient, repo, sender, at, text, remote.to_string()])?;
+        Ok(self.message(self.conn.last_insert_rowid())?.expect("the row just inserted"))
+    }
+
+    pub fn passed_on(&self, id: i64, remote: &Value) -> rusqlite::Result<()> {
+        self.conn.execute("update messages set remote = ?2 where id = ?1", params![id, remote.to_string()]).map(|_| ())
+    }
+
+    pub fn settle_copy(&self, id: i64, remote: &Value, delivered: Option<f64>, held: Option<&str>) -> rusqlite::Result<()> {
+        self.conn.execute("update messages set remote = ?2, delivered = coalesce(delivered, ?3), held = ?4 where id = ?1 and remote is not null", params![id, remote.to_string(), delivered, held]).map(|_| ())
+    }
+
     pub fn withdraw_message(&self, id: i64) -> rusqlite::Result<bool> {
         Ok(self.conn.execute("delete from messages where id = ?1 and delivered is null", params![id])? > 0)
     }
 
     fn select_messages<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<Vec<Message>> {
         let mut statement = self.conn.prepare(sql)?;
-        let rows = statement.query_map(params, |r| Ok(Message { id: r.get(0)?, recipient: r.get(1)?, repo: r.get(2)?, sender: r.get(3)?, at: r.get(4)?, delivered: r.get(5)?, text: r.get(6)?, mode: r.get(7)?, comment: Comment::parse(r.get(8)?), held: r.get(9)? }))?;
+        let rows = statement.query_map(params, |r| Ok(Message { id: r.get(0)?, recipient: r.get(1)?, repo: r.get(2)?, sender: r.get(3)?, at: r.get(4)?, delivered: r.get(5)?, text: r.get(6)?, mode: r.get(7)?, comment: Comment::parse(r.get(8)?), held: r.get(9)?, origin: r.get(10)?, remote: r.get::<_, Option<String>>(11)?.and_then(|doc| serde_json::from_str(&doc).ok()) }))?;
         rows.collect()
     }
 
@@ -1435,7 +1522,7 @@ impl Db {
     }
 }
 
-const MESSAGE: &str = "id, recipient, repo, sender, at, delivered, text, mode, comment, held";
+const MESSAGE: &str = "id, recipient, repo, sender, at, delivered, text, mode, comment, held, origin, remote";
 
 impl Db {
     pub fn add_schedule(&self, schedule: &Schedule) -> rusqlite::Result<i64> {
@@ -1582,6 +1669,31 @@ pub struct QueueRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct BatchRow {
+    pub id: String,
+    pub repo: String,
+    pub base: String,
+    pub run: Option<String>,
+    pub state: String,
+    pub started_at: f64,
+    pub ended_at: Option<f64>,
+    pub doc: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestRow {
+    pub id: i64,
+    pub repo: String,
+    pub tested: String,
+    pub stage: String,
+    pub verdict: String,
+    pub at: f64,
+    pub doc: Value,
+}
+
+pub const TESTS_KEPT: i64 = 400;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct RunRow {
     pub id: String,
     pub task: String,
@@ -1686,6 +1798,46 @@ impl Db {
         let filter = if live { "where state in ('queued', 'testing', 'landing')" } else { "" };
         let mut statement = self.conn.prepare(&format!("select id, repo, task, head, state, queued_at, ended_at, run, doc from merge_queue {filter} order by queued_at, id"))?;
         let rows = statement.query_map([], |r| Ok(QueueRow { id: r.get(0)?, repo: r.get(1)?, task: r.get(2)?, head: r.get(3)?, state: r.get(4)?, queued_at: r.get(5)?, ended_at: r.get(6)?, run: r.get(7)?, doc: doc_of(r.get(8)?) }))?;
+        rows.collect()
+    }
+
+    pub fn new_batch_id(&self) -> rusqlite::Result<String> {
+        loop {
+            let id = format!("batch-{}", &random_id()?["task-".len()..]);
+            if self.conn.query_row("select 1 from merge_batches where id = ?1", [&id], |_| Ok(())).optional()?.is_none() {
+                return Ok(id);
+            }
+        }
+    }
+
+    pub fn put_batch(&self, row: &BatchRow) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "insert into merge_batches (id, repo, base, run, state, started_at, ended_at, doc) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 on conflict (id) do update set base = excluded.base, run = excluded.run, state = excluded.state, ended_at = excluded.ended_at, doc = excluded.doc",
+                params![row.id, row.repo, row.base, row.run, row.state, row.started_at, row.ended_at, row.doc.to_string()],
+            )
+            .map(|_| ())
+    }
+
+    pub fn batches(&self, open: bool, most: i64) -> rusqlite::Result<Vec<BatchRow>> {
+        let filter = if open { "where state = 'open'" } else { "" };
+        let mut statement = self.conn.prepare(&format!("select id, repo, base, run, state, started_at, ended_at, doc from merge_batches {filter} order by started_at desc, id limit ?1"))?;
+        let rows = statement.query_map([most], |r| Ok(BatchRow { id: r.get(0)?, repo: r.get(1)?, base: r.get(2)?, run: r.get(3)?, state: r.get(4)?, started_at: r.get(5)?, ended_at: r.get(6)?, doc: doc_of(r.get(7)?) }))?;
+        let mut rows: Vec<BatchRow> = rows.collect::<rusqlite::Result<_>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+
+    pub fn add_test(&self, row: &TestRow) -> rusqlite::Result<()> {
+        self.conn.execute("insert into queue_tests (repo, tested, stage, verdict, at, doc) values (?1, ?2, ?3, ?4, ?5, ?6)", params![row.repo, row.tested, row.stage, row.verdict, row.at, row.doc.to_string()])?;
+        self.conn.execute("delete from queue_tests where repo = ?1 and id <= (select id from queue_tests where repo = ?1 order by id desc limit 1 offset ?2)", params![row.repo, TESTS_KEPT])?;
+        Ok(())
+    }
+
+    pub fn tests_of(&self, repo: &str, tested: &str) -> rusqlite::Result<Vec<TestRow>> {
+        let mut statement = self.conn.prepare("select id, repo, tested, stage, verdict, at, doc from queue_tests where repo = ?1 and tested = ?2 order by id")?;
+        let rows = statement.query_map(params![repo, tested], |r| Ok(TestRow { id: r.get(0)?, repo: r.get(1)?, tested: r.get(2)?, stage: r.get(3)?, verdict: r.get(4)?, at: r.get(5)?, doc: doc_of(r.get(6)?) }))?;
         rows.collect()
     }
 
@@ -1822,7 +1974,19 @@ pub fn put_row(conn: &Connection, row: &Row, change: Option<&Change>) -> rusqlit
     Ok(())
 }
 
-fn insert_schedule(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<i64> {
+pub fn put_planner_in(conn: &Connection, path: &str, doc: &Value) -> rusqlite::Result<()> {
+    conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
+}
+
+pub fn drop_planner_in(conn: &Connection, path: &str) -> rusqlite::Result<()> {
+    conn.execute("delete from planners where path = ?1", [path]).map(|_| ())
+}
+
+pub fn drop_schedule_in(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("delete from schedules where id = ?1", [id]).map(|_| ())
+}
+
+pub fn insert_schedule(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<i64> {
     conn.execute(
         "insert into schedules (repo, name, target, rule, prompt, next, message, made_at, paused, doc) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, json_patch('{}', ?10))",
         params![schedule.repo, schedule.name, schedule.target, schedule.rule, schedule.prompt, schedule.next, schedule.message, schedule.made_at, schedule.paused, schedule.doc.to_string()],
@@ -2415,6 +2579,29 @@ mod tests {
         assert_eq!(db.planner("/w/app").unwrap(), Some(serde_json::json!({ "agent": "claude", "session": "s2" })));
         assert_eq!(db.planner("/w/tool").unwrap(), Some(serde_json::json!({ "agent": "codex" })));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_phone_chat_from_before_dialogs_keeps_its_items_and_takes_one() {
+        let dir = folder("dialogs-migration");
+        let wider = MIGRATIONS.iter().position(|s| matches!(s, Step::Sql(sql) if sql.contains("phone_chat_wider"))).unwrap();
+        let conn = connect(&dir.join(FILE)).unwrap();
+        for step in &MIGRATIONS[..wider] {
+            match step {
+                Step::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Step::Run(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.pragma_update(None, "user_version", wider as i64).unwrap();
+        conn.execute("insert into phone_chat (repo, seq, at, kind, client, read, doc) values ('r', 1, 5.0, 'me', 'c1', 1, '{\"text\":\"hi\"}')", []).unwrap();
+        drop(conn);
+        let db = Db::open(&dir).unwrap();
+        let kept = db.phone_item_of("r", "c1").unwrap().unwrap();
+        assert_eq!((kept.seq, kept.doc["text"].as_str()), (1, Some("hi")));
+        let asked = db.put_phone_item("r", "dialog", None, None, &serde_json::json!({ "state": "open" })).unwrap();
+        assert_eq!(asked.seq, 2);
+        assert_eq!(db.phone_dialogs().unwrap().len(), 1);
+        assert_eq!(db.phone_dialog("r").unwrap().unwrap().seq, 2);
     }
 
     #[test]

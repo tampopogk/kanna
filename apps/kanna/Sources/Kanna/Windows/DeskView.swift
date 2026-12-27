@@ -79,12 +79,20 @@ struct ShelfTask: Equatable {
     var holding: String? = nil
 
     static func holding(_ entry: JSON, running: Bool, status: String?) -> String? {
-        guard running else { return entry["stopped"]?.string == "yielded" ? "yielded its runner" : nil }
+        guard running else { return entry["stopped"]?.string == "yielded" ? "yielded its runner" : asked(entry) }
+        if status == "needs-you" { return asked(entry) }
         guard status == "idle" else { return nil }
         if let reason = entry["holding"]?["for"]?.string { return "idle, waiting for " + reason }
         guard case .array(let on)? = entry["holding"]?["on"] else { return nil }
         let names = on.compactMap(\.string)
         return names.isEmpty ? nil : "idle, waiting on " + names.joined(separator: ", ")
+    }
+
+    static func asked(_ entry: JSON) -> String? {
+        guard let kind = entry["asked"]?["kind"]?.string else { return nil }
+        let first = entry["asked"]?["what"]?.string?.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        guard let first else { return "asked for " + kind }
+        return "asked: " + (first.count > 80 ? String(first.prefix(79)) + "…" : first)
     }
 
     static func stack(_ entry: JSON) -> String? {
@@ -97,6 +105,7 @@ struct ShelfTask: Equatable {
         case "stale": return "stale · behind " + names("stale")
         case "after": return "merges after " + names("bases")
         case "conflicts": return "conflicts"
+        case "untested": return "no tests"
         case "ready": return "ready"
         default: return nil
         }
@@ -497,7 +506,6 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     private var chosen: String?
     private var chosenAt = 0
     private(set) var keyed = false
-    private var started: String?
     private var responderWatch: NSKeyValueObservation?
     private var ticker: Timer?
     private var deskKept: [String: DeskRow] = [:]
@@ -662,7 +670,6 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     private var firstRow: String? { found.first ?? (query.isEmpty ? shown?.tasks.first?.identity : nil) }
 
     func clearSearch() {
-        started = nil
         guard !query.isEmpty || !search.stringValue.isEmpty else { return }
         search.stringValue = ""
         searched()
@@ -771,10 +778,7 @@ final class DeskView: NSView, NSSearchFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool { perform(selector) }
 
-    private func start(_ task: String) {
-        if !query.isEmpty { started = task }
-        onStart?(task)
-    }
+    private func start(_ task: String) { onStart?(task) }
 
     var note: String { noteBar.isHidden ? "" : noteBar.text }
 
@@ -842,7 +846,6 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     func show(_ page: DeskPage) {
         if page == shown { return }
         shown = page
-        if let started, !page.shelf.contains(where: { $0.id == started }) { clearSearch() }
         if let chosen, let at = order.firstIndex(of: chosen) { chosenAt = at }
         lay(page, top: scrollTop)
     }

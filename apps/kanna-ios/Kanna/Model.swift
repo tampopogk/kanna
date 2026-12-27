@@ -80,7 +80,7 @@ enum Planner: Equatable {
 
 enum Receipt: Equatable {
     case none, sent, read
-    case waitingTurn, waitingPlanner, waitingStart, dayOld
+    case waitingTurn, waitingQuestion, waitingPlanner, waitingStart, dayOld
     case waitingMachine(String)
     case waitingLink
 }
@@ -136,6 +136,7 @@ enum ChatKind {
     case planner([Block])
     case ask([AskOption])
     case answered(String)
+    case dialog(Dialog)
     case sys(String)
     case round(String, String)
 }
@@ -148,7 +149,7 @@ struct ChatItem: Identifiable {
 }
 
 enum Status {
-    case working, needs, idle, ready, conflicts, stale, stopped, waiting, blocked
+    case working, needs, idle, ready, conflicts, stale, stopped, waiting, blocked, merging, failed
 
     init(wire: String) {
         switch wire {
@@ -160,6 +161,8 @@ enum Status {
         case "stale": self = .stale
         case "waiting": self = .waiting
         case "blocked": self = .blocked
+        case "merging": self = .merging
+        case "failed": self = .failed
         default: self = .stopped
         }
     }
@@ -183,6 +186,7 @@ struct WorkItem: Identifiable {
     var desk: String?
     var machine: String?
     var agent = "claude"
+    var asksInTerminal = false
     var age = ""
     var after = ""
     var branch: String?
@@ -190,6 +194,8 @@ struct WorkItem: Identifiable {
     var thread: [Message] = []
     var unreachable = false
     var picking = false
+    var queue: QueueSpot?
+    var failed: String?
 }
 
 enum AppTab { case chat, shelf, quiz, stats, machines }
@@ -207,6 +213,7 @@ struct Repo: Identifiable {
     var tasks: [WorkItem] = []
     var desks: [Desk] = []
     var done: [String] = []
+    var landed: [String] = []
     var down = false
     var lastSeen = ""
     var map: [SubsystemTile] = []
