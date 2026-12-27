@@ -1,9 +1,23 @@
+use crate::agent_programs::Lookup;
 use crate::tasks::git;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const STAND_IN: &str = "refs/kanna/stand-in";
 
 const REMOTE: &str = "refs/remotes/origin";
+
+const SILENT: Duration = Duration::from_secs(60);
+
+const HOOK_SILENT: Duration = Duration::from_secs(600);
+
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+
+const WORDS: usize = 500;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Main {
@@ -88,6 +102,279 @@ pub fn head_of(repo: &Path) -> String {
     main_of(repo).map_or_else(|| "HEAD".into(), |main| main.head)
 }
 
+pub fn has_origin(repo: &Path) -> bool {
+    git(repo, &["remote", "get-url", "origin"]).is_ok()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fetched {
+    At(Main),
+    NoMain,
+    Away(String),
+    Refused(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pushed {
+    Taken,
+    Moved,
+    Away(String),
+    Refused(String),
+}
+
+struct Said {
+    ok: bool,
+    out: String,
+    err: String,
+}
+
+enum Ran {
+    Said(Said),
+    Silent(String),
+}
+
+#[derive(Clone, Default)]
+pub struct Remote {
+    programs: Option<Lookup>,
+    silent: Option<Duration>,
+}
+
+impl Remote {
+    pub fn new(programs: Lookup) -> Remote {
+        Remote { programs: Some(programs), silent: None }
+    }
+
+    fn command(&self, repo: &Path) -> Command {
+        let found = self.programs.as_ref().map(|programs| programs.command("git", Some(repo)));
+        let mut command = match found {
+            Some(Ok(command)) => command,
+            Some(Err(why)) => {
+                log!("kanna-daemon: runs the daemon's own git for {}: {why}", repo.display());
+                Command::new("git")
+            }
+            None => Command::new("git"),
+        };
+        command.env("GIT_TERMINAL_PROMPT", "0").env("SSH_ASKPASS_REQUIRE", "never").env("LC_ALL", "C").env_remove("GIT_ASKPASS").env_remove("SSH_ASKPASS").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE");
+        command.arg("-C").arg(repo);
+        command
+    }
+
+    fn run(&self, repo: &Path, args: &[&str], silent: Duration) -> Ran {
+        let limit = self.silent.unwrap_or(silent);
+        let mut command = self.command(repo);
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => return Ran::Said(Said { ok: false, out: String::new(), err: format!("fatal: can't run git: {error}") }),
+        };
+        let heard = Arc::new(Mutex::new(Instant::now()));
+        let out = child.stdout.take().map(|pipe| listen(pipe, heard.clone()));
+        let err = child.stderr.take().map(|pipe| listen(pipe, heard.clone()));
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {}
+                Err(_) => break None,
+            }
+            if heard.lock().is_ok_and(|at| at.elapsed() > limit) {
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.wait();
+                return Ran::Silent(format!("nothing from origin within {} s", limit.as_secs_f64()));
+            }
+            std::thread::sleep(LOOK_EVERY);
+        };
+        let read = |said: Option<Arc<Mutex<Heard>>>| said.map(|said| finished(&said)).unwrap_or_default();
+        Ran::Said(Said { ok: status.is_some_and(|s| s.success()), out: read(out), err: read(err) })
+    }
+
+    fn named(&self, repo: &Path) -> Result<Option<String>, Fetched> {
+        match self.run(repo, &["ls-remote", "--symref", "origin", "HEAD"], SILENT) {
+            Ran::Silent(why) => Err(Fetched::Away(why)),
+            Ran::Said(said) if !said.ok => Err(unanswered(&said.err)),
+            Ran::Said(said) => {
+                let head = said.out.lines().any(|line| line.ends_with("\tHEAD") && !line.starts_with("ref: "));
+                let named = said.out.lines().find_map(|line| line.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD")).map(String::from);
+                Ok(named.filter(|_| head))
+            }
+        }
+    }
+
+    pub fn fetch(&self, repo: &Path) -> Fetched {
+        if let Some(main) = heard(repo) {
+            match self.fetch_branch(repo, &main.branch) {
+                Fetched::NoMain => {}
+                fetched => return fetched,
+            }
+        }
+        let branch = match self.named(repo) {
+            Ok(Some(branch)) => branch,
+            Ok(None) => return Fetched::NoMain,
+            Err(fetched) => return fetched,
+        };
+        let fetched = self.fetch_branch(repo, &branch);
+        if matches!(fetched, Fetched::At(_)) {
+            if let Err(error) = git(repo, &["symbolic-ref", &format!("{REMOTE}/HEAD"), &format!("{REMOTE}/{branch}")]) {
+                log!("kanna-daemon: can't record {}'s default branch: {error}", repo.display());
+            }
+        }
+        fetched
+    }
+
+    fn fetch_branch(&self, repo: &Path, branch: &str) -> Fetched {
+        let refname = format!("{REMOTE}/{branch}");
+        match self.run(repo, &["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--progress", "origin", &format!("+refs/heads/{branch}:{refname}")], SILENT) {
+            Ran::Silent(why) => Fetched::Away(why),
+            Ran::Said(said) if said.ok => match git(repo, &["rev-parse", "--verify", &refname]) {
+                Ok(head) => Fetched::At(Main { branch: branch.into(), head, refname }),
+                Err(why) => Fetched::Refused(why),
+            },
+            Ran::Said(said) if said.err.contains("couldn't find remote ref") => Fetched::NoMain,
+            Ran::Said(said) => unanswered(&said.err),
+        }
+    }
+
+    pub fn push(&self, repo: &Path, tip: &str, branch: &str) -> Pushed {
+        let hooked = git_path(repo, "hooks/pre-push").is_some_and(|hook| hook.is_file());
+        let ran = self.run(repo, &["push", "--porcelain", "--progress", "--no-follow-tags", "--recurse-submodules=no", "origin", &format!("{tip}:refs/heads/{branch}")], if hooked { HOOK_SILENT } else { SILENT });
+        let pushed = match ran {
+            Ran::Silent(why) => return Pushed::Away(why),
+            Ran::Said(said) => answer(&said, branch),
+        };
+        match pushed {
+            Pushed::Taken => {
+                if !heard(repo).is_some_and(|main| main.head == tip) {
+                    if let Err(error) = git(repo, &["update-ref", &format!("{REMOTE}/{branch}"), tip]) {
+                        log!("kanna-daemon: {} has {tip} on origin, but can't record it: {error}", repo.display());
+                    }
+                }
+                Pushed::Taken
+            }
+            Pushed::Moved => match self.fetch(repo) {
+                Fetched::At(main) if contains(repo, tip, &main.head) => Pushed::Taken,
+                Fetched::At(_) | Fetched::NoMain => Pushed::Moved,
+                Fetched::Away(why) => Pushed::Away(why),
+                Fetched::Refused(why) => Pushed::Refused(why),
+            },
+            other => other,
+        }
+    }
+}
+
+fn git_path(repo: &Path, name: &str) -> Option<std::path::PathBuf> {
+    git(repo, &["rev-parse", "--path-format=absolute", "--git-path", name]).ok().map(Into::into)
+}
+
+#[derive(Default)]
+struct Heard {
+    bytes: Vec<u8>,
+    over: bool,
+}
+
+fn listen(mut pipe: impl Read + Send + 'static, at: Arc<Mutex<Instant>>) -> Arc<Mutex<Heard>> {
+    let heard = Arc::new(Mutex::new(Heard::default()));
+    let into = heard.clone();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(n @ 1..) = pipe.read(&mut buffer) {
+            if let (Ok(mut heard), Ok(mut at)) = (into.lock(), at.lock()) {
+                heard.bytes.extend_from_slice(&buffer[..n]);
+                *at = Instant::now();
+            }
+        }
+        if let Ok(mut heard) = into.lock() {
+            heard.over = true;
+        }
+    });
+    heard
+}
+
+fn finished(heard: &Mutex<Heard>) -> String {
+    let by = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Ok(heard) = heard.lock() {
+            if heard.over || Instant::now() >= by {
+                return String::from_utf8_lossy(&heard.bytes).into_owned();
+            }
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+}
+
+fn answer(said: &Said, branch: &str) -> Pushed {
+    let to = format!(":refs/heads/{branch}\t");
+    let line = said.out.lines().find(|line| line.contains(&to));
+    match line.and_then(|line| line.split_once(&to)).map(|(from, summary)| (from.starts_with('!'), summary)) {
+        Some((false, _)) if said.ok => Pushed::Taken,
+        Some((true, summary)) => match summary {
+            _ if summary.contains("(fetch first)") || summary.contains("(non-fast-forward)") || summary.contains("cannot lock ref") || summary.contains("failed to update ref") => Pushed::Moved,
+            _ if summary.starts_with("[remote failure]") => Pushed::Away(words(&said.err, summary)),
+            _ => Pushed::Refused(words(&said.err, summary)),
+        },
+        _ => match away(&said.err) {
+            true => Pushed::Away(words(&said.err, "origin gave no answer")),
+            false => Pushed::Refused(words(&said.err, "origin gave no reason")),
+        },
+    }
+}
+
+fn unanswered(err: &str) -> Fetched {
+    match away(err) {
+        true => Fetched::Away(words(err, "origin gave no answer")),
+        false => Fetched::Refused(words(err, "origin gave no reason")),
+    }
+}
+
+fn away(err: &str) -> bool {
+    const SIGNS: [&str; 22] = [
+        "could not resolve host",
+        "couldn't connect",
+        "could not connect",
+        "failed to connect",
+        "connection refused",
+        "connection timed out",
+        "connection reset",
+        "connection closed",
+        "connection was",
+        "operation timed out",
+        "timeout was reached",
+        "network is unreachable",
+        "network is down",
+        "no route to host",
+        "unexpected disconnect",
+        "hung up unexpectedly",
+        "early eof",
+        "empty reply from server",
+        "ssl_error_syscall",
+        "returned error: 5",
+        "returned error: 429",
+        "internal server error",
+    ];
+    let err = err.to_lowercase();
+    SIGNS.iter().any(|sign| err.contains(sign))
+}
+
+fn words(err: &str, otherwise: &str) -> String {
+    let lines: Vec<&str> = err.lines().map(|line| line.rsplit('\r').next().unwrap_or(line).trim()).collect();
+    let remote: Vec<&str> = lines.iter().filter_map(|line| line.strip_prefix("remote:")).map(str::trim).filter(|line| !line.is_empty() && !progress(line)).collect();
+    let own = || lines.iter().filter(|line| !line.is_empty() && !line.starts_with("remote:") && !line.starts_with("To ") && !line.starts_with("error: failed to push") && !line.starts_with("hint:") && !progress(line)).copied().collect::<Vec<&str>>();
+    let said = if remote.is_empty() { own() } else { remote };
+    let said = said.join(" ").split(' ').map(crate::session::clone::without_secret).collect::<Vec<_>>().join(" ");
+    match said.is_empty() {
+        true => otherwise.to_string(),
+        false => said.chars().take(WORDS).collect(),
+    }
+}
+
+fn progress(line: &str) -> bool {
+    ["Enumerating objects", "Counting objects", "Compressing objects", "Writing objects", "Receiving objects", "Resolving deltas", "Unpacking objects", "Delta compression", "Total "].iter().any(|start| line.starts_with(start))
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -167,5 +454,93 @@ pub mod tests {
         assert!(crate::task_scripts::merged(&lab.repo, &folder));
         sh(&lab.repo, "git reset -q --hard HEAD~2");
         assert!(matches!(crate::task_scripts::clean_up(&lab.repo, &folder), crate::task_scripts::Cleanup::Removed { .. }), "whatever the checkout has");
+    }
+
+    fn tip(repo: &Path, name: &str) -> String {
+        sh(repo, &format!("git checkout -q --detach && echo {name} >{name} && git add {name} && git commit -q -m {name} && git rev-parse HEAD && git checkout -q main"))
+    }
+
+    fn away_from(repo: &Path) {
+        sh(repo, "git config url.http://127.0.0.1:1/.insteadOf \"$(git config remote.origin.url)\"");
+    }
+
+    fn back(repo: &Path) {
+        sh(repo, "git config --unset url.http://127.0.0.1:1/.insteadOf");
+    }
+
+    fn hook(repo: &Path, name: &str, script: &str) {
+        sh(repo, &format!("mkdir -p {0} && printf '#!/bin/sh\n{script}\n' >{name} && chmod +x {name}", Path::new(name).parent().unwrap().display()));
+    }
+
+    #[test]
+    fn a_push_is_taken_once_and_again_when_its_answer_was_lost() {
+        let lab = lab("push");
+        let remote = Remote::default();
+        let a = tip(&lab.repo, "a");
+        assert_eq!(remote.push(&lab.repo, &a, "main"), Pushed::Taken);
+        assert_eq!(heard(&lab.repo).unwrap().head, a, "and origin's main is known to be there");
+        assert_eq!(remote.push(&lab.repo, &a, "main"), Pushed::Taken, "up to date");
+        sh(&lab.dir, "git clone -q origin.git other && cd other && git commit -q --allow-empty -m theirs && git push -q origin main");
+        assert_eq!(remote.push(&lab.repo, &a, "main"), Pushed::Taken, "origin went on from it");
+        assert_eq!(heard(&lab.repo).unwrap().head, sh(&lab.dir, "git -C other rev-parse HEAD"));
+    }
+
+    #[test]
+    fn a_push_that_lost_the_race_says_main_moved_and_fetches_it() {
+        let lab = lab("race");
+        let b = tip(&lab.repo, "b");
+        let theirs = sh(&lab.dir, "git clone -q origin.git other && cd other && git commit -q --allow-empty -m theirs && git push -q origin main && git rev-parse HEAD");
+        assert_eq!(Remote::default().push(&lab.repo, &b, "main"), Pushed::Moved);
+        assert_eq!(heard(&lab.repo).unwrap().head, theirs);
+        assert_eq!(Remote::default().push(&lab.repo, &b, "main"), Pushed::Moved, "and still does once fetched");
+        assert_eq!(sh(&lab.dir, "git -C origin.git rev-parse main"), theirs, "never forced");
+    }
+
+    #[test]
+    fn a_refusal_says_why_in_origin_s_words_and_no_answer_is_away() {
+        let lab = lab("refused");
+        let c = tip(&lab.repo, "c");
+        hook(&lab.repo, "../origin.git/hooks/pre-receive", "echo main is protected >&2; exit 1");
+        assert_eq!(Remote::default().push(&lab.repo, &c, "main"), Pushed::Refused("main is protected".into()));
+        away_from(&lab.repo);
+        assert!(matches!(Remote::default().push(&lab.repo, &c, "main"), Pushed::Away(why) if why.contains("127.0.0.1")));
+        assert!(matches!(Remote::default().fetch(&lab.repo), Fetched::Away(_)));
+        back(&lab.repo);
+        sh(&lab.dir, "mv origin.git gone.git");
+        assert!(matches!(Remote::default().fetch(&lab.repo), Fetched::Refused(why) if why.contains("does not appear to be a git repository")));
+    }
+
+    #[test]
+    fn a_push_runs_the_repo_s_own_hook_and_an_origin_that_says_nothing_is_away() {
+        let lab = lab("hook");
+        let d = tip(&lab.repo, "d");
+        hook(&lab.repo, ".git/hooks/pre-push", "echo no large files >&2; exit 1");
+        assert_eq!(Remote::default().push(&lab.repo, &d, "main"), Pushed::Refused("no large files".into()));
+        hook(&lab.repo, ".git/hooks/pre-push", "sleep 30");
+        let started = Instant::now();
+        let quick = Remote { silent: Some(Duration::from_millis(400)), ..Remote::default() };
+        assert!(matches!(quick.push(&lab.repo, &d, "main"), Pushed::Away(_)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_fetch_finds_origin_s_default_branch_or_that_it_has_none() {
+        let lab = lab("default");
+        sh(&lab.repo, "git push -q origin HEAD:refs/heads/trunk && git -C ../origin.git symbolic-ref HEAD refs/heads/trunk && git -C ../origin.git branch -q -D main && git update-ref -d refs/remotes/origin/main && git remote set-head origin -d 2>/dev/null || true");
+        assert_eq!(heard(&lab.repo), None);
+        assert!(matches!(Remote::default().fetch(&lab.repo), Fetched::At(main) if main.branch == "trunk"));
+        assert_eq!(main_of(&lab.repo).unwrap().branch, "trunk", "and remembers it");
+        sh(&lab.dir, "git init -q --bare empty.git && git -C repo remote remove origin && git -C repo remote add origin \"$PWD/empty.git\"");
+        assert_eq!(Remote::default().fetch(&lab.repo), Fetched::NoMain);
+    }
+
+    #[test]
+    fn git_s_words_lose_their_progress_and_any_secret() {
+        assert_eq!(words("Enumerating objects: 3, done.\nremote: \nremote: error: GH006: Protected branch update failed.\nTo github.com:a/b\nerror: failed to push some refs", "x"), "error: GH006: Protected branch update failed.");
+        assert_eq!(words("fatal: unable to access https://me:token@example.com/a/", "x"), "fatal: unable to access https://example.com/a/");
+        assert_eq!(words("To x\n", "[remote rejected] (no)"), "[remote rejected] (no)");
+        for (said, is) in [("fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com", true), ("ssh: connect to host github.com port 22: Operation timed out", true), ("fatal: unable to access 'u': The requested URL returned error: 503", true), ("fatal: Authentication failed for 'u'", false), ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", false), ("git@github.com: Permission denied (publickey).", false), ("remote: Repository not found.", false)] {
+            assert_eq!(away(said), is, "{said}");
+        }
     }
 }
