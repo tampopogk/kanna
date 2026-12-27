@@ -6,7 +6,7 @@ A project has **one merge queue**, on the machine its `merge-queue.kojo` names, 
 
 ## Contents
 
-[1. Why](#1-why) · [2. One queue](#2-one-queue) · [3. A batch](#3-a-batch) · [4. Where a batch starts](#4-where-a-batch-starts) · [5. When origin doesn't take it](#5-when-origin-doesnt-take-it) · [6. Local mains](#6-local-mains) · [7. Who owns what](#7-who-owns-what) · [8. Decided](#8-decided) · [9. Building it](#9-building-it) · [10. Rejected](#10-rejected)
+[1. Why](#1-why) · [2. One queue](#2-one-queue) · [3. A batch](#3-a-batch) · [4. While GitHub is away](#4-while-github-is-away) · [5. When origin says no](#5-when-origin-says-no) · [6. Local mains](#6-local-mains) · [7. Who owns what](#7-who-owns-what) · [8. Decided](#8-decided) · [9. Building it](#9-building-it) · [10. Rejected](#10-rejected)
 
 ## 1. Why
 
