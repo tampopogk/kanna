@@ -137,6 +137,10 @@ extension AppController {
             view["key"] = keyWindow?["id"] ?? .null
             return view
         }
+        commands["debug.blank"] = { [weak self] _ in
+            let list = { (ids: Set<String>?) -> JSON in .array((ids ?? []).sorted().map { .string($0) }) }
+            return ["now": list(self?.blanks), "seen": list(self?.blankSeen)]
+        }
         commands["debug.snapshot"] = { [weak self] args in
             guard let self else { return [:] }
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? controllers.keys.sorted().first
