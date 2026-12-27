@@ -42,10 +42,12 @@ struct CommentBoxTests {
     }
 
     @Test func aNarrowComposerKeepsPostInside() {
-        let box = CommentBox(composer: (), width: 200)
-        type(long, into: box.field)
-        #expect(box.parts["hint"] == nil)
-        expectLaidOut(box.parts)
+        for (width, hinted) in [(200.0, true), (120.0, false)] {
+            let box = CommentBox(composer: (), width: width)
+            type(long, into: box.field)
+            #expect((box.parts["hint"] != nil) == hinted)
+            expectLaidOut(box.parts)
+        }
     }
 
     @Test func replyGrowsWithItsText() {

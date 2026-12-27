@@ -794,7 +794,7 @@ scenario stacked_tasks M4
 stacked_tasks() {
   start_daemon && start_app || { echo "stacked_tasks line $LINENO"; return 1; }
   local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" agent="$repo_root/tools/mock-agent/mock-agent"
-  mkdir -p "$repo" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "stacked_tasks line $LINENO"; return 1; }
+  mkdir -p "$repo/.kanna" && printf '{"version": 1, "merge": {"test": "true"}}\n' >"$repo/.kanna/config.json" && printf '.kanna/tmp/\n' >"$repo/.gitignore" && git -C "$repo" init -q -b main && git -C "$repo" add -A && git -C "$repo" -c user.email=e@e -c user.name=e commit -q -m first || { echo "stacked_tasks line $LINENO"; return 1; }
   git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
   repo="$(cd "$repo" && pwd -P)"
   in_repo() { (cd "$repo" && kanna "$@"); }
@@ -902,7 +902,7 @@ print(next((t.get("folder") or "" for t in r["shelf"] + r.get("merging", []) if 
   said="$(in_repo task merge "$a" -m "add a" 2>&1)" || { echo "merge_claims_ready: A didn't go into the queue: $said"; return 1; }
   check wait_for 30 test -e "$gate.testing" || { echo "merge_claims_ready: A's tests didn't start"; tail -30 "$out/daemon.log"; return 1; }
   local listed; listed="$(in_repo task list)"
-  grep -qE "^$(sid 1) +A +testing" <<<"$listed" || { echo "merge_claims_ready: A doesn't show its queue state:"; echo "$listed"; return 1; }
+  grep -qE "^$(sid 1) +A +in the batch +1st of 1 · testing" <<<"$listed" || { echo "$listed"; echo "merge_claims_ready: A doesn't show its queue state"; return 1; }
   sed -n '/^Shelf/,$p' <<<"$listed" | grep -E "^$(sid 2) +B " | grep -qvE "blocked|waits for" || { echo "merge_claims_ready: B is still blocked while A is in the queue:"; echo "$listed"; return 1; }
   machine_runners 1
   check wait_for 20 eval '[[ -n "$(folder "$b")" ]]' || { echo "merge_claims_ready: a Shelf runner didn't start B while A is testing"; in_repo task list; return 1; }

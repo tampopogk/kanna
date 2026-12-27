@@ -25,6 +25,8 @@ Every run stops what it started however it ends, and first stops what runs
 it can't see anymore left behind (docs/specs/e2e-cleanup.md). Run it
 unsandboxed: it needs ps, signals, Unix sockets and /tmp.
 
+Logs go in target/e2e-kanna, or $KANNA_E2E_OUT: runs at the same time each need their own.
+
 Uses target/Kanna.app (or $KANNA_E2E_APP) and the kanna, kanna-daemon and kanna-keeper inside it,
 and target/PROFILE/kanna-build (debug in a worktree, release in the main checkout: docs/specs/build-store.md)
 (scripts/build.sh). The private instance gets:
@@ -44,7 +46,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="${KANNA_E2E_APP:-$repo_root/target/Kanna.app}/Contents/MacOS/Kanna"
 bin="${app%/MacOS/Kanna}/Helpers"
 rust_dir="$(. "$repo_root/scripts/env.sh" && kanna_rust_dir "$repo_root")"
-out="$repo_root/target/e2e-kanna"
+out="${KANNA_E2E_OUT:-$repo_root/target/e2e-kanna}"
 mkdir -p "$out"
 
 slowness() { python3 -c 'import math, os; print(max(1, min(6, math.ceil(os.getloadavg()[0] / os.cpu_count()))))'; }
