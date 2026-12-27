@@ -102,9 +102,9 @@ fn handoff_args(command: &str, session: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-fn write_handoff(command: &str, session: &str, folder: &Path) -> Result<String, String> {
+fn write_handoff(programs: &Lookup, command: &str, session: &str, folder: &Path) -> Result<String, String> {
     let args = handoff_args(command, session).ok_or("no handoff for this agent")?;
-    let mut child = Command::new(&args[0]).args(&args[1..]).current_dir(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("can't run {}: {e}", args[0]))?;
+    let mut child = programs.command(&args[0], Some(folder))?.args(&args[1..]).current_dir(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("can't run {}: {e}", args[0]))?;
     let mut stdout = child.stdout.take().ok_or("no output")?;
     let reading = std::thread::spawn(move || {
         let mut text = String::new();
@@ -268,10 +268,11 @@ impl Tasks {
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Packed(Box::new(moving), id.clone()));
         let events = self.events.clone();
+        let programs = self.agent_programs.borrow().clone();
         std::thread::spawn(move || {
             let base = crate::task_scripts::base(&folder);
             let packed = (|| {
-                let handoff = write_handoff(&agent, &session, &folder).map_err(|why| format!("its agent wrote no handoff: {why}"))? + &workspace;
+                let handoff = write_handoff(&programs, &agent, &session, &folder).map_err(|why| format!("its agent wrote no handoff: {why}"))? + &workspace;
                 fs::create_dir_all(&outbox).map_err(|e| format!("can't make {}: {e}", outbox.display()))?;
                 let packed = transfer::pack(&folder, &task)?;
                 match transfer::bundle(&folder, &packed.branch, &theirs, &outbox.join(format!("{id}.bin"))) {

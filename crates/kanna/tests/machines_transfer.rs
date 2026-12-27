@@ -178,6 +178,44 @@ fn a_claude_task_and_a_codex_task_move_to_another_machine_and_carry_on_there_fro
     within(10, "vm to see mbp own it again", || record(&vm, &task)["owner"].as_str() == Some(key(&mbp).as_str()));
 }
 
+fn machine_whose_shell_finds_its_agents(name: &str, agents: &[&str]) -> Daemon {
+    let daemon = Daemon::start_with(&[("SHELL", "/bin/zsh"), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")]);
+    daemon.kanna(&["machine", "name", name]).ok();
+    for agent in agents {
+        mock(&daemon, agent);
+    }
+    std::fs::write(daemon.dir.join("home/.zshrc"), format!("echo hello from zshrc\n[[ -t 0 && -t 1 ]] && export PATH=\"{}:$PATH\"\n", daemon.dir.join("agents").display())).unwrap();
+    daemon
+}
+
+#[test]
+fn a_task_whose_agent_only_the_interactive_shells_setup_finds_writes_its_handoff_and_moves() {
+    let agents = ["claude", "codex"];
+    let (mbp, vm) = (machine_whose_shell_finds_its_agents("mbp", &agents), machine_whose_shell_finds_its_agents("vm", &agents));
+    pair(&mbp, &vm);
+    let (here, _there) = (clone(&mbp), clone(&vm));
+    for agent in agents {
+        let (task, _, session) = started_task(&mbp, &here, agent);
+        let moved = mbp.kanna(&["task", "move", &task, "vm", "--json"]).json();
+        let folder = moved["folder"].as_str().unwrap_or_else(|| panic!("{moved}")).to_string();
+        carries_on_from_its_handoff(&vm, &task, &folder, &session);
+        let handoff = std::fs::read_to_string(Path::new(&folder).join(".kanna/tmp/handoff.md")).unwrap();
+        assert!(!handoff.contains("hello from zshrc"), "what the shell's setup prints isn't the handoff: {handoff}");
+    }
+}
+
+#[test]
+fn a_task_whose_agent_a_terminal_no_longer_finds_stays_and_says_so() {
+    let (mbp, vm) = (machine_whose_shell_finds_its_agents("mbp", &["claude"]), machine("vm"));
+    pair(&mbp, &vm);
+    let (here, _there) = (clone(&mbp), clone(&vm));
+    let (task, _, _) = started_task(&mbp, &here, "claude");
+    std::fs::remove_file(mbp.dir.join("agents/claude")).unwrap();
+    mbp.kanna(&["task", "move", &task, "vm"]).fails(1, "claude isn't installed here: a terminal doesn't find it");
+    assert!(!shelf_task(&mbp, &task).is_null(), "it stays on mbp, stopped");
+    assert!(shelf_task(&vm, &task).is_null());
+}
+
 #[test]
 fn a_moved_task_is_listed_where_it_runs_and_done_from_the_sender_ends_it_there() {
     let (mbp, vm) = (machine("mbp"), machine("vm"));

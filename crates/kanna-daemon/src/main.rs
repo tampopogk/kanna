@@ -7,6 +7,7 @@ macro_rules! log {
 mod accounts;
 mod agent_stats;
 mod agents;
+mod agent_programs;
 mod app_link;
 mod builds;
 mod cloud;
@@ -398,7 +399,7 @@ fn run() -> Result<(), String> {
     let tasks = Rc::new(tasks::Tasks::open(db.clone(), &state_dir, core.weak(), events.clone()));
     tasks.install(&core);
     *tasks.repos.borrow_mut() = Some(projects::repos());
-    *tasks.terminal_env.borrow_mut() = terminals.env();
+    *tasks.agent_programs.borrow_mut() = agent_programs::Lookup::new(terminals.env());
     let planners = Rc::downgrade(&layout);
     *tasks.planners.borrow_mut() = Some(Box::new(move || {
         let Some(layout) = planners.upgrade() else { return vec![] };
@@ -452,6 +453,7 @@ fn run() -> Result<(), String> {
         })
     }));
     let (parking, run) = (Rc::downgrade(&detector), run_of.clone());
+    let agent_programs = agent_programs::Lookup::new(terminals.env());
     *tasks.parked_job.borrow_mut() = Some(Box::new(move |pane| {
         let program = parking.upgrade()?.program(&run(pane)?)?;
         if program.agent != "claude" {
@@ -460,8 +462,8 @@ fn run() -> Result<(), String> {
         let job = messages::parked_job(&messages::claude_config(program.pid), program.pid)?.ok()?;
         let command = kanna_detect::program::command_of(&program);
         let env = kanna_detect::program::environ(program.pid);
-        let id = job.id.clone();
-        let stop: tasks::StopJob = Box::new(move || messages::stop_job(&command, &env, &job));
+        let (id, programs) = (job.id.clone(), agent_programs.clone());
+        let stop: tasks::StopJob = Box::new(move || messages::stop_job(&programs, &command, &env, &job));
         Some((id, stop))
     }));
     match exits::watch(events.clone()) {
@@ -562,7 +564,7 @@ fn run() -> Result<(), String> {
             None
         }
     };
-    let accounts = accounts::Service::start(&state_dir, machines.as_ref().and_then(|m| m.caller()));
+    let accounts = accounts::Service::start(&state_dir, machines.as_ref().and_then(|m| m.caller()), agent_programs::Lookup::new(terminals.env()));
     let broken = events.clone();
     accounts.on_broken(Box::new(move |account| {
         let _ = broken.send(Event::AccountBroken(account));

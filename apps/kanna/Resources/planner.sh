@@ -7,7 +7,10 @@ has() {
 kanna= zsh= gh=gh repos="$HOME/.kanna-v4/repos" mine="$HOME/.kanna-v4/config.json"
 while [ $# -gt 0 ]; do
   case $1 in
-    --has) has "$2"; exit ;;
+    --has)
+      has "$2" || exit 4
+      [ $# -lt 3 ] || { command -v "$2" && env -0; } >"$3"
+      exit ;;
     --kanna) kanna=$2; shift 2 ;;
     --gh) gh=$2; shift 2 ;;
     --zsh) zsh=$2; shift 2 ;;

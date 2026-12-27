@@ -138,6 +138,21 @@ fn accounts_added_on_one_machine_reach_another_and_come_off_with_removal_and_rev
     app.quit();
 }
 
+#[test]
+fn a_holder_refreshes_its_login_with_the_codex_only_the_interactive_shells_setup_finds() {
+    use std::os::unix::fs::PermissionsExt;
+    let mbp = Daemon::start_with(&[("SHELL", "/bin/zsh"), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")]);
+    let agents = mbp.dir.join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(agents.join("codex"), FAKE_CODEX).unwrap();
+    std::fs::set_permissions(agents.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(mbp.dir.join("home/.zshrc"), format!("export PATH=\"{}:$PATH\" CODEX_HOME=/nowhere\n", agents.display())).unwrap();
+    let login = json!({ "tokens": { "access_token": jwt(), "refresh_token": "rt", "id_token": "id", "account_id": "workspace-1" } }).to_string();
+    let held = ask(&mbp, "accounts", json!({ "action": "add", "kind": "codex-chatgpt", "secret": login }));
+    let renewed = ask(&mbp, "accounts", json!({ "action": "token", "account": held["account"]["id"], "previous": jwt() }));
+    assert_eq!(renewed["tokens"]["accessToken"], format!("{}r", jwt()), "{renewed}");
+}
+
 fn pair(mbp: &Daemon, vm: &Daemon) -> u64 {
     mbp.kanna(&["machine", "name", "mbp"]).ok();
     vm.kanna(&["machine", "name", "vm"]).ok();
