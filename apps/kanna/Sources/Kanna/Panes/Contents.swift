@@ -69,6 +69,7 @@ final class Contents {
     private var logContents: [String: String] = [:]
     private var logLatest: [String: JSON] = [:]
     private var fileSources: [String: (path: String, kind: String, diff: String?)] = [:]
+    private var imageSources: [String: [String]] = [:]
     private var fileContents: [String: String] = [:]
     private var fileLatest: [String: JSON] = [:]
     private var threadSources: [String: String] = [:]
@@ -213,6 +214,10 @@ final class Contents {
             let markdown = MarkdownPaneView(path: path, textSize: spot?.textSize ?? textSize?(id) ?? 1, pageZoom: spot?.pageZoom ?? pageZoom?(id) ?? 1, markup: pane["markup"]?.bool == true, diff: pane["diff"]?.string)
             markdown.canReveal = machine == nil
             markdown.readFile = { [weak self] path, data, done in self?.read(path, data: data, for: id, done: done) }
+            markdown.onImages = { [weak self] paths in
+                self?.imageSources[id] = paths
+                self?.subscribe(images: id)
+            }
             markdown.changeThreads = changer(for: id, path: path)
             markdown.startScrollY = spot?.y
             markdown.onHistory = { [weak self] back in self?.onRequest?("navigate", ["pane": .string(id), back ? "back" : "forward": true]) }
@@ -510,6 +515,7 @@ final class Contents {
         if fileSources.removeValue(forKey: id) != nil {
             fileContents.removeValue(forKey: id)
             fileLatest = fileLatest.filter { fileContents.values.contains($0.key) }
+            imageSources.removeValue(forKey: id)
             onNotice?("file.unsubscribe", ["view": .string(id)])
         }
         if threadSources.removeValue(forKey: id) != nil {
@@ -637,6 +643,7 @@ final class Contents {
         threadLatest = threadLatest.filter { MachineIDs.machine(of: $0.key) != machine }
         for id in ids where fileSources[id] != nil && MachineIDs.machine(of: id) == machine { subscribe(file: id) }
         for id in ids where threadSources[id] != nil && MachineIDs.machine(of: id) == machine { subscribe(threads: id) }
+        for id in ids where imageSources[id] != nil && MachineIDs.machine(of: id) == machine { subscribe(images: id) }
     }
 
     private func marked(_ markup: PageMarkupView?, in id: String) {
@@ -745,6 +752,28 @@ final class Contents {
             let newest = (latest?["serial"]?.number ?? -1) > (answer["serial"]?.number ?? 0) ? latest ?? answer : answer
             if (newest["serial"]?.number ?? 0) > 0 { show(file: newest, in: id) }
         }
+    }
+
+    private func subscribe(images id: String) {
+        guard let paths = imageSources[id], let view = markdown(id), let onCall else { return }
+        onCall("file.images", ["view": .string(id), "paths": .array(paths.map { .string($0) })]) { [weak self, weak view] answer in
+            guard let self, let view, markdown(id) === view, imageSources[id] == paths else { return }
+            if answer["ok"]?.bool == true {
+                view.show(stamps: Self.stamps(answer))
+            } else if answer["error"]?["code"]?.string == "bad_request" {
+                view.readImages()
+            }
+        }
+    }
+
+    func received(images message: JSON, on machine: String?) {
+        let stamps = Self.stamps(message)
+        for id in ids where imageSources[id] != nil && MachineIDs.machine(of: id) == machine { markdown(id)?.show(stamps: stamps) }
+    }
+
+    static func stamps(_ message: JSON) -> [String: String?] {
+        guard case .object(let stamps)? = message["stamps"] else { return [:] }
+        return stamps.mapValues(\.string)
     }
 
     func received(file message: JSON, content: String) {

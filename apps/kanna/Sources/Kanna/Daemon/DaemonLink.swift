@@ -33,6 +33,7 @@ final class DaemonLink: TerminalLink {
     var onQuit: (() -> Void)?
     var onRefused: ((String) -> Void)?
     var onFile: ((String, JSON) -> Void)?
+    var onImages: ((JSON) -> Void)?
     var onMarkup: ((String, JSON) -> Void)?
     var onSerial: ((String, JSON) -> Void)?
     var onRun: ((String, JSON) -> Void)?
@@ -240,6 +241,8 @@ final class DaemonLink: TerminalLink {
             if let content = args["content"]?.string { onLog?(content, args) }
         case "file":
             if let content = args["content"]?.string { onFile?(content, args) }
+        case "images":
+            onImages?(args)
         case "markup":
             if let content = args["content"]?.string { onMarkup?(content, args) }
         case "serial":
