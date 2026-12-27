@@ -25,6 +25,10 @@ fn path_of(args: &Value) -> Result<String, KmuxError> {
     string(args, "path").filter(|p| !p.is_empty()).map(absolute).ok_or_else(|| bad("missing path"))
 }
 
+pub fn stamp(meta: &std::fs::Metadata) -> String {
+    format!("{}:{}:{}:{}.{}", meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
+}
+
 pub fn read(args: &Value) -> Result<Map, KmuxError> {
     let path = path_of(args)?;
     let real = resolve(&path)?;
@@ -40,7 +44,7 @@ pub fn read(args: &Value) -> Result<Map, KmuxError> {
     out.insert("path".into(), json!(real.to_string_lossy()));
     out.insert("type".into(), json!(kind));
     out.insert("size".into(), json!(meta.len()));
-    out.insert("stamp".into(), json!(format!("{}:{}:{}:{}.{}", meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())));
+    out.insert("stamp".into(), json!(stamp(&meta)));
     if args.get("data") == Some(&Value::Bool(true)) && kind == "file" && args.get("from").is_some() {
         use std::io::{Read, Seek, SeekFrom};
         let from = args.get("from").and_then(Value::as_u64).unwrap_or(0).min(meta.len());

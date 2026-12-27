@@ -411,6 +411,15 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
         doc text not null default '{}' check (json_valid(doc)),
         at real not null
     );
+"), Step::Sql("
+    create table traffic (
+        day integer not null,
+        peer text not null,
+        kind text not null,
+        relayed integer not null,
+        direct integer not null,
+        primary key (day, peer, kind)
+    );
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -1027,6 +1036,24 @@ impl Db {
 
     pub fn put_machines(&self, doc: &Value) -> rusqlite::Result<()> {
         self.conn.execute("insert into machines (id, doc) values (1, ?1) on conflict (id) do update set doc = excluded.doc", params![doc.to_string()]).map(|_| ())
+    }
+
+    pub fn traffic(&self, first_day: i64) -> rusqlite::Result<Vec<(crate::traffic::Key, kanna_net::Bytes)>> {
+        let mut statement = self.conn.prepare("select day, peer, kind, relayed, direct from traffic where day >= ?1")?;
+        let rows = statement.query_map([first_day], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), kanna_net::Bytes { relayed: r.get::<_, i64>(3)? as u64, direct: r.get::<_, i64>(4)? as u64 })))?;
+        rows.collect()
+    }
+
+    pub fn put_traffic(&self, rows: &[(crate::traffic::Key, kanna_net::Bytes)], first_day: i64) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for ((day, peer, kind), bytes) in rows {
+            tx.execute(
+                "insert into traffic (day, peer, kind, relayed, direct) values (?1, ?2, ?3, ?4, ?5) on conflict (day, peer, kind) do update set relayed = excluded.relayed, direct = excluded.direct",
+                params![day, peer, kind, bytes.relayed as i64, bytes.direct as i64],
+            )?;
+        }
+        tx.execute("delete from traffic where day < ?1", [first_day])?;
+        tx.commit()
     }
 
     pub fn put_layout(&self, doc: &Value) -> rusqlite::Result<()> {

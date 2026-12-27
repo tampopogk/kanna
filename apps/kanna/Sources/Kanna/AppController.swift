@@ -307,6 +307,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.onDiffPiece = { [weak self] content, message in self?.contents.received(diffPiece: message, content: content) }
         link.onLog = { [weak self] content, message in self?.contents.received(log: message, content: content) }
         link.onFile = { [weak self] content, message in self?.contents.received(file: message, content: content) }
+        link.onImages = { [weak self] message in self?.contents.received(images: message, on: machine) }
         link.onMarkup = { [weak self] content, message in self?.contents.received(markup: message, content: content) }
         link.onSerial = { [weak self] content, message in self?.contents.received(serial: message, content: content) }
         link.onRun = { [weak self] content, message in self?.contents.received(run: message, content: content) }

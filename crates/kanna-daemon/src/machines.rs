@@ -1,6 +1,7 @@
 use crate::app_link::AppLink;
 use crate::db::Db;
 use crate::replica::{Peer, Roster};
+use crate::traffic::Ledger;
 use crate::Event;
 use kanna_mux::json::{json, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
@@ -17,12 +18,15 @@ const CONFIRM: &str = "app.machine.confirm";
 
 pub type Withdraw = std::sync::Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>;
 
+const COUNT_EVERY: Duration = Duration::from_secs(60);
+
 const EXCHANGE_WAIT: Duration = Duration::from_secs(20);
 
 pub struct Machines {
     runtime: tokio::runtime::Runtime,
     node: Result<Node, String>,
     withdraw: std::sync::OnceLock<Withdraw>,
+    ledger: Ledger,
 }
 
 struct DaemonHost(Mutex<crate::runtime::Events>, std::sync::Arc<crate::wire::Wire>, PathBuf, PathBuf);
@@ -74,6 +78,14 @@ impl Host for DaemonHost {
 
     fn bundle(&self, _from: String, path: String, stream: std::os::unix::net::UnixStream) {
         let _ = std::thread::Builder::new().name("kanna.bundle.send".into()).spawn(move || crate::ios_apps::serve(&path, stream));
+    }
+
+    fn path(&self, peer: String, dialed: bool, from: Option<&'static str>, to: &'static str) {
+        let link = if dialed { format!("this machine's link to {peer}") } else { format!("{peer}'s link to this machine") };
+        match from {
+            Some(from) => log!("kanna-daemon: {link} moved from {from} to {to}"),
+            None => log!("kanna-daemon: {link} goes over {to}"),
+        }
     }
 
     fn nudged(&self) {
@@ -182,13 +194,22 @@ fn port() -> Option<u16> {
 impl Machines {
     pub fn start(state_dir: &Path, db: &Db, events: crate::runtime::Events, wire: std::sync::Arc<crate::wire::Wire>) -> Result<Machines, String> {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("kanna.machines").enable_all().build().map_err(|e| format!("can't start the machines' runtime: {e}"))?;
+        let counting = events.clone();
         let node = kanna_net::read_key(&state_dir.join(KEY)).and_then(|secret| {
             let saved = db.machines().unwrap_or_else(|_| json!({}));
             let mdns = std::env::var("KANNA_MACHINE_MDNS").map_or(true, |v| v != "0");
-            let config = Config { secret, saved, name: hostname(), capabilities: capabilities(), port: port(), mdns, release: release() };
+            let config = Config { secret, saved, name: hostname(), capabilities: capabilities(), port: port(), mdns, release: release(), patience: kanna_net::PATIENCE };
             runtime.block_on(Node::start(config, Box::new(DaemonHost(Mutex::new(events), wire, crate::transfer::inbox(state_dir), state_dir.to_path_buf()))))
         });
-        Ok(Machines { runtime, node, withdraw: std::sync::OnceLock::new() })
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(COUNT_EVERY).await;
+                if counting.send(Event::Traffic).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Machines { runtime, node, withdraw: std::sync::OnceLock::new(), ledger: Ledger::load(db, crate::stats::now()) })
     }
 
     pub fn before_revoke(&self, withdraw: Withdraw) {
@@ -226,6 +247,7 @@ impl Machines {
         let host = string(&args, "host").map(String::from);
         let needs_host = |host: Option<String>| host.ok_or_else(|| KmuxError::new("bad_request", format!("machine {action} needs a machine: its name or key")));
         match action.as_str() {
+            "status" if args["traffic"] == true => responder.reply(object(self.with_traffic(node.status()))),
             "status" => responder.reply(object(node.status())),
             "certify" => responder.reply(string(&args, "key").ok_or_else(|| KmuxError::new("bad_request", "machine certify needs the app's endpoint KEY")).and_then(|key| node.certify(key).map_err(error)).and_then(|cert| object(json!({ "cert": cert })))),
             "name" => responder.reply(string(&args, "name").ok_or_else(|| KmuxError::new("bad_request", "machine name needs a NAME")).and_then(|name| node.rename(name).map_err(error)).and_then(object)),
@@ -299,6 +321,27 @@ impl Machines {
             }
             other => responder.reply(Err(KmuxError::new("bad_request", format!("unknown machine action \"{other}\" (status, name, offer, wait, pair, revoke, addr, relay, ping, sync, certify, tenant, update or call)")))),
         }
+    }
+
+    fn count(&self) {
+        if let Ok(node) = &self.node {
+            self.ledger.add(node.take_traffic(), crate::stats::now());
+        }
+    }
+
+    pub fn save_traffic(&self, db: &Db) {
+        self.count();
+        self.ledger.save(db, crate::stats::now());
+    }
+
+    fn with_traffic(&self, mut status: Value) -> Value {
+        self.count();
+        for list in ["peers", "phones"] {
+            for peer in status[list].as_array_mut().into_iter().flatten().filter(|p| p["me"] != true) {
+                peer["traffic"] = self.ledger.of(peer["key"].as_str().unwrap_or_default(), crate::stats::now());
+            }
+        }
+        status
     }
 
     fn spawn(&self, responder: Responder, work: impl std::future::Future<Output = Result<Value, Failure>> + Send + 'static) {

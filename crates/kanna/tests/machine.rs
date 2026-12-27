@@ -48,7 +48,7 @@ fn a_paired_machine_runs_any_command_on_another_and_an_unpaired_or_revoked_one_i
     }
 
     stranger.kanna(&["machine", "addr", offer["key"].as_str().unwrap(), &format!("127.0.0.1:{}", offer["port"])]).ok();
-    stranger.kanna(&["--host", offer["key"].as_str().unwrap(), "task", "list"]).fails(1, "refused this machine: it doesn't know this machine's key (pair the two with kanna machine pair) [unpaired]");
+    stranger.kanna(&["--host", offer["key"].as_str().unwrap(), "task", "list"]).fails(1, "isn't one of your machines (pair the two with kanna machine pair) [unpaired]");
     stranger.kanna(&["--host", "vm", "task", "list"]).fails(4, "no machine \"vm\" among your machines");
     assert!(!vm.kanna(&["workspace", "list", "--all"]).ok().contains("stranger"));
 

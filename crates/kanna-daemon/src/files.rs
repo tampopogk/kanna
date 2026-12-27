@@ -11,9 +11,9 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-const QUIET: Duration = Duration::from_millis(100);
+pub(crate) const QUIET: Duration = Duration::from_millis(100);
 
-const GATHER: Duration = Duration::from_secs(1);
+pub(crate) const GATHER: Duration = Duration::from_secs(1);
 
 const BASE_CHECK: Duration = Duration::from_secs(2);
 
@@ -342,13 +342,17 @@ fn compare(path: &Path, diff: &str, fields: &mut Map) {
     fields.insert("base".into(), json!({ "commit": commit, "text": show(&commit) }));
 }
 
-struct Place {
-    dirs: Vec<PathBuf>,
+pub(crate) struct Place {
+    pub(crate) dirs: Vec<PathBuf>,
     names: Vec<PathBuf>,
 }
 
 impl Place {
-    fn of(path: &Path) -> Place {
+    pub(crate) fn nowhere() -> Place {
+        Place { dirs: vec![], names: vec![] }
+    }
+
+    pub(crate) fn of(path: &Path) -> Place {
         let mut dirs = vec![];
         let mut names = vec![path.to_path_buf()];
         if let Some(anchor) = path.ancestors().skip(1).find(|dir| dir.is_dir()) {
@@ -369,7 +373,7 @@ impl Place {
         Place { dirs, names }
     }
 
-    fn touched(&self, changed: &[PathBuf]) -> bool {
+    pub(crate) fn touched(&self, changed: &[PathBuf]) -> bool {
         changed.iter().any(|p| self.names.iter().any(|name| name.starts_with(p)))
     }
 }
