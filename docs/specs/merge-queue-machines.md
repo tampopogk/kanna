@@ -102,13 +102,18 @@ A stage whose `on` places it elsewhere runs as a [remote stage](remote-stages.md
 - **The merged tree** goes over as the queue branch's bundle at the visit's start (the merge commit X, or a batch's candidate, with every merge in its chain), less what the other clone has; nothing is pushed.
 - **A warm worktree:** a queue stage uses `.kanna-worktrees/merge-queue-LANDING` (`merge-queue-gus-macbook-pro`) in that machine's clone, reset to the bundle's commit as the queue's own worktree is, and kept, so its build stays warm from one entry to the next. A task's remote stages keep their fresh `work-ID` worktrees.
 - **Its own slot,** outside `shelf.runners`: a queue stage doesn't wait behind that machine's Shelf; `queue.slots` in its settings (default 1, 0 for none) caps how many queues' stages it runs at once.
+- **The warm machine first:** when a role or `any` lets several machines take a queue stage, for 15 s after the offer only the one that ran this project's last queue stage is granted, since its build is warm; then the first to ask. That is the build queue's preference for the Mac with the mirror ([build queue §2](build-queue.md#2-matching-and-cancelling)).
 - **The queue's variables** (`KANNA_MERGE_HEAD`, `_MESSAGE`, `_TEST`, and a batch's `_BASE` and `_ENTRIES`) go with the worker and are set in its terminal; the file `KANNA_MERGE_ENTRIES` names is written there too.
 - **The result comes back** in the worker's record (verdict, answer, feedback), and the stage's **whole output** on the transfer-back stream, kept in the entry's log under `testing · jeremys-mac-studio`, instead of the record's last 64 KB.
 - **A batch's tests** are recorded by commit on the landing machine, with the machine that ran each, so `settle` narrows the same wherever they ran. `testing main` follows the test stage's `on`. A pass counts only for the commit that was sent.
 - **The judge can be placed too:** its `kanna queue putback`, `pick` and `batch` go over the link to the landing machine, which holds the batch, and are accepted only from that run's stage.
 - **A merge in progress can't travel:** `merge` and `resolve` stay on the landing machine (no `on`), which the check warns about otherwise.
 
-Later, each its own task: running one stage on several machines at once (`on merge-mac & merge-linux`), several candidates tested at once on a pool ([batches §9](merge-queue-batches.md#9-several-tests-at-once)), and lower priority for task terminals than queue stages; the stopped task's spec has the case for each.
+**What a machine needs to run queue stages:** Kanna at the landing machine's protocol, linked; a clone of the project; the project's build tools; and one run of the stage's command there by hand, its failures fixed in their own task, before a kojo names it. For this repo on the Studio: Rust, Zig by the scripts, its build volume in `build.local.json`.
+
+**Linux** (the R720, a later step, from reading the code; `scripts/merge-test.sh` has never run there): the script's steps should work, with the build in the kept worktree's own `target/` since `kanna_targets` needs `plutil`; every crate's Apple-only code is behind `cfg`, and four tests are macOS-only. A Linux run would be the first test of the keeper's Linux paths, `/proc` detection, inotify, `mdns-sd` and XDG paths, all of which ship in the Linux daemon. Likely snags: a hard-coded `/usr/bin/sqlite3`, `lsof` in a test helper, `/bin/sh` being dash.
+
+Later, each its own task: one stage on several machines at once (`on merge-mac & merge-linux`, an instance per side, passing when all pass), once the suite has passed on Linux by hand; several candidates tested at once on a pool ([batches §9](merge-queue-batches.md#9-several-tests-at-once)); and lower priority for task terminals than queue stages, since a test beside task builds took 26 m 38 s against its usual 5 on 3 Dec.
 
 ## 5. Failures, take out and resume
 
@@ -169,7 +174,7 @@ When a machine with this version starts, it reads the landing machine for each p
 
 e2e `merge_queue_machines`, two paired private daemons (`a` and `b`, iroh loopback, as `machine_remote_task`) on the mock repo, with `lands = on a` and `test = run sh -c "$KANNA_MERGE_TEST" on b, here`:
 
-1. A task on `b` merges: its branch reaches `a` by bundle, its test runs on `b` (the stage row's machine `b`, `KANNA_MERGE_HEAD` set, its whole output in the entry's log), and it lands on `a`'s main; `b`'s main fast-forwards to it.
+1. A task on `b` merges: its branch reaches `a` by bundle, its test runs on `b` (the stage row's machine `b`, in its kept `merge-queue-a` worktree, a second entry finding its build warm, `KANNA_MERGE_HEAD` set, its whole output in the entry's log), and it lands on `a`'s main; `b`'s main fast-forwards to it.
 2. Both apps' tabs show the same entry, `from b`, `testing on b`, with the same count; `kanna queue list --json` on each gives the same rows, and the count equals the live rows.
 3. A failing entry from `b`: `b` puts the task on its Shelf as `merge-failed`, its agent gets the message, and the log is in its worktree.
 4. `a` stopped: `b`'s tab shows `a is offline` with the entries as last said and the count kept; a merge on `b` waits to join and joins when `a` is back. `b` stopped mid-test with `on b` alone: the entry waits and says so, and with `, here` the test runs on `a` after the away limit (shortened for the test).
