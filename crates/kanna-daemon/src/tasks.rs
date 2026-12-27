@@ -7539,12 +7539,14 @@ esac"#, protocol.display()));
 
     impl Inbox {
         fn new(name: &str, status: Option<&str>, class: &'static str) -> Inbox {
-            let state = std::env::temp_dir().join(format!("kanna-inbox-{name}-{}", std::process::id()));
+            static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let id = format!("{name}-{}-{}", std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let state = std::env::temp_dir().join(format!("kanna-inbox-{id}"));
             let _ = fs::remove_dir_all(&state);
             fs::create_dir_all(state.join(".kanna")).unwrap();
             fs::create_dir_all(state.join(".git")).unwrap();
             fs::write(state.join(".kanna/config.json"), r#"{"shelf": {"runners": 0}}"#).unwrap();
-            let socket = Path::new("/tmp").join(format!("kanna-{name}-{}.sock", std::process::id()));
+            let socket = Path::new("/tmp").join(format!("kanna-{id}.sock"));
             let _ = fs::remove_file(&socket);
             let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
             listener.set_nonblocking(true).unwrap();

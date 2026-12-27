@@ -61,6 +61,7 @@ mod diffs;
 mod logs;
 mod machines;
 mod files;
+mod fswatch;
 mod reads;
 mod screenshot;
 mod serial;
