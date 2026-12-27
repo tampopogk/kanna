@@ -145,6 +145,7 @@ pub struct Batch {
     pub worker: String,
     pub branch: String,
     pub attempt: u64,
+    pub moves: u64,
     pub starts: u64,
     pub size: u32,
     pub halves: bool,
@@ -179,7 +180,7 @@ impl Batch {
             Err(why) => json!({ "why": why }),
         });
         let doc = json!({
-            "main": self.main, "now": self.now, "worker": self.worker, "branch": self.branch, "attempt": self.attempt, "starts": self.starts, "size": self.size,
+            "main": self.main, "now": self.now, "worker": self.worker, "branch": self.branch, "attempt": self.attempt, "moves": self.moves, "starts": self.starts, "size": self.size,
             "halves": self.halves, "tests": self.tests, "most": self.most, "settle": opt(self.settle.as_deref()), "each": self.each, "labels": self.labels,
             "entries": self.members.iter().map(Member::to_value).collect::<Vec<_>>(),
             "candidates": self.candidates.iter().map(Candidate::to_value).collect::<Vec<_>>(),
@@ -211,6 +212,7 @@ impl Batch {
             worker: text(doc, "worker"),
             branch: text(doc, "branch"),
             attempt: doc.get("attempt").and_then(Value::as_u64).unwrap_or(1),
+            moves: doc.get("moves").and_then(Value::as_u64).unwrap_or(0),
             starts: doc.get("starts").and_then(Value::as_u64).unwrap_or(0),
             size: doc.get("size").and_then(Value::as_u64).unwrap_or(1) as u32,
             halves: flag("halves"),
@@ -329,12 +331,6 @@ fn entries_file(batch: &Batch) -> Option<PathBuf> {
     Some(Path::new(&common).join(ENTRIES_FOLDER).join(format!("{}.tsv", batch.id)))
 }
 
-enum Landing {
-    Landed(String),
-    Wait(String),
-    Moved,
-}
-
 impl Queue {
     pub(super) fn open_batches(db: &Db) -> Vec<Batch> {
         db.batches(true, 1000).unwrap_or_default().iter().map(Batch::from_row).collect()
@@ -397,7 +393,7 @@ impl Queue {
         let newest = taken.iter().map(|row| row.queued_at).fold(0.0, f64::max);
         let left = GATHER - (now() - newest);
         if !alone && (taken.len() as u32) < size && left > 0.0 {
-            return self.retry.set(Some(Instant::now() + Duration::from_secs_f64(left)));
+            return self.later(Instant::now() + Duration::from_secs_f64(left));
         }
         let id = match self.db.new_batch_id() {
             Ok(id) => id,
@@ -832,34 +828,12 @@ impl Queue {
 
     fn unread(&self, batch: &Batch, error: &str) {
         log!("kanna-daemon: {} can't read its run's stages, so nothing lands yet: {error}", batch.id);
-        self.retry.set(Some(Instant::now() + RETRY));
+        self.later(Instant::now() + RETRY);
     }
 
     fn tested_at_tip(batch: &Batch, stage: &StageRow) -> bool {
         let tip = batch.candidates.last().and_then(|c| c.tip.as_deref());
         tip.is_some() && string(&stage.doc, "start") == tip
-    }
-
-    fn land_tip(&self, batch: &Batch, tip: &str) -> Landing {
-        let repo = PathBuf::from(&batch.repo);
-        let Some(main) = main_branch(&repo) else { return Landing::Wait("the main checkout has no branch checked out".into()) };
-        let now_main = git(&repo, &["rev-parse", "--verify", &main]).unwrap_or_default();
-        if now_main == tip || is_ancestor(&repo, tip, &now_main) {
-            return Landing::Landed(now_main);
-        }
-        if now_main != batch.now {
-            return Landing::Moved;
-        }
-        match git(&repo, &["merge", "--ff-only", tip]) {
-            Ok(_) => Landing::Landed(git(&repo, &["rev-parse", "--verify", &main]).unwrap_or_else(|_| tip.to_string())),
-            Err(error) => {
-                let files: Vec<&str> = error.lines().filter(|l| l.starts_with('\t')).map(str::trim).collect();
-                Landing::Wait(match files.is_empty() {
-                    true => format!("the main checkout can't fast-forward: {}", error.lines().next().unwrap_or("")),
-                    false => format!("the main checkout has local changes to {}", files.join(", ")),
-                })
-            }
-        }
     }
 
     fn land_candidate(self: &Rc<Self>, batch: &mut Batch) -> Option<bool> {
@@ -868,7 +842,7 @@ impl Queue {
             return Some(true);
         }
         let tip = candidate.tip.clone()?;
-        match self.land_tip(batch, &tip) {
+        match self.land_on_main(&batch.repo, &batch.now, &tip) {
             Landing::Landed(at) => {
                 let count = candidate.entries.len();
                 for queue in &candidate.entries {
@@ -883,7 +857,9 @@ impl Queue {
                 }
                 batch.landed.extend(candidate.entries.iter().cloned());
                 batch.now = tip.clone();
-                batch.waits = None;
+                if batch.waits.take().is_some() {
+                    batch.needs = None;
+                }
                 if let Some(last) = batch.candidates.last_mut() {
                     last.landed = true;
                 }
@@ -896,7 +872,21 @@ impl Queue {
                 }
                 batch.waits = Some(why);
                 self.save_batch(batch);
-                self.retry.set(Some(Instant::now() + RETRY));
+                self.later(Instant::now() + RETRY);
+                None
+            }
+            Landing::Pushing => None,
+            Landing::Refused(why) => {
+                let why = refused(&batch.main, &why);
+                if batch.waits.as_deref() != Some(why.as_str()) {
+                    (batch.waits, batch.needs) = (Some(why.clone()), Some(why.clone()));
+                    self.save_batch(batch);
+                    self.sync_rows(batch);
+                    if let Some(first) = candidate.entries.first().and_then(|queue| batch.member(queue)).cloned() {
+                        let name = if candidate.entries.len() == 1 { first.name.clone() } else { format!("A batch of {}", candidate.entries.len()) };
+                        self.refused_landing(&batch.repo, &first.queue, &first.task, &name, &why);
+                    }
+                }
                 None
             }
             Landing::Moved => Some(false),
@@ -1158,18 +1148,21 @@ impl Queue {
             runs.stop_owned(&run, why);
         }
         batch.restarting = false;
+        (batch.waits, batch.needs) = (None, None);
         batch.run = None;
         batch.over = None;
         if moved {
-            batch.attempt += 1;
-            if batch.attempt > ATTEMPTS {
-                let main = self.main_name(&batch);
-                return self.fail_batch(batch.clone(), &format!("{main} kept moving under it ({} tries)", batch.attempt - 1));
+            let Some(main) = origin::main_of(Path::new(&batch.repo)) else { return self.fail_batch(batch, "the main checkout has no branch checked out") };
+            if main.head != batch.now {
+                let name = batch.members.iter().find(|m| m.state == IN).map(|m| m.name.clone()).unwrap_or_default();
+                batch.moves += 1;
+                self.moved_under(&batch.repo, &batch.id, &name, &main.branch, batch.moves);
+            } else if batch.attempt >= ATTEMPTS {
+                return self.fail_batch(batch.clone(), &format!("{why} ({} tries)", batch.attempt));
+            } else {
+                batch.attempt += 1;
             }
-            let repo = PathBuf::from(&batch.repo);
-            let now_main = main_branch(&repo).and_then(|main| git(&repo, &["rev-parse", "--verify", &main]).ok());
-            let Some(now_main) = now_main else { return self.fail_batch(batch, "the main checkout has no branch checked out") };
-            batch.now = now_main;
+            batch.now = main.head;
             batch.chains.clear();
         }
         let entries: Vec<String> = batch.members.iter().filter(|m| m.state == IN).map(|m| m.queue.clone()).collect();
