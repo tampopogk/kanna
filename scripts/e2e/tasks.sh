@@ -794,7 +794,7 @@ scenario stacked_tasks M4
 stacked_tasks() {
   start_daemon && start_app || { echo "stacked_tasks line $LINENO"; return 1; }
   local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" agent="$repo_root/tools/mock-agent/mock-agent"
-  mkdir -p "$repo" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "stacked_tasks line $LINENO"; return 1; }
+  mkdir -p "$repo/.kanna" && printf '{"version": 1, "merge": {"test": "true"}}\n' >"$repo/.kanna/config.json" && printf '.kanna/tmp/\n' >"$repo/.gitignore" && git -C "$repo" init -q -b main && git -C "$repo" add -A && git -C "$repo" -c user.email=e@e -c user.name=e commit -q -m first || { echo "stacked_tasks line $LINENO"; return 1; }
   git -C "$repo" config user.email e@e && git -C "$repo" config user.name e
   repo="$(cd "$repo" && pwd -P)"
   in_repo() { (cd "$repo" && kanna "$@"); }
