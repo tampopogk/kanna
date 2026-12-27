@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_programs::Found;
 use crate::messages::KANNA as FROM_KANNA;
 use crate::planner_moves::{self as moves, Move, DONE, FAILED, GIVEN, HELD, IN, INSTALLING, OUT, PACKING, RECEIVING, SENDING, STARTING, STOPPING, WAITING};
 use crate::project_import::Stores;
@@ -162,16 +163,12 @@ fn main_from(doc: &Value) -> clone::Main {
     clone::Main { branch: string(doc, "branch").unwrap_or_default().into(), commit: string(doc, "commit").unwrap_or_default().into() }
 }
 
-fn planner_finds(script: &Path, program: &str, folder: Option<&str>, env: &[(String, Option<String>)]) -> bool {
-    let look = format!("exec {} --has {}", quote(&script.to_string_lossy()), quote(program));
-    match kanna_keeper::trial::run(&look, folder, env, LOOK_LIMIT) {
-        Ok(Some(status)) => status.shell_status() == 0,
-        Ok(None) => {
-            log!("kanna-daemon: a terminal here took over {LOOK_LIMIT:?} to look for {program}, so the planner's start will say");
-            true
-        }
-        Err(why) => {
-            log!("kanna-daemon: couldn't look for {program} as a terminal does, so the planner's start will say: {why}");
+fn planner_finds(programs: &Lookup, program: &str, folder: Option<&str>) -> bool {
+    match programs.find(program, folder.map(Path::new), LOOK_LIMIT) {
+        Found::There(_) => true,
+        Found::Missing => false,
+        Found::Unsaid(why) => {
+            log!("kanna-daemon: can't tell whether {program} is here, so the planner's start will say: {why}");
             true
         }
     }
@@ -768,11 +765,13 @@ impl Tasks {
         }
         let context = planning_context(&config_files(Path::new(repo.as_deref().unwrap_or("/"))));
         let program = ["claude", "codex"].contains(&agent.as_str()).then(|| planner_program(&agent, context)).flatten();
-        let Some(script) = planner_script() else { return responder.reply(Err(KmuxError::new("agent", format!("Kanna's planner script is missing on {me}, so it can't start a planner")))) };
-        let env = self.terminal_env.borrow().clone();
+        if planner_script().is_none() {
+            return responder.reply(Err(KmuxError::new("agent", format!("Kanna's planner script is missing on {me}, so it can't start a planner"))));
+        }
+        let programs = self.agent_programs.borrow().clone();
         crate::runtime::spawn("a planner's place", async move {
             let found = off_loop(move || {
-                let there = program.is_some_and(|program| planner_finds(&script, &program, repo.as_deref(), &env));
+                let there = program.is_some_and(|program| planner_finds(&programs, &program, repo.as_deref()));
                 (there, repo.as_deref().map(|repo| crate::transfer::heads(Path::new(repo))), repo)
             })
             .await;

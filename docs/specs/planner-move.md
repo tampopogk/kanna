@@ -60,7 +60,7 @@ sequenceDiagram
 | `busy` | the planner there is working or asking you something (§6) |
 | `moving` | a move is under way already |
 
-**Whether the agent is there** is what the planning terminal there would find: Kanna runs the planner script's own lookup (`planner.sh --has claude`) in the shell, environment and pty a Kanna terminal starts with, so a folder that only `~/.zshrc` puts on PATH counts. The daemon's own PATH doesn't: a served daemon's is bare. A lookup that takes over 10 seconds, or can't run, doesn't refuse the move. An agent that is found but doesn't start, because it isn't signed in for one, leaves the planner here (§4).
+**Whether the agent is there** is what the planning terminal there would find: Kanna runs the planner script's own lookup (`planner.sh --has claude`, `agent_programs::Lookup` in the daemon, which every agent the daemon runs itself goes through: [task transfer §4](task-transfer.md#4-the-handoff)) in the shell, environment and pty a Kanna terminal starts with, so a folder that only `~/.zshrc` puts on PATH counts. The daemon's own PATH doesn't: a served daemon's is bare. A lookup that takes over 10 seconds, or can't run, doesn't refuse the move. An agent that is found but doesn't start, because it isn't signed in for one, leaves the planner here (§4).
 
 **The turn's end:** Kanna waits up to 10 minutes for it. A turn that runs longer calls the move off and is not cut short. Anything you type before the planner quits is a turn it finishes first.
 

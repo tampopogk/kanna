@@ -1,3 +1,4 @@
+use crate::agent_programs::Lookup;
 use crate::db::{self, Change, Comment, Db, Message, Place, Row};
 use addressing::{Origin, Sending};
 use crate::desk_news::{self, Merge, News, What};
@@ -534,7 +535,7 @@ pub fn planner_command(script: Option<&str>, context: Option<u64>, zsh: Option<&
     format!("{limit}{ask}{integrate}exec \"${{SHELL:-/bin/sh}}\" -l")
 }
 
-fn planner_script() -> Option<PathBuf> {
+pub(crate) fn planner_script() -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).into_iter().flat_map(|dir| [dir.join("planner.sh"), dir.join("../Resources/planner.sh")]).chain(std::env::var_os("KANNA_PLANNER_SCRIPT").map(PathBuf::from)).find(|s| s.is_file())
 }
 
@@ -813,7 +814,7 @@ fn insert_in_order(entries: &mut Vec<Entry>, entry: Entry) {
     entries.insert(at, entry);
 }
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -1168,7 +1169,7 @@ pub struct Tasks {
     checked: Cell<(Instant, i64)>,
     sync_at: Cell<Instant>,
     pub repos: RefCell<Option<PathBuf>>,
-    pub terminal_env: RefCell<Vec<(String, Option<String>)>>,
+    pub agent_programs: RefCell<Lookup>,
     importing: RefCell<Option<project_import::Import>>,
     watching: Cell<bool>,
     again: Cell<bool>,
@@ -1380,7 +1381,7 @@ impl Tasks {
             checked: Cell::new((Instant::now(), replica::wall())),
             sync_at: Cell::new(Instant::now()),
             repos: RefCell::default(),
-            terminal_env: RefCell::default(),
+            agent_programs: RefCell::default(),
             importing: RefCell::default(),
             watching: Cell::new(false),
             again: Cell::new(false),

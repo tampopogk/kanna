@@ -105,7 +105,7 @@ pub fn run(dir: &Path, program: &str, args: &[String]) -> i32 {
     sweep(&folder);
     let listen = format!("unix://{}", socket.display());
     let daemon = accounts::daemon_socket(dir);
-    let supplied = supplied(dir, &daemon, program, args, accounts::OWN_LOGIN_WAIT, || Accounts::open(dir, accounts::secrets(dir), Box::new(accounts::CodexRefresher)));
+    let supplied = supplied(dir, &daemon, program, args, accounts::OWN_LOGIN_WAIT, || Accounts::open(dir, accounts::secrets(dir), Box::<accounts::CodexRefresher>::default()));
     let server = children.spawn(Command::new(program).args(server_args(args, &listen, supplied.is_some())).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()));
     let mut server = match server {
         Ok(server) => server,
@@ -309,7 +309,7 @@ mod tests {
         let mac = std::env::temp_dir().join(format!("kanna-codex-own-login-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&mac);
         std::fs::create_dir_all(&mac).unwrap();
-        let open = |reads: Arc<AtomicUsize>| Accounts::open(&mac, Arc::new(Counting(Files::new(mac.join(SECRETS)), reads)), Box::new(accounts::CodexRefresher));
+        let open = |reads: Arc<AtomicUsize>| Accounts::open(&mac, Arc::new(Counting(Files::new(mac.join(SECRETS)), reads)), Box::<accounts::CodexRefresher>::default());
         open(Arc::default()).add(Kind::CodexApiKey, "sk-proj-shared", None, None, "mac-key").unwrap();
         let args = ["--yolo".to_string(), "-c".to_string(), "model=\"gpt\"".to_string()];
         let cases = [
