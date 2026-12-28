@@ -9,6 +9,7 @@ pub struct Context {
     pub roles: Vec<String>,
     pub sizes: Sizes,
     pub name: Option<String>,
+    pub holders: BTreeMap<String, Vec<String>>,
 }
 
 const STRUCTURE: &[Rule] = &[Rule::Undefined, Rule::AfterDone, Rule::Verdict, Rule::Progress, Rule::Reset, Rule::Unbounded];
@@ -20,6 +21,7 @@ pub fn check(pipeline: &Pipeline, context: &Context) -> Result<(), Vec<Error>> {
     reach(pipeline, &stages, &mut errors);
     loops(pipeline, &mut errors);
     batches(pipeline, &stages, context, &mut errors);
+    lands(pipeline, context, &mut errors);
     for stage in &pipeline.stages {
         references(pipeline, &stages, stage, context, &mut errors);
         placement(stage, context, &mut errors);
@@ -143,6 +145,9 @@ fn batches(pipeline: &Pipeline, stages: &HashMap<&str, &Stage>, context: &Contex
     if !stages.get(pipeline.start.as_str()).is_some_and(|s| s.each_entry) {
         errors.push(Error::new(batch.line, Rule::Batch, format!("a batch's run starts at a stage with each entry, the one that merges each entry, and '{}' has none", pipeline.start)));
     }
+    for stage in settles.iter().filter(|s| !s.on.is_empty()) {
+        errors.push(Error::new(stage.line, Rule::Batch, format!("'{}' lands the candidate where the queue lands, so it takes no `on`", stage.name)));
+    }
     for extra in settles.iter().skip(1) {
         errors.push(Error::new(extra.line, Rule::Batch, format!("'{}' is a second settle stage: a batch has one", extra.name)));
     }
@@ -215,9 +220,31 @@ pub(crate) fn placeholders(text: &str) -> Vec<(String, String)> {
 }
 
 fn placement(stage: &Stage, context: &Context, errors: &mut Vec<Error>) {
-    let Some(on) = &stage.on else { return };
-    let known = on == "here" || on == "any" || context.machine.as_ref() == Some(on) || context.machines.contains(on) || context.roles.contains(on);
-    if !known {
-        errors.push(Error::new(stage.line, Rule::Placement, format!("no such machine '{on}': use here, any, or one of your machines or roles")));
+    for on in &stage.on {
+        let known = on == "here" || on == "any" || machine(context, on) || context.roles.contains(on);
+        if !known {
+            errors.push(Error::new(stage.line, Rule::Placement, format!("no such machine '{on}': use here, any, or one of your machines or roles")));
+        }
+    }
+}
+
+fn machine(context: &Context, name: &str) -> bool {
+    context.machine.as_deref() == Some(name) || context.machines.iter().any(|m| m == name)
+}
+
+fn lands(pipeline: &Pipeline, context: &Context, errors: &mut Vec<Error>) {
+    let Some(lands) = &pipeline.lands else { return };
+    if context.name.as_deref().is_some_and(|name| name != QUEUE_PIPELINE) {
+        errors.push(Error::new(lands.line, Rule::Lands, format!("lands is for {QUEUE_PIPELINE}.kojo only: it says which machine lands the merge queue's entries")));
+        return;
+    }
+    if machine(context, &lands.on) {
+        return;
+    }
+    match context.holders.get(&lands.on).map(Vec::as_slice) {
+        Some([_]) => {}
+        Some(many) if many.len() > 1 => errors.push(Error::new(lands.line, Rule::Lands, format!("lands on {}: {} all declare it, and one machine lands the queue", lands.on, many.join(", ")))),
+        _ if context.roles.contains(&lands.on) => {}
+        _ => errors.push(Error::new(lands.line, Rule::Lands, format!("no such machine '{}': lands takes one of your machines, or a role one of them declares", lands.on))),
     }
 }

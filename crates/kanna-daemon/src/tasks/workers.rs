@@ -175,6 +175,41 @@ impl Tasks {
         place(on, &self.this_machine(), &self.peers(), self.free_runner())
     }
 
+    pub fn placement_of(&self, on: &[String]) -> (Placed, String) {
+        let me = self.this_machine();
+        let peers = self.peers();
+        let now = Instant::now();
+        let keys = self.machines().peers;
+        let free = self.free_runner();
+        let mut fallback: Option<(Placed, String)> = None;
+        for item in on {
+            match place(Some(item), &me, &peers, free) {
+                Placed::Here => return (Placed::Here, item.clone()),
+                Placed::There => {
+                    let reachable = keys.iter().zip(&peers).any(|(key, peer)| admits(item, peer) && !self.is_away(&key.key, now));
+                    if reachable {
+                        return (Placed::There, item.clone());
+                    }
+                    fallback.get_or_insert((Placed::There, item.clone()));
+                }
+                nowhere => {
+                    fallback.get_or_insert((nowhere, item.clone()));
+                }
+            }
+        }
+        fallback.unwrap_or((Placed::Here, "here".into()))
+    }
+
+    pub fn holders(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut holders: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        for machine in std::iter::once(self.this_machine()).chain(self.peers()) {
+            for role in &machine.roles {
+                holders.entry(role.clone()).or_default().push(machine.name.clone());
+            }
+        }
+        holders
+    }
+
     pub fn placements(&self) -> (Vec<String>, Vec<String>) {
         let peers = self.peers();
         let me = self.this_machine();

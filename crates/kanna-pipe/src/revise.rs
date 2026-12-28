@@ -91,6 +91,7 @@ pub fn emitted(current: &Pipeline, emitter: &str, block: &str, context: &Context
             }
             Line::Budget(found) => errors.push(Error::new(found.line, Rule::Emits, "a kojo block can't change the budget")),
             Line::Batch(found) => errors.push(Error::new(found.line, Rule::Emits, "a kojo block can't change the batch")),
+            Line::Lands(found) => errors.push(Error::new(found.line, Rule::Emits, "a kojo block can't change where the queue lands")),
             Line::Flow(_, arrows) => {
                 for arrow in arrows {
                     let group = if arrow.from == emitter { &mut ahead } else { &mut after };
