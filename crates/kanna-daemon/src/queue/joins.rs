@@ -154,7 +154,21 @@ impl Queue {
         })
     }
 
+    fn drop_pushed(self: &Rc<Self>, join: &JoinRow) {
+        if join.doc.get("pushedRef").is_none() {
+            return;
+        }
+        let (remote, folder, refname) = (self.origins.remote(), PathBuf::from(text(&join.doc, "folder")), queue_ref(&join.task));
+        crate::runtime::spawn("a merge's ref on origin", async move {
+            let dropping = refname.clone();
+            if let Some(Err(why)) = crate::runtime::off_loop(move || remote.drop_ref(&folder, &dropping)).await {
+                log!("kanna-daemon: couldn't delete {refname} on origin: {why}");
+            }
+        });
+    }
+
     fn send_bundle(self: &Rc<Self>, join: &JoinRow, args: Value) {
+        self.drop_pushed(join);
         let Some(tasks) = self.tasks.upgrade() else { return };
         let folder = PathBuf::from(text(&join.doc, "folder"));
         let base = origin::heard(Path::new(&join.repo)).map(|m| m.head);
@@ -169,8 +183,15 @@ impl Queue {
             let pushed = crate::runtime::off_loop(move || remote.put_ref(&folder, &head, &pushing)).await;
             let Some(this) = weak.upgrade() else { return };
             let Ok(mut joins) = this.db.joins() else { return };
-            let Some(mut join) = joins.drain(..).find(|j| j.id == join.id) else { return };
-            patch(&mut join.doc, json!({ "pushedAt": now() }));
+            let Some(mut join) = joins.drain(..).find(|j| j.id == join.id) else {
+                if matches!(pushed, Some(Ok(()))) {
+                    let mut gone = join.clone();
+                    patch(&mut gone.doc, json!({ "pushedRef": refname }));
+                    this.drop_pushed(&gone);
+                }
+                return;
+            };
+            patch(&mut join.doc, json!({ "pushedAt": now(), "pushedRef": if matches!(pushed, Some(Ok(()))) { json!(refname) } else { Value::Null } }));
             let _ = this.db.put_join(&join);
             let Some(tasks) = this.tasks.upgrade() else { return };
             match pushed {
@@ -202,9 +223,12 @@ impl Queue {
         let _ = self.db.put_join(&join);
     }
 
-    pub(crate) fn take_join(self: &Rc<Self>, args: &Value) -> Result<Map, KmuxError> {
+    pub(crate) fn take_join(self: &Rc<Self>, args: &Value, bundled: bool) -> Result<Map, KmuxError> {
         let tasks = self.tasks()?;
-        let file = string(args, "file").unwrap_or_default().to_string();
+        let file = string(args, "file").filter(|_| bundled).unwrap_or_default().to_string();
+        if !bundled && string(args, "ref").is_none() {
+            return Err(KmuxError::new("bad_request", "a join over the link names the ref it pushed to origin"));
+        }
         let gone = |reply: Result<Map, KmuxError>| {
             let _ = fs::remove_file(&file);
             reply
@@ -218,8 +242,11 @@ impl Queue {
         if head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
             return gone(Err(KmuxError::new("bad_request", format!("\"{head}\" isn't a commit"))));
         }
-        if self.live.borrow().iter().any(|q| q.id == id) || self.db.queued(false).unwrap_or_default().iter().any(|q| q.id == id) {
+        if self.live.borrow().iter().any(|q| q.id == id) {
             return gone(Ok(Map::from_iter([("queue".to_string(), json!(id)), ("state".to_string(), json!("joined"))])));
+        }
+        if let Some(ended) = self.db.queued(false).unwrap_or_default().into_iter().find(|q| q.id == id) {
+            return gone(Err(KmuxError::new("ended", format!("{id} already ended here: {}", ended.state))));
         }
         let project = string(args, "project").unwrap_or_default();
         let repo = tasks.clone_here(project).ok_or_else(|| KmuxError::new("no_clone", format!("{} has no clone of {project}", tasks.machines().me.name)));
@@ -257,6 +284,9 @@ impl Queue {
             });
             return Ok(Map::from_iter([("queue".to_string(), json!(id)), ("state".to_string(), json!("fetching"))]));
         }
+        if file.is_empty() {
+            return Err(KmuxError::new("bad_request", "a join's bundle didn't come with it"));
+        }
         let fetched = git(Path::new(&repo), &["fetch", "--no-tags", "--quiet", &file, &format!("+refs/heads/{branch}:{inbound}")]);
         let _ = fs::remove_file(&file);
         fetched.map_err(|why| failed(format!("couldn't take {task}'s branch from its bundle: {why}")))?;
@@ -264,7 +294,6 @@ impl Queue {
     }
 
     fn accept_join(self: &Rc<Self>, repo: &str, args: &Value, inbound: &str) -> Result<Map, KmuxError> {
-        let tasks = self.tasks()?;
         let id = string(args, "queueJoin").unwrap_or_default().to_string();
         let task = string(args, "task").unwrap_or_default().to_string();
         let head = string(args, "head").unwrap_or_default().to_string();
@@ -273,6 +302,11 @@ impl Queue {
         if self.live.borrow().iter().any(|q| q.id == id) {
             return Ok(Map::from_iter([("queue".to_string(), json!(id)), ("state".to_string(), json!("joined"))]));
         }
+        if let Some(ended) = self.db.queued(false).map_err(failed)?.into_iter().find(|q| q.id == id) {
+            let _ = git(Path::new(&repo), &["update-ref", "-d", inbound]);
+            return Err(KmuxError::new("ended", format!("{id} already ended here: {}", ended.state)));
+        }
+        let tasks = self.tasks()?;
         let at = git(Path::new(&repo), &["rev-parse", "--verify", inbound]).map_err(failed)?;
         if at != head {
             return Err(failed(format!("{task}'s branch came at {at}, not the head {head} it was merged at")));
@@ -315,8 +349,13 @@ impl Queue {
         let tasks = self.tasks()?;
         if let Some(mut join) = self.db.joins().unwrap_or_default().into_iter().find(|j| j.id == queue) {
             if !tasks.queue_record_from(queue, &join.peer) {
+                let sent = join.state == "sent";
                 join.state = "cancelled".into();
                 self.db.put_join(&join).map_err(failed)?;
+                if sent {
+                    tasks.ask_cancel(&join.peer, queue, by);
+                }
+                self.drop_pushed(&join);
                 tasks.unqueue(task, Some(by));
                 return Ok(Map::from_iter([("queue".to_string(), json!(queue)), ("task".to_string(), json!(task)), ("state".to_string(), json!("cancelled"))]));
             }
@@ -333,7 +372,16 @@ impl Queue {
     }
 
     pub(crate) fn cancel_entry(self: &Rc<Self>, queue: &str, by: &str) -> Result<Map, KmuxError> {
-        let row = self.live.borrow().iter().find(|q| q.id == queue).cloned().ok_or_else(|| KmuxError::new("not_queued", format!("{queue} isn't in this machine's merge queue")))?;
+        let found = self.live.borrow().iter().find(|q| q.id == queue).cloned();
+        let Some(row) = found else {
+            if !valid_queue(queue) || self.db.queued(false).map_err(failed)?.iter().any(|q| q.id == queue) {
+                return Err(KmuxError::new("not_queued", format!("{queue} isn't in this machine's merge queue")));
+            }
+            let withdrawn = QueueRow { id: queue.to_string(), repo: String::new(), task: String::new(), head: String::new(), state: "cancelled".into(), queued_at: now(), ended_at: Some(now()), run: None, doc: json!({ "withdrawn": true, "by": by }) };
+            self.db.put_queued(&withdrawn).map_err(failed)?;
+            log!("kanna-daemon: {queue} is taken out before it joined, so it won't join");
+            return Ok(Map::from_iter([("queue".to_string(), json!(queue)), ("state".to_string(), json!("cancelled"))]));
+        };
         self.take_out(&row.id, by);
         Ok(Map::from_iter([("queue".to_string(), json!(row.id)), ("state".to_string(), json!("cancelled"))]))
     }
@@ -359,6 +407,20 @@ mod tests {
         assert_eq!(resolve("own", &roster(), &holders), Ok(None));
         assert_eq!(resolve("mac", &roster(), &holders), Err(format!("{LANDS_FILE} lands on mac, and mbp, studio all declare it: name one machine")));
         assert_eq!(resolve("r720", &roster(), &holders), Err(format!("{LANDS_FILE} lands on r720, which isn't one of your machines or a role one of them declares")));
+    }
+
+    #[test]
+    fn an_entry_taken_out_before_its_branch_arrives_never_joins() {
+        let dir = std::env::temp_dir().join(format!("kanna-withdrawn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let queue = Rc::new(Queue::open(Rc::new(crate::db::Db::open(&dir).unwrap()), std::rc::Weak::new(), std::rc::Weak::new()));
+        assert_eq!(queue.cancel_entry("queue-0000abcd", "user").unwrap()["state"], "cancelled");
+        let refused = queue.accept_join(&dir.to_string_lossy(), &json!({ "queueJoin": "queue-0000abcd", "task": "task-0000abcd" }), "refs/kanna/queue-in/task-0000abcd").unwrap_err();
+        assert_eq!(refused.code, "ended");
+        assert!(queue.cancel_entry("queue-0000abcd", "user").is_err(), "a second take out finds nothing to take out");
+        assert!(queue.cancel_entry("queue-../x", "user").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

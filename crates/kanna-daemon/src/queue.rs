@@ -253,7 +253,8 @@ impl Queue {
             *tasks.queue_hook.borrow_mut() = Some(Rc::new(move |action, args| {
                 let Some(this) = hooked.upgrade() else { return Err(KmuxError::new("app_gone", "the daemon is stopping")) };
                 match action {
-                    "join" => this.take_join(args),
+                    "join" => this.take_join(args, true),
+                    "join-ref" => this.take_join(args, false),
                     "take-out" => this.cancel_entry(string(args, "queue").unwrap_or_default(), string(args, "by").unwrap_or("another machine")),
                     "records" => {
                         this.records_moved();
