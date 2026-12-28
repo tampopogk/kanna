@@ -133,14 +133,14 @@ body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 10
 <main>
   <div class="intro">
     <h1>Merge queue across machines: one queue per project, where its kojo says it lands</h1>
-    <p>A project has one merge queue. Its <code>.kanna/pipelines/merge-queue.kojo</code> names the machine that lands its entries on origin's main (<code>lands = on gus-macbook-pro</code>) and, stage by stage, where each runs (<code>on jeremys-mac-studio, here</code>). A task on any machine joins that one queue. Every machine's tab, the phone and <code>kanna queue list</code> read the same replicated entries, so the tab's count and its rows can't disagree. Spec: docs/specs/merge-queue-machines.md.</p>
+    <p>A project has one merge queue. Its <code>.kanna/pipelines/merge-queue.kojo</code> names the machine that lands its entries on origin's main (<code>lands = on jeremys-mac-studio</code>) and, stage by stage, where each runs (<code>on r720-1, here</code>). A kojo with no <code>lands</code> keeps a queue on each machine, and the tab shows them all. A task on any machine joins that one queue. Every machine's tab, the phone and <code>kanna queue list</code> read the same replicated entries, so the tab's count and its rows can't disagree. Spec: docs/specs/merge-queue-machines.md.</p>
     <div class="controls">
       <button id="theme">Light / dark</button>
       <button data-scene="mbp" class="on">On the MacBook Pro</button>
       <button data-scene="studio">The same queue on the Studio</button>
       <button data-scene="away">Where it lands is offline</button>
       <button data-scene="stageoff">A stage's machine is offline</button>
-      <button data-scene="cli">CLI: merge from the Studio</button>
+      <button data-scene="cli">CLI: merge from the MacBook Pro</button>
       <button data-scene="phone">Phone</button>
       <button data-scene="kojo">The kojo</button>
     </div>
@@ -152,25 +152,25 @@ const s = { scene: new URLSearchParams(location.search).get("scene") || "mbp" };
 if (new URLSearchParams(location.search).has("picture")) document.body.classList.add("picture");
 const esc = t => String(t).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const M = n => `<span class="mach">${n}</span>`;
-const LAND = "gus-macbook-pro", STUDIO = "jeremys-mac-studio";
+const LAND = "jeremys-mac-studio", MBP = "gus-macbook-pro", TESTER = "r720-1";
 const entries = [
-  { name: "Cloud 0's real-VM test passes on r720-1", from: STUDIO, branch: "cloud-real-vm" },
+  { name: "Cloud 0's real-VM test passes on r720-1", from: MBP, branch: "cloud-real-vm" },
   { name: "Shelf rows say which machine", from: LAND, branch: "shelf-machine" },
 ];
 const recent = [
-  { name: "Markup refuses remote pages", how: `<span class="ok">landed</span> · from ${M(LAND)} · tested on ${M(STUDIO)} · 5m 02s`, ago: "12m" },
-  { name: "Daemon lost-socket takeover", how: `<span class="ok">landed</span> · from ${M(STUDIO)} · tested on ${M(STUDIO)} · 4m 40s`, ago: "41m" },
-  { name: "Build channel takeover guard", how: `<span class="bad">failed</span> · from ${M(LAND)} · tested here · <span class="bad">judge: stacks.rs a_ref_change_is_heard fails on the branch</span>`, ago: "3h" },
+  { name: "Markup refuses remote pages", how: `<span class="ok">landed</span> · from ${M(MBP)} · tested on ${M(TESTER)} · 5m 02s`, ago: "12m" },
+  { name: "Daemon lost-socket takeover", how: `<span class="ok">landed</span> · from ${M(LAND)} · tested here · 4m 40s`, ago: "41m" },
+  { name: "Build channel takeover guard", how: `<span class="bad">failed</span> · from ${M(MBP)} · tested on ${M(TESTER)} · <span class="bad">judge: stacks.rs a_ref_change_is_heard fails on the branch</span>`, ago: "3h" },
 ];
 const first = {
-  mbp: `testing on ${M(STUDIO)} · main a3f2 + cloud-real-vm · 4m 12s`,
-  studio: `testing on ${M(STUDIO)} · main a3f2 + cloud-real-vm · 4m 12s`,
-  away: `testing on ${M(STUDIO)} · main a3f2 + cloud-real-vm · as of 14:02`,
-  stageoff: `<span class="warn">testing waits for ${STUDIO}, which is offline since 14:02</span> · 8m · <span class="g">within 2h</span>`,
+  mbp: `testing on ${M(TESTER)} · main a3f2 + cloud-real-vm · 4m 12s`,
+  studio: `testing on ${M(TESTER)} · main a3f2 + cloud-real-vm · 4m 12s`,
+  away: `testing on ${M(TESTER)} · main a3f2 + cloud-real-vm · as of 14:02`,
+  stageoff: `<span class="warn">testing waits for ${TESTER}, which is offline since 14:02</span> · 8m · <span class="g">within 2h</span>`,
 };
 function term(host) {
   const lines = [
-    `<span class="g">==&gt; ${host === STUDIO ? "/Users/jeremyhale/.kanna-v4/repos/tampopogk/kanna/.kanna-worktrees/merge-queue-gus-macbook-pro" : "/Users/jeremyhale/.kanna-v4/repos/tampopogk/kanna/.kanna-worktrees/merge-queue"}</span>`,
+    `<span class="g">==&gt; ${host === TESTER ? "/home/jeremyhale/repos/kanna/.kanna-worktrees/merge-queue-jeremys-mac-studio" : "/Users/jeremyhale/.kanna-v4/repos/tampopogk/kanna/.kanna-worktrees/merge-queue"}</span>`,
     `<span class="g">==&gt; target warm: 2 crates to build</span>`,
     `   Compiling kanna-daemon`,
     `   Compiling kanna`,
@@ -192,8 +192,8 @@ function rows(sc) {
 }
 function lower(sc) {
   if (sc === "away") return `<div class="pane" style="flex:1"><div class="wait">${LAND}, where this queue lands, is offline since 14:02.<br>The entries are as it last said. A task told to merge now waits on its own machine and joins the queue when ${LAND} is back.</div></div>`;
-  if (sc === "stageoff") return `<div class="pane" style="flex:1"><div class="wait">The kojo places testing on ${STUDIO} alone, which is offline since 14:02.<br>The entry waits for it, and the entries behind it wait too. It fails as testing timed out if ${STUDIO} isn't back within the stage's 2h.<br>With <code>on ${STUDIO}, here</code> it would be testing here now.</div></div>`;
-  return `<div class="pane focus" style="flex:1">${term(STUDIO)}</div>`;
+  if (sc === "stageoff") return `<div class="pane" style="flex:1"><div class="wait">The kojo places testing on ${TESTER} alone, which is offline since 14:02.<br>The entry waits for it, and the entries behind it wait too. It fails as testing timed out if ${TESTER} isn't back within the stage's 2h.<br>With <code>on ${TESTER}, here</code> it would be testing here now.</div></div>`;
+  return `<div class="pane focus" style="flex:1">${term(TESTER)}</div>`;
 }
 function windowFor(sc, me, opts = {}) {
   const away = sc === "away";
@@ -201,62 +201,69 @@ function windowFor(sc, me, opts = {}) {
   <div class="content"><div class="agent"><div class="head">planning agent</div><div class="term"><span class="p">&gt;</span> You are the Kanna planning agent.\n\n<span class="m">●</span> In kanna: 2 in the merge queue, which lands on ${LAND}.</div></div>
   <div class="docs"><div class="dtabs">${["Desk", "Machines", "Builds", "Stats", "Schedules", "Merge queue"].map(t => `<div class="dtab${t === "Merge queue" ? " on" : ""}">${t}${t === "Merge queue" ? `<span class="count${away ? " old" : ""}">2</span>` : ""}</div>`).join("")}</div>
   <div class="qpage"><div class="pane" style="flex:0 0 ${opts.small ? 50 : 42}%">${away ? `<div class="stale"><b>${LAND} is offline since 14:02.</b> This is the queue as it last said.</div>` : ""}<div class="qlist${away ? " old" : ""}">
-    <div class="group"><div class="gh"><span><b>Merging</b> into main a3f2 on ${M(LAND)}</span><span>2 in line</span></div>${rows(sc)}</div>
+    <div class="group"><div class="gh"><span><b>Merging</b> into origin's main a3f2 on ${M(LAND)}</span><span>2 in line</span></div>${rows(sc)}</div>
     <div class="group"><div class="gh"><span><b>Recent</b></span><span>landed or failed</span></div>${recent.map(r => `<div class="row past"><span class="dot ${r.how.includes("failed") ? "failed" : "landed"}"></span><div class="t"><span class="n">${esc(r.name)}</span><span class="s">${r.how} · ${r.ago} ago</span></div></div>`).join("")}</div>
   </div></div><div class="divider"></div><div class="pane" style="flex:1;flex-direction:column">${lower(sc)}</div></div></div></div></div>`;
 }
-const cli = `<span class="g">jeremys-mac-studio $</span> <span class="c">kanna task merge -m "Cloud 0's real-VM test passes on r720-1"</span>
-Queued 1st in kanna's merge queue, which lands on <span class="m">gus-macbook-pro</span> (merge-queue.kojo: lands = on gus-macbook-pro).
-cloud-real-vm at 7c1e04 went to <span class="m">gus-macbook-pro</span> as a bundle (38 commits, 412 KB). Your agent quits now.
+const cli = `<span class="g">gus-macbook-pro $</span> <span class="c">kanna task merge -m "Cloud 0's real-VM test passes on r720-1"</span>
+Queued 1st in kanna's merge queue, which lands on <span class="m">jeremys-mac-studio</span> (merge-queue.kojo: lands = on jeremys-mac-studio).
+cloud-real-vm at 7c1e04 went to <span class="m">jeremys-mac-studio</span> as a bundle (38 commits, 412 KB). Your agent quits now.
 
-<span class="g">jeremys-mac-studio $</span> <span class="c">kanna queue list</span>
-kanna · lands on <span class="m">gus-macbook-pro</span> · main a3f2
-  1  Cloud 0's real-VM test passes on r720-1   from <span class="m">jeremys-mac-studio</span>  testing on <span class="m">jeremys-mac-studio</span>  4m 12s
-  2  Shelf rows say which machine              from <span class="m">gus-macbook-pro</span>     waiting
+<span class="g">gus-macbook-pro $</span> <span class="c">kanna queue list</span>
+kanna · lands on <span class="m">jeremys-mac-studio</span> · origin's main a3f2
+  1  Cloud 0's real-VM test passes on r720-1   from <span class="m">gus-macbook-pro</span>     testing on <span class="m">r720-1</span>  4m 12s
+  2  Shelf rows say which machine              from <span class="m">jeremys-mac-studio</span>  waiting
 Recent
-     Markup refuses remote pages               from <span class="m">gus-macbook-pro</span>     <span class="ok">landed</span>  tested on <span class="m">jeremys-mac-studio</span>  12m ago
+     Markup refuses remote pages               from <span class="m">gus-macbook-pro</span>     <span class="ok">landed</span>  tested on <span class="m">r720-1</span>  12m ago
 
-<span class="g">jeremys-mac-studio $</span> <span class="c">kanna task merge -m "Notes search"</span>     <span class="g"># while gus-macbook-pro is offline</span>
-<span class="warn">Waiting to join kanna's merge queue: gus-macbook-pro, where it lands, is offline since 14:02.</span>
-notes-search at 51aa90 is recorded; it goes over and takes its place when gus-macbook-pro is back.
+<span class="g">gus-macbook-pro $</span> <span class="c">kanna task merge -m "Notes search"</span>     <span class="g"># while jeremys-mac-studio is offline</span>
+<span class="warn">Waiting to join kanna's merge queue: jeremys-mac-studio, where it lands, is offline since 14:02.</span>
+notes-search at 51aa90 is recorded; it goes over and takes its place when jeremys-mac-studio is back.
 <span class="c">kanna task merge --cancel</span> takes it back now.
 
-<span class="g">jeremys-mac-studio $</span> <span class="c">kanna task merge --cancel task-7d1e</span>  <span class="g"># an entry already in the queue, mbp offline</span>
-<span class="warn">Taking it out when gus-macbook-pro is back</span>: the queue is there. If it lands first, it has landed.`;
+<span class="g">gus-macbook-pro $</span> <span class="c">kanna task merge --cancel task-7d1e</span>  <span class="g"># an entry already in the queue, the Studio offline</span>
+<span class="warn">Taking it out when jeremys-mac-studio is back</span>: the queue is there. If it lands first, it has landed.`;
 const kojo = `<span class="g"># .kanna/pipelines/merge-queue.kojo, in kanna-v4</span>
-<span class="k">lands</span>   = on <span class="m">gus-macbook-pro</span>                <span class="g"># the queue lives here and pushes to origin's main</span>
-merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
-resolve = agent prompt merge-resolve verdict label "resolving conflicts"
-test    = run scripts/merge-test.sh <span class="k">on</span> <span class="m">jeremys-mac-studio</span>, here within 2h label "testing"
+<span class="k">lands</span>   = on <span class="m">jeremys-mac-studio</span>             <span class="g"># always on: the queue lives here and pushes to origin's main</span>
+batch   = 8
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
+resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
+test    = run scripts/merge-test.sh label "testing"          <span class="g"># no on: here, the Studio</span>
 judge   = agent prompt merge-judge verdict label "judging a failure"
+settle  = settle by halves label "narrowing"
 merge   -[pass]-> test
 merge   -[fail]-> resolve
 resolve -[pass]-> test
-test    -[pass]-> done
+test    -[pass]-> settle
 test    -[fail]-> judge
-judge   -[pass]-> done
+judge   -> settle
+settle  -[fail, max 5]-> merge
+settle  -> done
 
-<span class="g"># by capability: the stage goes to any machine that declares the role merge-test, else here</span>
+<span class="g"># by name, with a fallback: what these scenes show, once the R720 runs the suite</span>
+test    = run scripts/merge-test.sh <span class="k">on</span> <span class="m">r720-1</span>, here within 2h label "testing"
+
+<span class="g"># by capability: any machine that declares the role merge-test, else here</span>
 test    = run scripts/merge-test.sh <span class="k">on</span> <span class="m">merge-test</span>, here label "testing"
 
-<span class="g"># a single-machine project needs no lands line: its one clone is where it lands, as today</span>`;
-const phone = `<div class="phonewrap"><div class="phone"><div class="ph">Merge queue</div><div class="sub">kanna · lands on <span class="mach">gus-macbook-pro</span></div>
-  <div class="card"><div class="n">1 · Cloud 0's real-VM test passes on r720-1</div><div class="s">from <span class="mach">jeremys-mac-studio</span> · testing on <span class="mach">jeremys-mac-studio</span> · 4m</div></div>
-  <div class="card"><div class="n">2 · Shelf rows say which machine</div><div class="s">from <span class="mach">gus-macbook-pro</span> · waiting</div></div>
+<span class="g"># no lands line: each machine merges its own tasks, as before; every tab shows every queue</span>`;
+const phone = `<div class="phonewrap"><div class="phone"><div class="ph">Merge queue</div><div class="sub">kanna · lands on <span class="mach">jeremys-mac-studio</span></div>
+  <div class="card"><div class="n">1 · Cloud 0's real-VM test passes on r720-1</div><div class="s">from <span class="mach">gus-macbook-pro</span> · testing on <span class="mach">r720-1</span> · 4m</div></div>
+  <div class="card"><div class="n">2 · Shelf rows say which machine</div><div class="s">from <span class="mach">jeremys-mac-studio</span> · waiting</div></div>
   <div class="sub" style="padding-top:8px">Recent</div>
-  <div class="card"><div class="n">Markup refuses remote pages</div><div class="s">landed 12m ago · tested on <span class="mach">jeremys-mac-studio</span></div></div>
-</div><div class="phone"><div class="ph">Merge queue</div><div class="sub">kanna · lands on <span class="mach">gus-macbook-pro</span></div>
-  <div class="card" style="background:#fff4e0"><div class="n">gus-macbook-pro is offline since 14:02</div><div class="s">This is the queue as it last said.</div></div>
-  <div class="card" style="opacity:.6"><div class="n">1 · Cloud 0's real-VM test passes on r720-1</div><div class="s">from <span class="mach">jeremys-mac-studio</span> · testing on <span class="mach">jeremys-mac-studio</span> · as of 14:02</div></div>
-  <div class="card" style="opacity:.6"><div class="n">2 · Shelf rows say which machine</div><div class="s">from <span class="mach">gus-macbook-pro</span> · waiting</div></div>
+  <div class="card"><div class="n">Markup refuses remote pages</div><div class="s">landed 12m ago · tested on <span class="mach">r720-1</span></div></div>
+</div><div class="phone"><div class="ph">Merge queue</div><div class="sub">kanna · lands on <span class="mach">jeremys-mac-studio</span></div>
+  <div class="card" style="background:#fff4e0"><div class="n">jeremys-mac-studio is offline since 14:02</div><div class="s">This is the queue as it last said.</div></div>
+  <div class="card" style="opacity:.6"><div class="n">1 · Cloud 0's real-VM test passes on r720-1</div><div class="s">from <span class="mach">gus-macbook-pro</span> · testing on <span class="mach">r720-1</span> · as of 14:02</div></div>
+  <div class="card" style="opacity:.6"><div class="n">2 · Shelf rows say which machine</div><div class="s">from <span class="mach">jeremys-mac-studio</span> · waiting</div></div>
 </div></div>`;
 function view() {
   const sc = s.scene;
-  if (sc === "studio") return `<div class="duo"><div><p class="cap">On <b>gus-macbook-pro</b></p>${windowFor("mbp", LAND, { small: true })}</div><div><p class="cap">On <b>jeremys-mac-studio</b>: the same entries, the same count</p>${windowFor("studio", STUDIO, { small: true })}</div></div>`;
-  if (sc === "cli") return `<div class="window" style="height:560px"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>Terminal</b> · jeremys-mac-studio</span></div><div class="cli">${cli}</div></div>`;
+  if (sc === "studio") return `<div class="duo"><div><p class="cap">On <b>gus-macbook-pro</b></p>${windowFor("mbp", MBP, { small: true })}</div><div><p class="cap">On <b>jeremys-mac-studio</b>, where it lands: the same entries, the same count</p>${windowFor("studio", LAND, { small: true })}</div></div>`;
+  if (sc === "cli") return `<div class="window" style="height:560px"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="where"><b>Terminal</b> · gus-macbook-pro</span></div><div class="cli">${cli}</div></div>`;
   if (sc === "kojo") return `<div class="kojo">${kojo}</div>`;
   if (sc === "phone") return phone;
-  return windowFor(sc, sc === "away" ? STUDIO : LAND);
+  return windowFor(sc, MBP);
 }
 function render() {
   document.querySelectorAll("[data-scene]").forEach(b => b.classList.toggle("on", b.dataset.scene === s.scene));

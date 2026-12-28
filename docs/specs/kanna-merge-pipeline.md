@@ -25,18 +25,17 @@ The resolver and the judge are `tasks.agent`, with Kanna's `merge-resolve` and `
 
 The file needs a daemon that knows `agent` and `label` ([Kojo §2](kojo.md#2-stages), [§3](kojo.md#3-attributes)): one older than them refuses it, and every entry fails, until the Kanna that runs this repo's queue has them.
 
-## Where it runs (proposed)
+## Where it runs
 
-With [one queue per project](merge-queue-machines.md), the file says which machines. Proposed, to settle with the user:
+With [one queue per project](merge-queue-machines.md), the file says which machine. Chosen by the user, 28 Dec 2026:
 
 ```
-lands   = on gus-macbook-pro
-test    = run scripts/merge-test.sh on jeremys-mac-studio, here within 2h label "testing"
+lands   = on jeremys-mac-studio
 ```
 
-- **Lands on the MacBook Pro:** it has the release credentials and runs `scripts/release.sh` and the planner's `push` schedule; it lands each entry by pushing to origin's main ([merging to origin's main](merge-queue-origin.md)).
-- **Tests on the Studio, else here:** the MacBook Pro's test stage competes with every task's build (26m 38s on 2026-12-03 against the usual 5, and four file-event tests timed out). The Studio, the served daemon, keeps a warm `merge-queue-gus-macbook-pro` worktree; offline, the test runs here, slow but landing.
-- **The merge, the resolver and the judge stay on the MacBook Pro:** a conflicting merge can't travel, and the agents' work is the model's.
+- **The Studio merges, tests and lands:** it's always on, and the MacBook Pro travels. It lands each entry by pushing to origin's main ([merging to origin's main](merge-queue-origin.md)), so it is signed in to GitHub as its terminals are. Tasks on the MacBook Pro join its queue over the link.
+- **No stage is placed elsewhere:** the test runs on the Studio, away from the MacBook Pro's task builds (26m 38s on 2026-12-03 against the usual 5, and four file-event tests timed out there). A Linux run on r720-1 would be `on r720-1, here within 2h` on the test stage, once the suite has passed there by hand ([merge queue across machines §4](merge-queue-machines.md#4-stages-on-other-machines)).
+- **The line goes in** once a Kanna that reads `lands` is on both machines; until then each machine keeps its own queue.
 
 ## 1. The test script
 
