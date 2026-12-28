@@ -7,6 +7,7 @@ macro_rules! log {
 mod accounts;
 mod agent_stats;
 mod agents;
+mod agent_programs;
 mod app_link;
 mod builds;
 mod cloud;
@@ -15,6 +16,7 @@ mod cli;
 mod guests;
 mod holder;
 mod instance_move;
+mod images;
 mod ios_apps;
 mod tasks;
 mod db;
@@ -26,9 +28,11 @@ mod content_ids;
 mod crashes;
 mod layout;
 mod lifeline;
+mod origin;
 mod perf;
 mod phone;
 mod pty;
+mod questions;
 mod codex_remote;
 mod messages;
 mod project_import;
@@ -49,6 +53,7 @@ mod run_notice;
 mod runtime;
 mod runs;
 mod schedule;
+mod session;
 mod settings;
 mod shell;
 mod sizes;
@@ -58,6 +63,7 @@ mod diffs;
 mod logs;
 mod machines;
 mod files;
+mod fswatch;
 mod reads;
 mod screenshot;
 mod serial;
@@ -66,8 +72,10 @@ mod stacks;
 mod task_events;
 mod task_scripts;
 mod pipelines;
+mod planner_moves;
 mod usage;
 mod terminals;
+mod traffic;
 mod transfer;
 mod toasts;
 mod wire;
@@ -150,6 +158,7 @@ pub enum Event {
     DiffUpdating { id: String },
     Log { id: String, log: Value },
     File { id: String, read: files::Read },
+    Images(images::Stamps),
     Serial(serial::SerialEvent),
     Sampled(stats::Sampled),
     Covered(coverage::Covered),
@@ -167,7 +176,9 @@ pub enum Event {
     AppGone { conn: u64 },
     MachineConfirm { question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send> },
     MachinesSave(Value),
+    Traffic,
     PeerRequest { from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
+    PeerReplica { peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send> },
     AccountBroken(Value),
     AccountUnreadable(Value),
     Replica { token: u64, reply: Result<Value, String> },
@@ -190,14 +201,14 @@ impl Event {
             Event::Stacks { .. } | Event::Heads | Event::Turn { .. } | Event::Merged { .. } | Event::Exited(_) => "loop.tasks",
             Event::Diff { .. } | Event::DiffUpdating { .. } => "loop.diff",
             Event::Log { .. } => "loop.log",
-            Event::File { .. } => "loop.file",
+            Event::File { .. } | Event::Images(_) => "loop.file",
             Event::Serial(_) => "loop.serial",
             Event::Sampled(_) => "loop.stats",
             Event::Covered(_) => "loop.coverage",
             Event::KeeperReadable | Event::KeeperHeard | Event::KeeperLost(_) | Event::SessionLeft(_) => "loop.keeper",
             Event::AppHello { .. } | Event::AppCaughtUp { .. } | Event::AppDrained { .. } | Event::AppBehind { .. } | Event::AppUsed { .. } | Event::AppGone { .. } => "loop.app",
             Event::AppMessage { .. } => "loop.app.message",
-            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Replica { .. } => "loop.machines",
+            Event::MachineConfirm { .. } | Event::MachinesSave(_) | Event::Traffic | Event::Replica { .. } | Event::PeerReplica { .. } => "loop.machines",
             Event::PeerRequest { .. } | Event::AccountBroken(_) | Event::AccountUnreadable(_) => "loop.accounts",
             Event::SocketRebound | Event::SocketLost(_) => "loop.socket",
             Event::Quit(_) | Event::Shutdown(_) => "loop.stop",
@@ -389,6 +400,7 @@ fn run() -> Result<(), String> {
     let tasks = Rc::new(tasks::Tasks::open(db.clone(), &state_dir, core.weak(), events.clone()));
     tasks.install(&core);
     *tasks.repos.borrow_mut() = Some(projects::repos());
+    *tasks.agent_programs.borrow_mut() = agent_programs::Lookup::new(terminals.env());
     let planners = Rc::downgrade(&layout);
     *tasks.planners.borrow_mut() = Some(Box::new(move || {
         let Some(layout) = planners.upgrade() else { return vec![] };
@@ -442,6 +454,7 @@ fn run() -> Result<(), String> {
         })
     }));
     let (parking, run) = (Rc::downgrade(&detector), run_of.clone());
+    let agent_programs = agent_programs::Lookup::new(terminals.env());
     *tasks.parked_job.borrow_mut() = Some(Box::new(move |pane| {
         let program = parking.upgrade()?.program(&run(pane)?)?;
         if program.agent != "claude" {
@@ -450,8 +463,8 @@ fn run() -> Result<(), String> {
         let job = messages::parked_job(&messages::claude_config(program.pid), program.pid)?.ok()?;
         let command = kanna_detect::program::command_of(&program);
         let env = kanna_detect::program::environ(program.pid);
-        let id = job.id.clone();
-        let stop: tasks::StopJob = Box::new(move || messages::stop_job(&command, &env, &job));
+        let (id, programs) = (job.id.clone(), agent_programs.clone());
+        let stop: tasks::StopJob = Box::new(move || messages::stop_job(&programs, &command, &env, &job));
         Some((id, stop))
     }));
     match exits::watch(events.clone()) {
@@ -477,6 +490,11 @@ fn run() -> Result<(), String> {
     runs.install(&core);
     let queue = Rc::new(queue::Queue::open(db.clone(), Rc::downgrade(&tasks), Rc::downgrade(&runs)));
     queue.install(&core, &runs);
+    *queue.origins.programs.borrow_mut() = Some(agent_programs::Lookup::new(terminals.env()));
+    let landing = events.clone();
+    *queue.origins.wake.borrow_mut() = Some(Box::new(move || {
+        let _ = landing.send(Event::Heads);
+    }));
     let needing = Rc::downgrade(&toasts);
     *queue.on_needs.borrow_mut() = Some(Box::new(move |entry, title, why| {
         let Some(toasts) = needing.upgrade() else { return };
@@ -552,7 +570,7 @@ fn run() -> Result<(), String> {
             None
         }
     };
-    let accounts = accounts::Service::start(&state_dir, machines.as_ref().and_then(|m| m.caller()));
+    let accounts = accounts::Service::start(&state_dir, machines.as_ref().and_then(|m| m.caller()), agent_programs::Lookup::new(terminals.env()));
     let broken = events.clone();
     accounts.on_broken(Box::new(move |account| {
         let _ = broken.send(Event::AccountBroken(account));
@@ -634,6 +652,7 @@ fn run() -> Result<(), String> {
     perf::install(&core);
     let files = Rc::new(files::Files::new(events.clone()));
     files.install(&core, "files");
+    let images = Rc::new(images::Images::new(events.clone()));
     let threads = Rc::new(files::Files::new(events.clone()));
     threads.install(&core, "threads");
     reads::install(&core);
@@ -739,6 +758,34 @@ fn run() -> Result<(), String> {
         }
     }));
     let phone = phone::Phone::install(&core, db.clone(), tasks.clone(), quiz.clone(), machines.as_ref().and_then(|m| m.caller()), app.clone());
+    let (asked_core, asked_tasks, asked_detector) = (core.weak(), Rc::downgrade(&tasks), Rc::downgrade(&detector));
+    *phone.questions.find.borrow_mut() = Some(Box::new(move |pane| {
+        let shown = asked_core.upgrade()?.pane(pane)?;
+        let program = asked_detector.upgrade()?.program(&shown.terminal?)?;
+        let cwd = shown.cwd.map(std::path::PathBuf::from);
+        let file = asked_tasks.upgrade()?.session_file(pane, &program.agent, program.pid, cwd.as_deref())?;
+        Some((program.agent.clone(), file))
+    }));
+    let (asking_core, asking_detector) = (core.weak(), Rc::downgrade(&detector));
+    *phone.questions.asks_now.borrow_mut() = Some(Box::new(move |pane| {
+        let terminal = asking_core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.terminal);
+        terminal.zip(asking_detector.upgrade()).is_some_and(|(terminal, detector)| detector.asks(&terminal))
+    }));
+    let stopping = Rc::downgrade(&tasks);
+    *phone.questions.stopped.borrow_mut() = Some(Box::new(move |pane, thread| stopping.upgrade().is_some_and(|tasks| tasks.stopped_asking(pane, thread))));
+    let answering = Rc::downgrade(&tasks);
+    *phone.questions.answered.borrow_mut() = Some(Box::new(move |task| {
+        if let Some(tasks) = answering.upgrade() {
+            tasks.answered_while_stopped(task);
+        }
+    }));
+    phone.questions.recover();
+    let (heeding, heed_core) = (wire.clone(), core.weak());
+    *phone.questions.heed.borrow_mut() = Some(Box::new(move |pane| {
+        if let Some(terminal) = heed_core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.terminal) {
+            heeding.heed(&terminal);
+        }
+    }));
     let (stats_link, stats_phone) = (Rc::downgrade(&app), Rc::downgrade(&phone));
     *stats.on_change.borrow_mut() = Some(Box::new(move |repo| {
         if let Some(app) = stats_link.upgrade() {
@@ -826,6 +873,13 @@ fn run() -> Result<(), String> {
     *files.on_file.borrow_mut() = Some(Box::new(move |views, payload| {
         if let Some(app) = file_link.upgrade() {
             app.file("file", views, payload);
+        }
+    }));
+    app.connect_images(&images);
+    let images_link = Rc::downgrade(&app);
+    *images.on_images.borrow_mut() = Some(Box::new(move |views, payload| {
+        if let Some(app) = images_link.upgrade() {
+            app.file("images", views, payload);
         }
     }));
     let threads_link = Rc::downgrade(&app);
@@ -1041,6 +1095,7 @@ fn run() -> Result<(), String> {
             Event::Typed { terminal } => {
                 if let Some(pane) = terminals.pane_of(&terminal) {
                     runs.typed(&pane);
+                    phone.typed(&pane);
                 }
             }
             Event::Drained { terminal, serial } => {
@@ -1053,6 +1108,7 @@ fn run() -> Result<(), String> {
                     core.with_pane_mut(&pane, |p| p.status = status.map(String::from));
                     app.status(&pane, core.pane(&pane).and_then(|p| p.status().map(String::from)).as_deref());
                     tasks.status(&pane, status, ended);
+                    phone.agent_status(&pane, status);
                     runs.status(&pane, ended);
                     tasks.worker_status(&pane, ended);
                 }
@@ -1093,6 +1149,7 @@ fn run() -> Result<(), String> {
                 files.loaded(&id, read.clone());
                 threads.loaded(&id, read);
             }
+            Event::Images(read) => images.loaded(read),
             Event::Serial(event) => serial.event_in(event),
             Event::Sampled(sampled) => stats.sampled(sampled),
             Event::Covered(covered) => stats.covered(covered),
@@ -1142,12 +1199,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Event::AppMessage { conn, message } => {
-                if let Some(mut request) = app.message(conn, message) {
-                    if request["cmd"] == "replica" {
-                        if let Some(args) = request.get_mut("args").and_then(Value::as_object_mut) {
-                            args.remove(kanna_net::PEER);
-                        }
-                    }
+                if let Some(request) = app.message(conn, message) {
                     if let Some(refused) = machines::refuse_link(&request).filter(|_| !app.is_here(conn)) {
                         app.answer_app(conn, refused);
                         continue;
@@ -1185,7 +1237,19 @@ fn run() -> Result<(), String> {
                 }
                 accounts.changed();
             }
+            Event::Traffic => {
+                if let Some(machines) = &machines {
+                    machines.save_traffic(&db);
+                }
+            }
             Event::PeerRequest { from, request, reply } => accounts.peer(&from, request, reply),
+            Event::PeerReplica { request, reply, .. } if shutdown.is_some() => {
+                reply(json!({ "id": request.get("id").cloned().unwrap_or(Value::Null), "ok": false, "error": { "code": "stopping", "message": "this Kanna is stopping" } }))
+            }
+            Event::PeerReplica { peer, request, reply } => {
+                let tasks = tasks.clone();
+                core.handle_with(request, move |args, responder| tasks.from_peer(&peer, &args, responder), reply)
+            }
             Event::AccountBroken(account) => {
                 let agent = match account["agent"].as_str() {
                     Some("claude") => "Claude",
@@ -1229,6 +1293,7 @@ fn run() -> Result<(), String> {
     terminals.shutdown();
     reports::save(&db, &detector.kept());
     if let Some(machines) = &machines {
+        machines.save_traffic(&db);
         machines.stop();
     }
     let _ = std::fs::remove_file(&pid_file);

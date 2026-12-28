@@ -226,13 +226,10 @@ fn job_of(config: &Path, pid: i32, session: &Value) -> Option<Result<Job, String
     Some(running.ok_or_else(|| job.to_string()))
 }
 
-pub fn stop_job(claude: &[String], env: &[String], job: &Job) -> Result<(), String> {
+pub fn stop_job(programs: &crate::agent_programs::Lookup, claude: &[String], env: &[String], job: &Job) -> Result<(), String> {
     let (program, args) = claude.split_first().ok_or("no claude to run")?;
-    let mut command = std::process::Command::new(program);
+    let mut command = programs.command_as_running(program, env)?;
     command.args(args).arg("stop").arg(&job.id).stdin(std::process::Stdio::null());
-    if !env.is_empty() {
-        command.env_clear().envs(env.iter().filter_map(|entry| entry.split_once('=')));
-    }
     let shown = claude.join(" ");
     let out = command.output().map_err(|error| format!("{shown}: {error}"))?;
     if !out.status.success() {

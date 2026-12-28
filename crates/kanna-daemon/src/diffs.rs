@@ -290,7 +290,7 @@ fn work(id: String, folder: String, args: Vec<String>, inbox: Receiver<Control>,
     let dirs: Vec<PathBuf> = [&diff.git_dir, &diff.common_dir].into_iter().filter(|d| !d.is_empty()).map(PathBuf::from).collect();
     let _ = events.send(Event::Diff { id: id.clone(), diff: Loaded::pack(&diff) });
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event {
+        if let Some(event) = event.ok().filter(crate::fswatch::changed) {
             let _ = changes.send(Control::Changed(event.paths));
         }
     })
@@ -423,6 +423,57 @@ mod tests {
         assert_eq!(shown(&diffs), HashSet::from(["a.rs".to_string(), "b.rs".to_string()]));
         diffs.unsubscribe("app1:p6");
         assert_eq!(shown(&diffs), HashSet::from(["a.rs".to_string()]));
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap().status.success();
+        assert!(ok, "git {args:?}");
+    }
+
+    fn reloads(inbox: &mut crate::runtime::Inbox, wait: Duration) -> usize {
+        let until = std::time::Instant::now() + wait;
+        let mut count = 0;
+        while std::time::Instant::now() < until {
+            match inbox.try_recv() {
+                Ok(Event::DiffUpdating { .. }) => count += 1,
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn the_watch_reloads_on_a_write_and_not_on_a_read_or_its_own_load() {
+        let dir = std::env::temp_dir().join(format!("kanna-diff-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        let (events, mut inbox) = crate::runtime::channel();
+        let (to, from) = mpsc::channel();
+        let changes = to.clone();
+        let folder = dir.to_string_lossy().into_owned();
+        let worker = std::thread::spawn(move || work("d".into(), folder, vec![], from, changes, events));
+        let _ = to.send(Control::Show(HashSet::from(["a.txt".to_string(), "b.txt".to_string()])));
+        assert_eq!(reloads(&mut inbox, Duration::from_secs(2)), 1);
+        for _ in 0..5 {
+            std::fs::read_to_string(dir.join("a.txt")).unwrap();
+            std::fs::read_to_string(dir.join("b.txt")).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(reloads(&mut inbox, Duration::from_secs(2)), 0, "reading files reloaded the diff");
+        std::fs::write(dir.join("b.txt"), "two\n").unwrap();
+        assert!(reloads(&mut inbox, Duration::from_secs(2)) >= 1, "a write didn't reload the diff");
+        assert_eq!(reloads(&mut inbox, Duration::from_secs(2)), 0, "the diff's own load reloaded it");
+        let _ = to.send(Control::Stop);
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

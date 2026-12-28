@@ -1,3 +1,4 @@
+use crate::origin;
 use crate::task_scripts;
 use crate::tasks::{git, make_worktree};
 use crate::Event;
@@ -80,19 +81,20 @@ pub enum Made {
 }
 
 pub fn in_main(repo: &Path, head: &str) -> bool {
-    contains(repo, head, "HEAD")
+    contains(repo, head, &origin::head_of(repo))
 }
 
 pub fn contains(repo: &Path, ancestor: &str, of: &str) -> bool {
-    git(repo, &["merge-base", "--is-ancestor", ancestor, of]).is_ok()
+    origin::contains(repo, ancestor, of)
 }
 
 pub fn make(repo: &Path, name: &str, bases: Vec<Base>) -> Result<Made, String> {
     let born = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
     let bases: Vec<Base> = bases.into_iter().filter(|b| !(born && in_main(repo, &b.head))).collect();
+    let main = origin::main_of(repo).filter(origin::Main::from_origin).map(|main| main.head);
     let (folder, branch) = make_worktree(repo, name, match bases.as_slice() {
         [one] => Some(one.head.as_str()),
-        _ => None,
+        _ => main.as_deref(),
     })?;
     if bases.len() > 1 {
         let here = Path::new(&folder);
@@ -121,6 +123,9 @@ pub fn follow_heads(events: crate::runtime::Events) -> Sender<Heads> {
     let changes = to.clone();
     std::thread::spawn(move || {
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.as_ref().is_ok_and(|e| !crate::fswatch::changed(e)) {
+                return;
+            }
             let _ = changes.send(Heads::Changed(event.ok().filter(|e| !e.need_rescan()).map(|e| e.paths)));
         });
         match watcher {
@@ -189,7 +194,7 @@ pub fn moves_a_head(dir: &Path, path: &Path) -> bool {
     let parts: Vec<&str> = inside.iter().filter_map(|c| c.to_str()).collect();
     match parts.as_slice() {
         ["HEAD"] | ["packed-refs"] => true,
-        ["refs", "heads", ..] => true,
+        ["refs", "heads" | "remotes" | "kanna", ..] => true,
         ["worktrees", _, "HEAD"] => true,
         _ => false,
     }
@@ -244,7 +249,7 @@ pub fn look(probes: Vec<Probe>) -> Vec<Seen> {
         .into_iter()
         .map(|probe| {
             let head = heads[&probe.id].clone();
-            let main = git(&probe.repo, &["branch", "--show-current"]).ok().filter(|b| !b.is_empty());
+            let main = origin::main_of(&probe.repo).map(|main| main.merge_name());
             let bases = match &head {
                 None => vec![],
                 Some(tip) => probe
@@ -391,7 +396,7 @@ mod tests {
     #[test]
     fn only_a_branch_or_head_moving_is_a_head_moving() {
         let dir = Path::new("/r/.git");
-        for (path, moves) in [("refs/heads/task-1", true), ("refs/heads/a/b", true), ("HEAD", true), ("packed-refs", true), ("worktrees/task-1/HEAD", true), ("refs/heads/task-1.lock", false), ("objects/ab/cd", false), ("logs/refs/heads/task-1", false), ("worktrees/task-1/index", false), ("index", false), ("refs/remotes/origin/main", false)] {
+        for (path, moves) in [("refs/heads/task-1", true), ("refs/heads/a/b", true), ("HEAD", true), ("packed-refs", true), ("worktrees/task-1/HEAD", true), ("refs/heads/task-1.lock", false), ("objects/ab/cd", false), ("logs/refs/heads/task-1", false), ("worktrees/task-1/index", false), ("index", false), ("refs/remotes/origin/main", true), ("refs/kanna/stand-in", true), ("refs/remotes/origin/main.lock", false)] {
             assert_eq!(moves_a_head(dir, &dir.join(path)), moves, "{path}");
         }
         assert!(!moves_a_head(dir, Path::new("/elsewhere/HEAD")));

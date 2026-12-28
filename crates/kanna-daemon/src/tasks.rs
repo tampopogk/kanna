@@ -1,3 +1,4 @@
+use crate::agent_programs::Lookup;
 use crate::db::{self, Change, Comment, Db, Message, Place, Row};
 use addressing::{Origin, Sending};
 use crate::desk_news::{self, Merge, News, What};
@@ -28,6 +29,8 @@ mod instance;
 mod merging;
 mod moving;
 mod phone;
+mod planner_moving;
+pub(crate) use phone::tail;
 mod workers;
 
 pub use workers::{Offer, Placed};
@@ -532,6 +535,10 @@ pub fn planner_command(script: Option<&str>, context: Option<u64>, zsh: Option<&
     format!("{limit}{ask}{integrate}exec \"${{SHELL:-/bin/sh}}\" -l")
 }
 
+pub(crate) fn planner_script() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).into_iter().flat_map(|dir| [dir.join("planner.sh"), dir.join("../Resources/planner.sh")]).chain(std::env::var_os("KANNA_PLANNER_SCRIPT").map(PathBuf::from)).find(|s| s.is_file())
+}
+
 fn planner_program(name: &str, context: Option<u64>) -> Option<String> {
     planner_agents(context).into_iter().find(|(n, _, _, _)| n == name).map(|(_, program, _, _)| program)
 }
@@ -807,7 +814,7 @@ fn insert_in_order(entries: &mut Vec<Entry>, entry: Entry) {
     entries.insert(at, entry);
 }
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -1114,6 +1121,8 @@ pub struct Tasks {
     fill_at: Cell<Option<Instant>>,
     waiting: RefCell<Vec<Message>>,
     thread_events: RefCell<Vec<ThreadEvent>>,
+    planner_moving: planner_moving::Moving,
+    pub on_schedules: RefCell<Option<Box<dyn Fn(&str)>>>,
     ready: RefCell<HashMap<String, Ready>>,
     pub planners: RefCell<Option<Box<dyn Fn() -> Vec<String>>>>,
     pub windowless: RefCell<Option<Box<dyn Fn() -> Vec<String>>>>,
@@ -1160,6 +1169,7 @@ pub struct Tasks {
     checked: Cell<(Instant, i64)>,
     sync_at: Cell<Instant>,
     pub repos: RefCell<Option<PathBuf>>,
+    pub agent_programs: RefCell<Lookup>,
     importing: RefCell<Option<project_import::Import>>,
     watching: Cell<bool>,
     again: Cell<bool>,
@@ -1223,6 +1233,7 @@ enum Asked {
     WorkBack(String),
     WorkUnbundled(workers::Taking),
     Forward(Responder),
+    Then(planner_moving::PeerThen),
 }
 
 const SYNC_EVERY: Duration = Duration::from_secs(3);
@@ -1326,6 +1337,8 @@ impl Tasks {
             fill_at: Cell::new(Some(Instant::now())),
             waiting: RefCell::new(waiting),
             thread_events: RefCell::default(),
+            planner_moving: planner_moving::Moving::default(),
+            on_schedules: RefCell::default(),
             ready: RefCell::default(),
             planners: RefCell::default(),
             windowless: RefCell::default(),
@@ -1368,6 +1381,7 @@ impl Tasks {
             checked: Cell::new((Instant::now(), replica::wall())),
             sync_at: Cell::new(Instant::now()),
             repos: RefCell::default(),
+            agent_programs: RefCell::default(),
             importing: RefCell::default(),
             watching: Cell::new(false),
             again: Cell::new(false),
@@ -1989,6 +2003,7 @@ impl Tasks {
             }
             Asked::Ops | Asked::Ack | Asked::Packed(..) | Asked::Unbundled(_) | Asked::WorkUnbundled(_) => {}
             Asked::Forward(responder) => responder.reply(forwarded(reply)),
+            Asked::Then(then) => then(self, reply),
             Asked::Seek { id, owner } => self.sought(id, owner, reply),
             Asked::WorkSent(id) => self.worker_sent(id, reply),
             Asked::WorkBack(id) => self.worker_back(id, reply),
@@ -2144,23 +2159,39 @@ impl Tasks {
         Ok(Map::from_iter([("epoch".to_string(), json!(grant.epoch))]))
     }
 
-    fn replica_command(&self, args: &Value) -> Result<Map, KmuxError> {
+    fn replica_here(&self, args: &Value) -> Result<Map, KmuxError> {
+        if string(args, "action") != Some("list") {
+            return Err(bad("replica is for another machine's daemon, over a sync stream"));
+        }
+        let replica = self.replica.borrow();
+        let records = replica.all().map(|r| r.to_value()).collect();
+        let held = Replica::held(&self.db).unwrap_or_default().into_iter().map(|(task, birth, a)| {
+            let mut value = Value::Object(replica::authority_value(&a));
+            value["task"] = json!(task);
+            value["birth"] = json!(birth);
+            value
+        });
+        Ok(Map::from_iter([("device".to_string(), json!(replica.me())), ("records".to_string(), Value::Array(records)), ("authority".to_string(), Value::Array(held.collect()))]))
+    }
+
+    pub fn from_peer(self: &Rc<Self>, peer: &str, args: &Value, responder: Responder) {
+        if self.holds_for_move(args) {
+            return responder.reply(Err(self.moving_refusal()));
+        }
+        match string(args, "action") {
+            Some("transfer" | "planner-ask" | "planner-go" | "planner-drop" | "planner-back" | "planner-message") if args.get("planner").is_some() || string(args, "action") != Some("transfer") => self.planner_from(peer, args, responder),
+            Some("transfer") if args.get("worker").is_some() => self.take_worker(peer, args, responder),
+            Some("transfer") => self.take_transfer(peer, args, responder),
+            _ => responder.reply(self.replica_from(peer, args)),
+        }
+    }
+
+    fn replica_from(&self, peer: &str, args: &Value) -> Result<Map, KmuxError> {
         let action = string(args, "action").unwrap_or_default();
         if action == "list" {
-            let replica = self.replica.borrow();
-            let records = replica.all().map(|r| r.to_value()).collect();
-            let held = Replica::held(&self.db).unwrap_or_default().into_iter().map(|(task, birth, a)| {
-                let mut value = Value::Object(replica::authority_value(&a));
-                value["task"] = json!(task);
-                value["birth"] = json!(birth);
-                value
-            });
-            return Ok(Map::from_iter([("device".to_string(), json!(replica.me())), ("records".to_string(), Value::Array(records)), ("authority".to_string(), Value::Array(held.collect()))]));
+            return self.replica_here(args);
         }
-        let Some(peer) = string(args, kanna_net::PEER).map(String::from) else {
-            return Err(bad("replica is for another machine's daemon, over a sync stream"));
-        };
-        self.came_back(&peer);
+        self.came_back(peer);
         let task = string(args, "task").unwrap_or_default();
         let birth = string(args, "birth").unwrap_or_default();
         match action {
@@ -2173,10 +2204,10 @@ impl Tasks {
                 self.take_ops(replica::ops_of(&args["ops"]));
                 Ok(Map::new())
             }
-            "send" => self.vouched_send(&peer, args),
-            "ask" if task.starts_with(replica::WORKER) => self.grant_worker(&peer, task, birth, args),
-            "ask" => self.grant_to(&peer, task, birth),
-            "grant" => match self.take_grant(&peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
+            "send" => self.vouched_send(peer, args),
+            "ask" if task.starts_with(replica::WORKER) => self.grant_worker(peer, task, birth, args),
+            "ask" => self.grant_to(peer, task, birth),
+            "grant" => match self.take_grant(peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {
                 true => Ok(Map::new()),
                 false => Err(KmuxError::new("failed", format!("couldn't save the grant of {task}"))),
             },
@@ -2185,7 +2216,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "heads" => self.heads_here(args),
-            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, message, send, home_failed, tasks or list)"))),
+            other => Err(bad(format!("unknown replica action \"{other}\" (sync, ops, ask, grant, ack, heads, transfer, send or list)"))),
         }
     }
 
@@ -2363,6 +2394,7 @@ impl Tasks {
         if ended || status == Some(Status::Working) {
             self.unwatch_background(pane);
         }
+        self.planner_turn(pane, status, ended, now);
         if let Some(finishing) = self.finishing.borrow_mut().get_mut(pane) {
             if ended {
                 finishing.turn.see(Some(Status::Working), now);
@@ -2612,8 +2644,9 @@ impl Tasks {
         let setups = (!self.setting_up.borrow().is_empty()).then(|| now + SETUP_EVERY);
         let news = self.tell_planners(now);
         let workers = self.tick_workers();
+        let planners = self.tick_planner_moves(now);
         let asks = self.next_ask(now);
-        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, asks, Some(self.sync_at.get())].into_iter().flatten().min()
+        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, planners, asks, Some(self.sync_at.get())].into_iter().flatten().min()
     }
 
     fn look_for_background(&self, now: Instant) {
@@ -3279,10 +3312,7 @@ impl Tasks {
         core.add_command(
             "replica",
             Rc::new(move |args, responder| match this.upgrade() {
-                Some(this) if this.holds_for_move(&args) => responder.reply(Err(this.moving_refusal())),
-                Some(this) if string(&args, "action") == Some("transfer") && args.get("worker").is_some() => this.take_worker(&args, responder),
-                Some(this) if string(&args, "action") == Some("transfer") => this.take_transfer(&args, responder),
-                Some(this) => responder.reply(this.replica_command(&args)),
+                Some(this) => responder.reply(this.replica_here(&args)),
                 None => responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))),
             }),
         );
@@ -3339,6 +3369,14 @@ impl Tasks {
                     Some("hearing") => responder.reply(this.hearing(&args)),
                     _ => responder.reply(Err(bad("tasks needs an action: new, edit, ready, name, list, show, resolve, locate, done, start, stop, yield, wait, setup, pick, shelve, plan, planner, events, activated, looked, send, planner-of, message, sent, comment, thread_event, messages, subscribe, unsubscribe or hearing"))),
                 }
+            }),
+        );
+        let this = Rc::downgrade(self);
+        core.add_command(
+            "planner",
+            Rc::new(move |args, responder| match this.upgrade() {
+                Some(this) => this.planner_command(&args, responder),
+                None => responder.reply(Err(gone())),
             }),
         );
         let this = Rc::downgrade(self);
@@ -3634,6 +3672,7 @@ impl Tasks {
         }
         let Some(to) = string(args, "to").filter(|to| *to != PLANNER) else { return Some(responder) };
         let found = match addressing::planner_address(to) {
+            Some(word) if self.message_waits_here(word) => return Some(responder),
             Some(word) => self.planner_elsewhere(word).map(|owner| (to.to_string(), owner)),
             None => self.resolve(to).ok().flatten().and_then(|id| self.owner_elsewhere(&id).map(|owner| (id, owner))),
         };
@@ -3655,6 +3694,9 @@ impl Tasks {
     }
 
     fn vouched_send(&self, peer: &str, args: &Value) -> Result<Map, KmuxError> {
+        if !self.machines().peers.iter().any(|p| p.key == peer) {
+            return Err(KmuxError::new("refused", "a message comes only from one of your machines"));
+        }
         let from = string(args, "from").filter(|from| db::is_task_id(from) || [PLANNER, USER, PHONE].contains(from)).ok_or_else(|| bad("a message from another machine says who it's from"))?;
         let theirs = !db::is_task_id(from) || self.replica.borrow().births(from).into_iter().any(|r| r.text("state").is_some_and(|s| s != "done") && r.text("owner") == Some(peer));
         let mode = [messages::BYPASS, messages::PROMPTING].into_iter().find(|mode| string(args, "mode") == Some(*mode)).filter(|_| from != USER && theirs);
@@ -3698,6 +3740,7 @@ impl Tasks {
             None if recipient == PLANNER => "no-planner".into(),
             None => "stopped".into(),
         };
+        let state = if from == PHONE && crate::questions::waits(&self.db, &recipient) { "question".to_string() } else { state };
         let status = pane.as_deref().and_then(|pane| self.core.upgrade()?.pane(pane)?.status).as_deref().and_then(Status::parse);
         let channel = pane.as_deref().and_then(|pane| self.channel(pane));
         let soon = channel.as_ref().zip(pane.as_deref()).is_some_and(|(channel, pane)| matches!(channel, Channel::Claude(_)) && self.undeliverable(channel).is_none() && messages::mid_turn(channel, status, self.attested(pane, std::slice::from_ref(&message))));
@@ -4743,9 +4786,12 @@ impl Tasks {
         if !folder.is_dir() {
             return Err(KmuxError::new("not_found", format!("{repo} isn't on this machine")));
         }
+        if let Some(away) = self.planner_away(repo) {
+            return Err(KmuxError::new("moved", away));
+        }
         let context = planning_context(&config_files(folder));
         let zsh = Some(self.state.join("shell/zsh")).filter(|dir| dir.join(".zshenv").is_file());
-        let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).into_iter().flat_map(|dir| [dir.join("planner.sh"), dir.join("../Resources/planner.sh")]).find(|s| s.is_file());
+        let beside = planner_script();
         let kept = crate::agents::home().join(".kanna-v4");
         let agents = planner_agents(context);
         let chosen = self.db.planner(repo).ok().flatten().and_then(|k| string(&k, "agent").map(String::from)).or_else(|| setting_agent(folder)).filter(|name| agents.iter().any(|(n, _, _, _)| n == name)).or_else(|| agents.first().map(|(name, ..)| name.clone())).ok_or_else(|| KmuxError::new("no_agent", "no agent is installed here"))?;
@@ -4822,10 +4868,15 @@ impl Tasks {
     fn planner_starts(&self, args: &Value, find: impl FnOnce(SystemTime) -> Option<String>, probing: bool) -> Result<Map, KmuxError> {
         let (pane, project, context) = Self::planner_in(args)?;
         let prompts = prompts(&config_files(&project));
-        let name = string(args, "agent").ok_or_else(|| bad("say which agent"))?;
-        let program = planner_program(name, context).ok_or_else(|| bad(format!("{name} isn't an agent a planning terminal starts")))?;
         let key = project.to_string_lossy().to_string();
+        if self.planner_away(&key).is_some() {
+            return Ok(Map::from_iter([("page".to_string(), json!(true))]));
+        }
         let kept = self.db.planner(&key).ok().flatten();
+        let arriving = kept.as_ref().and_then(|k| string(k, "arriving")).map(String::from);
+        let chosen = kept.as_ref().filter(|k| arriving.is_some() || k["running"] == false && k["chosen"] == true).and_then(|k| string(k, "agent"));
+        let name = chosen.or(string(args, "agent")).ok_or_else(|| bad("say which agent"))?;
+        let program = planner_program(name, context).ok_or_else(|| bad(format!("{name} isn't an agent a planning terminal starts")))?;
         let core = self.core.upgrade();
         let live = |other: &str| core.as_ref().is_some_and(|core| alive(core, other));
         let asked = std::cell::Cell::new(false);
@@ -4840,6 +4891,7 @@ impl Tasks {
         let group = string(args, "group").filter(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit()));
         let after = kept.as_ref().and_then(|k| string(k, "group")).filter(|before| Some(*before) != group).filter(|_| matches!(back, Comeback::Resume(_))).map(String::from);
         let (command, session, said) = match back {
+            Comeback::Resume(session) if arriving.is_some() => (resumed_as(&program, context, prompts, &session), Some(session), format!("{label}'s planner moved here.")),
             Comeback::Resume(session) => (resumed_or_started(&program, PLANNER_ROLE, context, prompts, &session), Some(session), format!("Back to {label}'s planning conversation.")),
             back => {
                 let new = agent(&program).and_then(|a| a.named).and_then(|_| uuid().ok());
@@ -4852,11 +4904,12 @@ impl Tasks {
             }
         };
         log!("kanna-daemon: the planner in {pane} starts {name} on {key}{}", session.as_deref().map_or(String::new(), |s| format!(" in session {s}")));
-        let doc = json!({ "agent": name, "session": opt(session.as_deref()), "started": num(now()), "pane": pane, "group": opt(group), "running": true });
+        let aside = kept.as_ref().map_or(Value::Null, |k| k["aside"].clone());
+        let doc = json!({ "agent": name, "session": opt(session.as_deref()), "started": num(now()), "pane": pane, "group": opt(group), "running": true, "aside": aside, "arriving": opt(arriving.as_deref()) });
         if let Err(error) = self.db.put_planner(&key, &doc) {
             log!("kanna-daemon: can't keep {key}'s planner: {error}");
         }
-        Ok(Map::from_iter([("command".to_string(), json!(command)), ("said".to_string(), json!(said)), ("after".to_string(), opt(after.as_deref())), ("project".to_string(), json!(key))]))
+        Ok(Map::from_iter([("command".to_string(), json!(command)), ("said".to_string(), json!(said)), ("after".to_string(), opt(after.as_deref())), ("agent".to_string(), json!(name)), ("project".to_string(), json!(key))]))
     }
 
     fn planner_quit(self: &Rc<Self>, args: &Value, responder: Responder) {
@@ -4878,9 +4931,19 @@ impl Tasks {
             let started = kept.get("started").and_then(Value::as_f64).map(|at| UNIX_EPOCH + Duration::from_secs_f64(at));
             let session = said.or_else(|| string(&kept, "session").map(String::from));
             let finish = move |this: &Tasks, session: Option<String>| {
+                let left = string(&kept, "pane").unwrap_or_default().to_string();
                 let mut doc = kept.clone();
                 doc["session"] = opt(session.as_deref());
                 doc["running"] = json!(false);
+                doc["quit"] = json!(true);
+                let same = this.db.planner(&key).ok().flatten().is_some_and(|k| k["pane"] == doc["pane"] && k["started"] == doc["started"]);
+                if this.planner_away(&key).is_some() || this.planner_leaving(&left) || !same {
+                    if same {
+                        let _ = this.db.put_planner(&key, &doc);
+                    }
+                    this.planner_left(&left, session);
+                    return responder.reply(Ok(Map::from_iter([("page".to_string(), json!(true))])));
+                }
                 if let Err(error) = this.db.put_planner(&key, &doc) {
                     log!("kanna-daemon: can't keep {key}'s planner: {error}");
                 }
@@ -5259,6 +5322,13 @@ impl Tasks {
     }
 
     fn planner_of(&self, repo: &str, planners: &[String]) -> Option<String> {
+        match self.gone_to(repo) {
+            Some(_) => None,
+            None => self.planner_terminal(repo, planners),
+        }
+    }
+
+    fn planner_terminal(&self, repo: &str, planners: &[String]) -> Option<String> {
         let core = self.core.upgrade()?;
         let repo = Path::new(repo);
         planners.iter().cloned().find(|pane| alive(&core, pane) && core.pane(pane).and_then(|p| project(p.cwd.as_deref())).is_some_and(|r| same_folder(&r, repo)))
@@ -5266,7 +5336,9 @@ impl Tasks {
 
     fn news_for(&self, entry: &Entry, what: What, by: Option<&str>) -> Option<desk_news::Item> {
         let planners = self.planners();
-        self.planner_of(&entry.repo, &planners)?;
+        if !self.planner_hears(&entry.repo, &planners) {
+            return None;
+        }
         if by.is_some_and(|by| planners.iter().any(|p| p == by) && self.planner_of(&entry.repo, &[by.to_string()]).is_some()) {
             return None;
         }
@@ -5313,10 +5385,11 @@ impl Tasks {
         if !due.is_empty() {
             let planners = self.planners();
             for (repo, text) in due {
-                if self.planner_of(&repo, &planners).is_none() {
+                if !self.planner_hears(&repo, &planners) {
                     log!("kanna-daemon: no planner runs for {repo}, so its Desk news is dropped");
                     continue;
                 }
+                let text = self.news_from_here(&repo, text);
                 if let Err(error) = self.post(PLANNER, Some(&repo), desk_news::SENDER, &text) {
                     log!("kanna-daemon: couldn't tell {repo}'s planner about its Desk: {}", error.message);
                 }
@@ -6018,7 +6091,7 @@ impl Tasks {
                 }
             }
             for task in &repo.tasks {
-                self.heard_main(task, &repo.main.branch);
+                self.heard_main(task, &repo.name);
             }
         }
         if moved {
@@ -7467,12 +7540,14 @@ esac"#, protocol.display()));
 
     impl Inbox {
         fn new(name: &str, status: Option<&str>, class: &'static str) -> Inbox {
-            let state = std::env::temp_dir().join(format!("kanna-inbox-{name}-{}", std::process::id()));
+            static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let id = format!("{name}-{}-{}", std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let state = std::env::temp_dir().join(format!("kanna-inbox-{id}"));
             let _ = fs::remove_dir_all(&state);
             fs::create_dir_all(state.join(".kanna")).unwrap();
             fs::create_dir_all(state.join(".git")).unwrap();
             fs::write(state.join(".kanna/config.json"), r#"{"shelf": {"runners": 0}}"#).unwrap();
-            let socket = Path::new("/tmp").join(format!("kanna-{name}-{}.sock", std::process::id()));
+            let socket = Path::new("/tmp").join(format!("kanna-{id}.sock"));
             let _ = fs::remove_file(&socket);
             let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
             listener.set_nonblocking(true).unwrap();
@@ -7606,8 +7681,15 @@ esac"#, protocol.display()));
         args["action"] = json!("send");
         args["to"] = json!("task-1dfb12c2");
         args["repo"] = json!(t.state.to_str().unwrap());
-        args[kanna_net::PEER] = json!("mini-key");
-        t.core.handle_blocking(json!({ "cmd": "replica", "args": args }))
+        from_machine(t, "mini-key", args)
+    }
+
+    fn from_machine(t: &Inbox, peer: &str, args: Value) -> Value {
+        *t.tasks.roster.borrow_mut() = Some(Box::new(|| Roster { me: replica::Peer { key: "this".into(), name: "mbp".into() }, peers: vec![replica::Peer { key: "mini-key".into(), name: "mini".into() }] }));
+        match t.tasks.replica_from(peer, &args) {
+            Ok(reply) => Value::Object(reply),
+            Err(error) => json!({ "ok": false, "error": { "code": error.code, "message": error.message } }),
+        }
     }
 
     #[test]
@@ -7733,7 +7815,7 @@ esac"#, protocol.display()));
     fn another_machines_task_reaches_this_projects_planner_naming_its_project() {
         let t = Inbox::new("remote-planner", Some("working"), messages::BYPASS);
         let (other, name) = other_project(&t, "far", Some("idle"));
-        let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "peer": "mini-key", "to": format!("planner:{name}"), "text": "deploy", "from": "planner", "mode": "bypass", "repo": "/elsewhere/stays", "origin": "stays", "originIdentity": "url:github.com/x/stays" } }));
+        let reply = from_machine(&t, "mini-key", json!({ "action": "send", "to": format!("planner:{name}"), "text": "deploy", "from": "planner", "mode": "bypass", "repo": "/elsewhere/stays", "origin": "stays", "originIdentity": "url:github.com/x/stays" }));
         assert_eq!((reply["to"].clone(), reply["held"].clone()), (json!(format!("planner:{name}")), Value::Null), "{reply}");
         assert_eq!(t.posted(), ["<cross-session-message from-mode=\"bypass\">\n[message from planner:stays] deploy\n</cross-session-message>"]);
         let _ = fs::remove_dir_all(&other);
@@ -7751,8 +7833,18 @@ esac"#, protocol.display()));
     #[test]
     fn a_message_from_another_machine_comes_only_from_its_daemon() {
         let t = Inbox::new("remote-unvouched", Some("idle"), messages::BYPASS);
-        let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" } }));
-        assert_eq!(reply["ok"], json!(false), "{reply}");
+        for peer in [json!(null), json!("mini-key")] {
+            let reply = t.core.handle_blocking(json!({ "cmd": "replica", "args": { "action": "send", "peer": peer, "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" } }));
+            assert_eq!((reply["ok"].clone(), reply["error"]["message"].clone()), (json!(false), json!("replica is for another machine's daemon, over a sync stream")), "{reply}");
+        }
+        assert!(t.tasks.db.messages(Some("task-1dfb12c2")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_message_is_vouched_for_only_by_one_of_your_machines() {
+        let t = Inbox::new("remote-stranger", Some("idle"), messages::BYPASS);
+        let reply = from_machine(&t, "stranger-key", json!({ "action": "send", "to": "task-1dfb12c2", "text": "hi", "from": "planner", "mode": "bypass" }));
+        assert_eq!((reply["ok"].clone(), reply["error"]["code"].clone()), (json!(false), json!("refused")), "{reply}");
         assert!(t.tasks.db.messages(Some("task-1dfb12c2")).unwrap().is_empty());
     }
 

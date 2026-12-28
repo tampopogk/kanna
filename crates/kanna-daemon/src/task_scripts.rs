@@ -1,4 +1,5 @@
 use crate::desk_news::Merge;
+use crate::origin;
 use crate::tasks::git;
 use crate::stamped::Stamped;
 use std::fs;
@@ -111,7 +112,7 @@ pub fn merged(repo: &Path, worktree: &Path) -> bool {
         Some(base) => base != tip,
         None => git(worktree, &["reflog", "show", "--format=%gs", "HEAD"]).is_ok_and(|log| log.lines().any(|line| line.starts_with("commit"))),
     };
-    moved && git(repo, &["merge-base", "--is-ancestor", &tip, "HEAD"]).is_ok()
+    moved && origin::contains(repo, &tip, &origin::head_of(repo))
 }
 
 pub fn ended_at(worktree: &Path) -> Option<(String, String)> {
@@ -266,7 +267,7 @@ pub fn merge(repo: &Path, worktree: &Path) -> Merge {
     if !worktree.is_dir() || !is_linked(worktree) {
         return Merge::Unknown;
     }
-    let into = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|_| "HEAD".into());
+    let into = origin::main_of(repo).map_or_else(|| "HEAD".into(), |main| main.branch);
     if merged(repo, worktree) { Merge::Into(into) } else { Merge::Not(into) }
 }
 
@@ -293,15 +294,16 @@ pub fn clean_up(repo: &Path, worktree: &Path) -> Cleanup {
         Ok(_) => return kept("it has changes".into()),
         Err(error) => return kept(format!("git status failed: {error}")),
     }
-    let head = git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|_| "HEAD".into());
-    if git(repo, &["merge-base", "--is-ancestor", &format!("refs/heads/{branch}"), "HEAD"]).is_err() {
+    let main = origin::main_of(repo);
+    if !origin::contains(repo, &format!("refs/heads/{branch}"), main.as_ref().map_or("HEAD", |main| &main.head)) {
+        let head = main.map_or_else(|| "HEAD".into(), |main| main.branch);
         return kept(format!("{branch} isn't merged into {head}"));
     }
     if let Err(error) = git(repo, &["worktree", "remove", &worktree.to_string_lossy()]) {
         return kept(format!("git worktree remove failed: {error}"));
     }
-    if let Err(error) = git(repo, &["branch", "-d", &branch]) {
-        return kept(format!("removed the worktree, but git branch -d {branch} failed: {error}"));
+    if let Err(error) = git(repo, &["branch", "-D", &branch]) {
+        return kept(format!("removed the worktree, but git branch -D {branch} failed: {error}"));
     }
     Cleanup::Removed { branch }
 }

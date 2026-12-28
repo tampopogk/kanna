@@ -25,6 +25,8 @@ Every run stops what it started however it ends, and first stops what runs
 it can't see anymore left behind (docs/specs/e2e-cleanup.md). Run it
 unsandboxed: it needs ps, signals, Unix sockets and /tmp.
 
+Logs go in target/e2e-kanna, or $KANNA_E2E_OUT: runs at the same time each need their own.
+
 Uses target/Kanna.app (or $KANNA_E2E_APP) and the kanna, kanna-daemon and kanna-keeper inside it,
 and target/PROFILE/kanna-build (debug in a worktree, release in the main checkout: docs/specs/build-store.md)
 (scripts/build.sh). The private instance gets:
@@ -44,7 +46,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="${KANNA_E2E_APP:-$repo_root/target/Kanna.app}/Contents/MacOS/Kanna"
 bin="${app%/MacOS/Kanna}/Helpers"
 rust_dir="$(. "$repo_root/scripts/env.sh" && kanna_rust_dir "$repo_root")"
-out="$repo_root/target/e2e-kanna"
+out="${KANNA_E2E_OUT:-$repo_root/target/e2e-kanna}"
 mkdir -p "$out"
 
 slowness() { python3 -c 'import math, os; print(max(1, min(6, math.ceil(os.getloadavg()[0] / os.cpu_count()))))'; }
@@ -159,8 +161,22 @@ stop_jobs() {
 run_scenario() {
   trap 'exit 143' TERM
   trap 'stop_instances; stop_agents; stop_jobs' EXIT
-  "$1"
+  "$1" || exit
+  no_blank_panes "$1"
   exit
+}
+blank_panes() {
+  local reply
+  reply="$(KANNA_SOCKET="$1" raw '{"id":1,"cmd":"debug.blank"}' 2>/dev/null)" || return 0
+  python3 -c 'import json, sys; r = json.loads(sys.argv[1] or "{}"); print(" ".join(r.get(sys.argv[2], [])))' "$reply" "$2"
+}
+no_blank_panes() {
+  local socket seen
+  while IFS= read -r socket; do
+    wait_for 5 eval '[[ -z "$(blank_panes "$socket" now)" ]]' || { echo "$1: panes with a place and nothing in them: $(blank_panes "$socket" now) ($socket)"; return 1; }
+    seen="$(blank_panes "$socket" seen)"
+    [[ -z "$seen" ]] || { echo "$1: panes were blank for 3 s or more while it ran: $seen ($socket)"; return 1; }
+  done < <(instance_sockets)
 }
 cleanup() {
   if [[ -n "$scenario_pid" ]]; then
@@ -472,7 +488,7 @@ machine_paired_vm() {
   mkdir -p "$vm/state" && chmod 700 "$vm"
   vmk() { KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" "$bin/kanna" "$@"; }
   vraw() { KANNA_SOCKET="$vm/kanna.sock" raw "$@"; }
-  KANNA_AGENTS_HOME="${2:-$KANNA_AGENTS_HOME}" KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >>"$out/daemon-vm.log" 2>&1 &
+  KANNA_AGENTS_HOME="${2:-$KANNA_AGENTS_HOME}" KANNA_PLANNING_AGENTS="${3:-$KANNA_PLANNING_AGENTS}" KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >>"$out/daemon-vm.log" 2>&1 &
   vm_pid=$!
   wait_for 5 test -S "$vm/kanna.sock" || { echo "$1: the second daemon didn't open its socket"; return 1; }
   kanna machine name mbp >/dev/null && vmk machine name vm >/dev/null || { echo "$1 line $LINENO"; return 1; }

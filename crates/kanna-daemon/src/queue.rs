@@ -1,3 +1,4 @@
+use crate::origin;
 use crate::db::{Db, QueueRow, StageRow};
 use crate::runs::{self, Runs, Started};
 use crate::task_events::{self, Merged};
@@ -12,9 +13,11 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod batch;
+mod origins;
 mod settle;
 
 pub use batch::Batch;
+use origins::Landing;
 
 pub const PIPELINE: &str = "merge-queue";
 
@@ -60,10 +63,6 @@ fn text(doc: &Value, key: &str) -> String {
     string(doc, key).unwrap_or("").to_string()
 }
 
-pub fn main_branch(repo: &Path) -> Option<String> {
-    git(repo, &["branch", "--show-current"]).ok().filter(|b| !b.is_empty())
-}
-
 pub const PIPELINE_FILE: &str = ".kanna/pipelines/merge-queue.kojo";
 
 pub const CONFIG_FILE: &str = ".kanna/config.json";
@@ -89,6 +88,8 @@ pub fn pipeline_from(pipeline: Option<String>, config: Option<&str>) -> Option<(
     Some((DEFAULT_PIPELINE.to_string(), format!("the default {PIPELINE}.kojo")))
 }
 
+pub type Tests = (Option<(String, String)>, Option<String>, BTreeMap<String, String>);
+
 pub struct Merging {
     pub merged: Merged,
     pub pipeline: Option<String>,
@@ -113,6 +114,10 @@ impl Merging {
 
     pub fn merge_test(&self) -> Option<String> {
         self.config.as_deref().and_then(merge_test)
+    }
+
+    pub fn tests(&self) -> Tests {
+        (self.pipeline(), self.merge_test(), self.prompts())
     }
 
     pub fn prompts(&self) -> BTreeMap<String, String> {
@@ -167,6 +172,7 @@ pub struct Queue {
     soon: Cell<bool>,
     retry: Cell<Option<Instant>>,
     pub on_needs: RefCell<Option<Box<dyn Fn(&str, &str, &str)>>>,
+    pub origins: origins::Origins,
 }
 
 impl Queue {
@@ -186,7 +192,8 @@ impl Queue {
         for batch in &batches {
             log!("kanna-daemon: {} carries on in the merge queue ({} entries)", batch.id, batch.live().len());
         }
-        Queue { db, tasks, runs, live: RefCell::new(live), batches: RefCell::new(batches), soon: Cell::new(true), retry: Cell::new(None), on_needs: RefCell::default() }
+        let origins = Queue::owing(&db);
+        Queue { origins, db, tasks, runs, live: RefCell::new(live), batches: RefCell::new(batches), soon: Cell::new(true), retry: Cell::new(None), on_needs: RefCell::default() }
     }
 
     pub fn install(self: &Rc<Self>, core: &CoreHandle, runs: &Rc<Runs>) {
@@ -245,7 +252,8 @@ impl Queue {
             Some("putback") => self.putback(args),
             Some("pick") => self.pick(args),
             Some("batch") => self.batch_report(args),
-            other => Err(bad(format!("unknown queue action {other:?} (add, cancel, list, log, batch, putback or pick)"))),
+            Some("retry") => self.try_again(args),
+            other => Err(bad(format!("unknown queue action {other:?} (add, cancel, list, log, batch, putback, pick or retry)"))),
         }
     }
 
@@ -283,9 +291,8 @@ impl Queue {
             let files: Vec<&str> = dirty.lines().collect();
             return Err(KmuxError::new("uncommitted", format!("{short} has uncommitted changes to {} file{} ({}): commit them first", files.len(), if files.len() == 1 { "" } else { "s" }, files.join(", "))));
         }
-        let main = main_branch(&repo).ok_or_else(|| failed(format!("{} has no branch checked out to merge into", repo.display())))?;
+        let origin::Main { branch: main, head: main_head, .. } = origin::main_of(&repo).ok_or_else(|| failed(format!("{} has no branch checked out to merge into", repo.display())))?;
         let head = git(&folder, &["rev-parse", "--verify", "HEAD"]).map_err(failed)?;
-        let main_head = git(&repo, &["rev-parse", "--verify", &main]).map_err(failed)?;
         let ahead: u64 = git(&repo, &["rev-list", "--count", &format!("{main_head}..{head}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
         if ahead == 0 {
             return Err(KmuxError::new("nothing", format!("{short} has no commits that aren't in {main}")));
@@ -325,7 +332,7 @@ impl Queue {
         let tasks = self.tasks()?;
         let reference = self.task_named(args)?;
         let id = tasks.resolve(&reference)?.ok_or_else(|| KmuxError::new("not_found", format!("no task {reference}")))?;
-        let row = self.live.borrow().iter().find(|q| q.task == id).cloned().ok_or_else(|| KmuxError::new("not_queued", format!("{} isn't in the merge queue", tasks.short_of(&id))))?;
+        let row = self.live.borrow().iter().find(|q| q.task == id && !origins::is_join(q)).cloned().ok_or_else(|| KmuxError::new("not_queued", format!("{} isn't in the merge queue", tasks.short_of(&id))))?;
         let by = string(args, "by").unwrap_or("user").to_string();
         self.take_out(&row.id, &by);
         tasks.unqueue(&id, Some(&by));
@@ -358,7 +365,7 @@ impl Queue {
     }
 
     pub fn task_closed(self: &Rc<Self>, task: &str) {
-        let found = self.live.borrow().iter().find(|q| q.task == task && q.state != "landing").map(|q| q.id.clone());
+        let found = self.live.borrow().iter().find(|q| q.task == task && q.state != "landing" && !origins::is_join(q)).map(|q| q.id.clone());
         if let Some(queue) = found {
             self.take_out(&queue, "the task's Done");
         }
@@ -386,10 +393,11 @@ impl Queue {
                 let mut value = row_value(row);
                 let terminal = row.run.as_deref().filter(|_| row.state == "testing").and_then(|run| runs.as_ref().and_then(|r| r.terminal_of(run)));
                 value["terminal"] = opt(terminal.as_deref());
+                value["offOrigin"] = json!(self.off_origin(row));
                 value
             })
             .collect();
-        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref())))]))
+        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref()))), ("origins".to_string(), Value::Array(self.origins_value(repo.as_deref())))]))
     }
 
     fn log(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -403,7 +411,7 @@ impl Queue {
             Some(row) => row.clone(),
             None => {
                 let task = self.tasks()?.resolve(asked)?.ok_or_else(|| KmuxError::new("not_found", format!("no merge queue entry or task {asked}")))?;
-                rows.into_iter().filter(|q| q.task == task).max_by(|a, b| a.queued_at.total_cmp(&b.queued_at)).ok_or_else(|| KmuxError::new("not_found", format!("{asked} hasn't been in the merge queue")))?
+                rows.into_iter().filter(|q| q.task == task && !origins::is_join(q)).max_by(|a, b| a.queued_at.total_cmp(&b.queued_at)).ok_or_else(|| KmuxError::new("not_found", format!("{asked} hasn't been in the merge queue")))?
             }
         };
         let path = string(&row.doc, "kept").filter(|p| Path::new(p).is_file()).map(String::from);
@@ -464,7 +472,7 @@ impl Queue {
                     None if s.visit > 1 => format!(" \u{b7} visit {}", s.visit),
                     None => String::new(),
                 };
-                let bytes = source(s).filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| fs::read(p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
+                let bytes = source(s).and_then(|p| read_file(&p).ok()).unwrap_or_else(|| b"It kept no output.".to_vec());
                 (json!({ "stage": s.stage, "label": self.label_of(row, &s.stage), "kind": s.kind, "visit": s.visit, "verdict": opt(s.verdict.as_deref()) }), format!("{}{visit} \u{b7} {}", self.shown(row, &s.stage), said(s)), bytes)
             })
             .collect();
@@ -535,6 +543,7 @@ impl Queue {
     }
 
     fn step(self: &Rc<Self>) {
+        self.step_origins();
         let rows = self.live.borrow().clone();
         let mut repos: Vec<String> = vec![];
         for row in &rows {
@@ -574,7 +583,7 @@ impl Queue {
                 continue;
             }
             if let Some(next) = mine.iter().find(|q| q.state == "queued") {
-                if next.doc.get("settled") == Some(&Value::Bool(true)) {
+                if next.doc.get("settled") == Some(&Value::Bool(true)) && self.based(&repo) {
                     self.begin(&next.id);
                 }
             }
@@ -598,11 +607,7 @@ impl Queue {
     fn begin(self: &Rc<Self>, queue: &str) {
         let Some(mut row) = self.live.borrow().iter().find(|q| q.id == queue).cloned() else { return };
         let repo = PathBuf::from(&row.repo);
-        let Some(main) = main_branch(&repo) else { return self.fail(&row.id, "the main checkout has no branch checked out", vec![]) };
-        let base = match git(&repo, &["rev-parse", "--verify", &main]) {
-            Ok(base) => base,
-            Err(error) => return self.fail(&row.id, &format!("can't read {main}: {error}"), vec![]),
-        };
+        let Some(origin::Main { branch: main, head: base, .. }) = origin::main_of(&repo) else { return self.fail(&row.id, "the main checkout has no branch checked out", vec![]) };
         if let Some(size) = Merging::of(&repo, &base, &row.head).ok().and_then(|merging| merging.pipeline()).and_then(|(text, _)| batch::batch_size(&text)) {
             return self.begin_batch(&row.repo, &main, &base, size);
         }
@@ -812,44 +817,54 @@ impl Queue {
         let Some(mut row) = self.live.borrow().iter().find(|q| q.id == queue).cloned() else { return };
         let repo = PathBuf::from(&row.repo);
         let (base, tested) = (text(&row.doc, "base"), text(&row.doc, "tested"));
-        let Some(main) = main_branch(&repo) else {
+        let Some(main) = origin::main_of(&repo).map(|main| main.branch) else {
             return self.wait_landing(&mut row, "the main checkout has no branch checked out");
         };
-        let now_main = git(&repo, &["rev-parse", "--verify", &main]).unwrap_or_default();
-        let is_ancestor = |a: &str, b: &str| git(&repo, &["merge-base", "--is-ancestor", a, b]).is_ok();
-        if !tested.is_empty() && now_main != base && is_ancestor(&tested, &now_main) {
-            return self.landed(&mut row, &main, &now_main);
-        }
+        let is_ancestor = |a: &str, b: &str| origin::contains(&repo, a, b);
         if tested.is_empty() || !is_ancestor(&row.head, &tested) || !is_ancestor(&base, &tested) {
             return self.fail(&row.id, &format!("its pipeline ended on {}, which doesn't hold both {main} at {} and the branch: the merge wasn't committed, or the repo's merge-queue.kojo doesn't merge the branch (the default one starts with merge = run {MERGE_COMMAND})", short(&tested), short(&base)), vec![]);
         }
-        if now_main != base {
-            let attempt = row.doc.get("attempt").and_then(Value::as_u64).unwrap_or(1);
-            self.release_worker(&row, true);
-            if attempt >= ATTEMPTS {
-                return self.fail(&row.id, &format!("{main} kept moving under it ({attempt} tries)"), vec![]);
+        match self.land_on_main(&row.repo, &base, &tested) {
+            Landing::Landed(at) => self.landed(&mut row, &main, &at),
+            Landing::Pushing => {}
+            Landing::Wait(why) => self.wait_landing(&mut row, &why),
+            Landing::Refused(why) => {
+                let why = refused(&main, &why);
+                if string(&row.doc, "needs") == Some(why.as_str()) {
+                    return;
+                }
+                patch(&mut row.doc, json!({ "why": why, "needs": why }));
+                self.save(&row);
+                let (repo, task, name) = (row.repo.clone(), row.task.clone(), text(&row.doc, "name"));
+                self.refused_landing(&repo, &row.id, &task, &name, &why);
             }
-            log!("kanna-daemon: {main} moved under {}, so it's tested again on the new {main}", row.id);
-            row.state = "queued".into();
-            row.run = None;
-            patch(&mut row.doc, json!({ "attempt": attempt + 1, "tested": null, "stage": null }));
-            self.save(&row);
-            self.soon.set(true);
-            return;
+            Landing::Moved => {
+                let attempt = row.doc.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+                self.release_worker(&row, true);
+                self.moved_under(&row.repo, &row.id, &text(&row.doc, "name"), &main, attempt);
+                row.state = "queued".into();
+                row.run = None;
+                patch(&mut row.doc, json!({ "attempt": attempt + 1, "tested": null, "stage": null, "why": null, "needs": null }));
+                self.save(&row);
+                self.soon.set(true);
+            }
         }
-        match git(&repo, &["merge", "--ff-only", &tested]) {
-            Ok(_) => {
-                let landed = git(&repo, &["rev-parse", "--verify", &main]).unwrap_or(tested);
-                self.landed(&mut row, &main, &landed)
-            }
-            Err(error) => {
-                let files: Vec<&str> = error.lines().filter(|l| l.starts_with('\t')).map(str::trim).collect();
-                let why = match files.is_empty() {
-                    true => format!("the main checkout can't fast-forward: {}", error.lines().next().unwrap_or("")),
-                    false => format!("the main checkout has local changes to {}", files.join(", ")),
-                };
-                self.wait_landing(&mut row, &why)
-            }
+    }
+
+    fn moved_under(&self, repo: &str, queue: &str, name: &str, main: &str, attempt: u64) {
+        log!("kanna-daemon: {main} moved under {queue}, so it's tested again on the new {main}");
+        if attempt % ATTEMPTS == 0 {
+            self.says(repo, &format!("{main} has moved {attempt} times while \"{name}\" was tested in the merge queue, so it's being tested again. It stays in the queue; something else pushes to {main} often."));
+        }
+    }
+
+    fn refused_landing(&self, repo: &str, queue: &str, task: &str, name: &str, why: &str) {
+        log!("kanna-daemon: {queue} waits to land in {repo}: {why}");
+        if let Some(tasks) = self.tasks.upgrade() {
+            tasks.queue_says(repo, queue, &format!("\"{name}\" passed its tests in the merge queue but can't land: {why}. The queue tries again every 5 minutes, and the entries behind it wait. `kanna task merge --cancel {}` takes it out of the queue instead.", tasks.short_of(task)));
+        }
+        if let Some(on_needs) = self.on_needs.borrow().as_ref() {
+            on_needs(queue, &format!("\u{201C}{name}\u{201D} can't land"), why);
         }
     }
 
@@ -859,10 +874,11 @@ impl Queue {
         }
         patch(&mut row.doc, json!({ "why": why }));
         self.save(row);
-        self.retry.set(Some(Instant::now() + RETRY));
+        self.later(Instant::now() + RETRY);
     }
 
     pub fn refs_moved(&self) {
+        self.origins_moved();
         if self.live.borrow().iter().any(|q| q.state == "landing") {
             self.soon.set(true);
         }
@@ -884,7 +900,7 @@ impl Queue {
             }
         }
         self.release_worker(row, true);
-        if let Some(tasks) = self.tasks.upgrade() {
+        if let Some(tasks) = self.tasks.upgrade().filter(|_| !origins::is_join(row)) {
             tasks.landed(&row.task);
         }
         self.soon.set(true);
@@ -956,6 +972,10 @@ impl Queue {
             true => format!("Merge {main} into your branch, resolve the conflicts as both sides mean them, rerun your tests and commit, then kanna task merge again."),
             false => format!("Fix it on your branch (merge {main} first if it moved), then kanna task merge again."),
         });
+        if origins::is_join(&row) {
+            self.unjoined(&row, why, &lines.iter().take(FAILURE_LINES).cloned().collect::<Vec<_>>().join("\n"));
+            return self.soon.set(true);
+        }
         let verdict = result.and_then(|r| r["verdict"].as_str());
         let failure = json!({ "why": why, "queue": queue, "run": opt(row.run.as_deref()), "log": opt(kept.as_deref()), "at": num(now()), "verdict": opt(verdict), "note": opt(note) });
         if let Some(tasks) = self.tasks.upgrade() {
@@ -965,8 +985,24 @@ impl Queue {
     }
 }
 
+fn refused(main: &str, why: &str) -> String {
+    format!("origin refuses the push to {main}: {why}")
+}
+
+fn read_file(from: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(from)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{from} isn't a file")));
+    }
+    let mut bytes = vec![];
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn copy_readable(from: &str, to: &Path) -> std::io::Result<()> {
-    fs::write(to, readable(&String::from_utf8_lossy(&fs::read(from)?)))
+    fs::write(to, readable(&String::from_utf8_lossy(&read_file(from)?)))
 }
 
 const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";

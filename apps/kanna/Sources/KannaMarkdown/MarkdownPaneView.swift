@@ -62,16 +62,17 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
     let panel = ThreadPanel()
     public var changeThreads: DocChanger?
     public var readFile: ((String, Bool, @escaping @MainActor (Result<MarkdownFile, MarkdownFile.Failure>) -> Void) -> Void)?
+    public var onImages: (([String]) -> Void)?
     public var canReveal = true
     public private(set) var docName: String
     var record: DocRecord
     var threadsLoaded = false
     var source = ""
     private var images: [String: (data: Data, image: NSImage)] = [:]
-    private var fetchImages = false
     private var imagePaths: Set<String> = []
     private var imageStamps: [String: String] = [:]
-    private var probing = 0
+    private var fetching: [String: String] = [:]
+    private var heldStamps: [String: String?] = [:]
     private var rerender = false
     var anchors: [String: NSRange] = [:]
     var active: String?
@@ -198,6 +199,9 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
 
     func showHeld() {
         if let held { show(text: held.text, compared: held.compared) }
+        let stamps = heldStamps
+        heldStamps = [:]
+        show(stamps: stamps)
     }
 
     public func stop() {
@@ -291,20 +295,29 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
         let span = Perf.begin(.markdown, "markdown.check")
         defer { Perf.end(span) }
         refreshPanel()
-        if pending == nil { probeImages() }
     }
 
-    private func probeImages() {
-        guard probing == 0, let readFile else { return }
-        for path in imagePaths {
-            probing += 1
-            readFile(path, false) { [weak self] result in
-                guard let self else { return }
-                probing -= 1
-                let stamp = try? result.get().stamp
-                if stamp != imageStamps[path] { fetch([path]) }
+    public func show(stamps: [String: String?]) {
+        guard pending == nil else { return heldStamps.merge(stamps) { $1 } }
+        for (path, stamp) in stamps where imagePaths.contains(path) && stamp != imageStamps[path] {
+            guard let stamp else {
+                forgetImage(path)
+                continue
             }
+            guard fetching[path] != stamp else { continue }
+            fetching[path] = stamp
+            fetch(path)
         }
+    }
+
+    public func readImages() {
+        for path in imagePaths { fetch(path) }
+    }
+
+    private func forgetImage(_ path: String) {
+        fetching.removeValue(forKey: path)
+        imageStamps.removeValue(forKey: path)
+        if images.removeValue(forKey: path) != nil { renderSoon() }
     }
 
     private func load(_ text: String, compared: MarkdownComparison?) {
@@ -336,7 +349,6 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
             }
         }
         parseMs = Date().timeIntervalSince(start) * 1000
-        fetchImages = true
         render()
     }
 
@@ -347,10 +359,10 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
         renderer.images = images.mapValues(\.image)
         let text = entries.map { renderer.render($0) } ?? renderer.render(document)
         diagrams.keep(only: Set(renderer.diagramSources))
-        imagePaths = Set(renderer.imagePaths)
-        if fetchImages {
-            fetchImages = false
-            fetch(imagePaths)
+        let shown = Set(renderer.imagePaths)
+        if shown != imagePaths {
+            imagePaths = shown
+            onImages?(shown.sorted())
         }
         updateInset()
         textView.finder.noteClientStringWillChange()
@@ -364,26 +376,20 @@ public final class MarkdownPaneView: NSView, NSTextViewDelegate {
         renderMs = Date().timeIntervalSince(start) * 1000
     }
 
-    private func fetch(_ paths: Set<String>) {
-        guard let readFile else { return }
-        for path in paths {
-            readFile(path, true) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let file):
-                    imageStamps[path] = file.stamp
-                    guard let data = file.data, images[path]?.data != data else { return }
-                    guard let image = NSImage(data: data) else {
-                        guard images.removeValue(forKey: path) != nil else { return }
-                        return renderSoon()
-                    }
-                    images[path] = (data, image)
-                case .failure:
-                    imageStamps.removeValue(forKey: path)
-                    guard images.removeValue(forKey: path) != nil else { return }
-                }
-                renderSoon()
+    private func fetch(_ path: String) {
+        let asked = fetching[path]
+        readFile?(path, true) { [weak self] result in
+            guard let self, fetching[path] == asked else { return }
+            fetching.removeValue(forKey: path)
+            guard case .success(let file) = result else { return forgetImage(path) }
+            imageStamps[path] = file.stamp
+            guard let data = file.data, images[path]?.data != data else { return }
+            if let image = NSImage(data: data) {
+                images[path] = (data, image)
+            } else {
+                images.removeValue(forKey: path)
             }
+            renderSoon()
         }
     }
 

@@ -32,6 +32,7 @@ final class WindowController: NSObject, NSWindowDelegate {
     var builds: [BuildMac] = []
     var queue: [QueueEntry]?
     var queueBatch: QueueBatch?
+    var queueOrigin: QueueOrigin?
     var stats: StatsReport?
     var statsRoot: String?
     var schedules: [ScheduleRow]?

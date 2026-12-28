@@ -52,7 +52,7 @@ impl Note {
     }
 }
 
-fn tail(file: &Path) -> Option<String> {
+pub(crate) fn tail(file: &Path) -> Option<String> {
     let mut file = fs::File::open(file).ok()?;
     let size = file.metadata().ok()?.len();
     let from = size.saturating_sub(last_words::READ);
@@ -117,12 +117,49 @@ fn read_words(entry: &Entry) -> Option<Words> {
     }
 }
 
+fn claude_session_file(pid: i32) -> Option<PathBuf> {
+    let config = crate::messages::claude_config(pid);
+    let entry: Value = serde_json::from_str(&fs::read_to_string(config.join("sessions").join(format!("{pid}.json"))).ok()?).ok()?;
+    let job = crate::messages::parked_job(&config, pid).and_then(Result::ok);
+    let session = job.and_then(|j| j.session).or_else(|| string(&entry, "sessionId").map(String::from))?;
+    let cwd = PathBuf::from(string(&entry, "cwd")?);
+    let real = fs::canonicalize(&cwd).unwrap_or(cwd);
+    let slug: String = real.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(config.join("projects").join(slug).join(format!("{session}.jsonl"))).filter(|p| p.is_file())
+}
+
 impl Tasks {
+    pub fn stopped_asking(&self, pane: &str, task: &str) -> bool {
+        self.ending(pane) || self.known(task).is_some_and(|e| e.stopped.as_deref() == Some(Status::NeedsYou.as_str()))
+    }
+
+    pub fn answered_while_stopped(self: &Rc<Self>, task: &str) {
+        if self.known(task).is_none_or(|e| e.asked.is_none()) {
+            return;
+        }
+        log!("kanna-daemon: {task} was answered from the phone while it was stopped, so it starts again with the answers");
+        self.alter(task, Change::new("answered").by(Some("phone")).with("how", json!("answered")), |e| e.asked = None);
+        self.changed();
+        self.refill();
+    }
+
+    pub fn session_file(&self, pane: &str, agent: &str, pid: i32, cwd: Option<&Path>) -> Option<PathBuf> {
+        match agent {
+            "claude" => claude_session_file(pid),
+            "codex" => {
+                let planned = self.db.planners().ok().into_iter().flatten().find(|(_, doc)| string(doc, "pane") == Some(pane)).and_then(|(_, doc)| string(&doc, "session").map(String::from));
+                let session = self.pane_entry(pane).and_then(|e| e.session).or(planned).or_else(|| cwd.and_then(codex_session))?;
+                codex_rollout(&session)
+            }
+            _ => None,
+        }
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision.get()
     }
 
-    pub(super) fn revised(&self) {
+    pub(crate) fn revised(&self) {
         self.revision.set(self.revision.get() + 1);
     }
 
@@ -453,7 +490,8 @@ impl Tasks {
         let started = entry.folder.is_some() || entry.held.is_some();
         let notes = entry.notes.iter().map(|n| json!({ "at": num(n.at), "from": from(&n.from), "you": you(&n.from), "text": n.text, "read": started.then(|| num(n.at)), "client": n.id }));
         let told = self.db.messages(Some(&id)).unwrap_or_default();
-        let mut thread: Vec<Value> = notes.chain(told.iter().map(|m| json!({ "at": num(m.at), "from": from(&m.sender), "you": you(&m.sender), "text": m.text, "read": m.delivered.map(num) }))).collect();
+        let asking = crate::questions::waits(&self.db, &id);
+        let mut thread: Vec<Value> = notes.chain(told.iter().map(|m| json!({ "at": num(m.at), "from": from(&m.sender), "you": you(&m.sender), "text": m.text, "read": m.delivered.map(num), "waits": (asking && m.delivered.is_none() && m.recipient == id).then_some("question") }))).collect();
         thread.sort_by(|a, b| a["at"].as_f64().partial_cmp(&b["at"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
         let said: Vec<Value> = self.db.said(&id).unwrap_or_default().iter().map(|w| json!({ "at": num(w.at), "asking": w.asking, "text": w.text })).collect();
         let items: Vec<Value> = self.db.phone_items(&id, 0).unwrap_or_default().iter().map(|i| json!({ "seq": i.seq, "at": num(i.at), "kind": i.kind, "doc": i.doc })).collect();

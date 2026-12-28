@@ -119,6 +119,7 @@ impl Daemon {
             .env("KANNA_SOCKET", dir.join("kanna.sock"))
             .env("KANNA_STATE_DIR", dir.join("state"))
             .env("KANNA_KEEPER", keeper)
+            .env("KANNA_PLANNER_SCRIPT", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/kanna/Resources/planner.sh").canonicalize().unwrap())
             .env("KANNA_KEEPER_CLOSE_GRACE_MS", "300")
             .env("KANNA_MACHINE_MDNS", "0")
             .env("KANNA_MACHINE_PORT", port.to_string())
@@ -266,7 +267,7 @@ impl App {
                     }
                     continue;
                 }
-                if message["cmd"] == "diff" || message["cmd"] == "diff.piece" || message["cmd"] == "log" || message["cmd"] == "file" || message["cmd"] == "markup" {
+                if message["cmd"] == "diff" || message["cmd"] == "diff.piece" || message["cmd"] == "log" || message["cmd"] == "file" || message["cmd"] == "markup" || message["cmd"] == "images" {
                     heard.lock().unwrap().push(message["args"].clone());
                 } else if message.get("content").is_some() || (message.get("ok").is_some() && message["id"] != 0) {
                     heard.lock().unwrap().push(message.clone());

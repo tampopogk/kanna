@@ -74,6 +74,9 @@ fn merge(_: &Context, commit: &Commit) -> Result<(f64, Value), String> {
 }
 
 pub fn main_ref(repo: &Path) -> String {
+    if let Some(main) = crate::origin::main_of(repo).filter(crate::origin::Main::from_origin) {
+        return main.refname;
+    }
     ["refs/heads/main", "refs/heads/master"]
         .into_iter()
         .find(|name| git(repo, &["rev-parse", "--verify", "--quiet", name]).is_ok())
@@ -201,6 +204,11 @@ pub fn local_day(at: f64) -> i64 {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&seconds, &mut tm) };
     days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64)
+}
+
+pub fn day_name(day: i64) -> String {
+    let (year, month, date) = civil(day);
+    format!("{year:04}-{month:02}-{date:02}")
 }
 
 pub fn day_start(day: i64) -> f64 {

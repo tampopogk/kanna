@@ -287,6 +287,29 @@ fn an_apps_threads_and_images_come_from_the_daemon_and_the_cli_answers_them() {
 }
 
 #[test]
+fn a_docs_images_are_watched_and_a_stamp_is_sent_only_when_one_changes() {
+    let daemon = Daemon::start();
+    let app = daemon.app();
+    let dir = daemon.dir.join("pictures");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.png"), b"one").unwrap();
+    std::fs::write(dir.join("b.png"), b"two").unwrap();
+    let (a, b) = (dir.join("a.png").to_string_lossy().to_string(), dir.join("b.png").to_string_lossy().to_string());
+    let sent = || app.heard.lock().unwrap().iter().filter(|m| m["stamps"].is_object() && m.get("ok").is_none()).cloned().collect::<Vec<_>>();
+    app.send(json!({"id": 1, "cmd": "file.images", "args": {"view": "file-1", "paths": [a, b]}}));
+    wait_for("both images' stamps", || sent().iter().any(|m| m["stamps"][&a].is_string()) && sent().iter().any(|m| m["stamps"][&b].is_string()));
+    let quiet = sent().len();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(sent().len(), quiet, "nothing is sent while no image changes");
+    std::fs::write(dir.join("a.png"), b"changed").unwrap();
+    wait_for("the changed image", || sent().len() > quiet);
+    let news = sent().pop().unwrap()["stamps"].clone();
+    assert_eq!(news.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()), Some(vec![a.clone()]), "only the image that changed: {news}");
+    std::fs::remove_file(dir.join("b.png")).unwrap();
+    wait_for("the deleted image", || sent().last().is_some_and(|m| m["stamps"].get(&b) == Some(&json!(null))));
+}
+
+#[test]
 fn every_command_works_through_the_daemon_and_the_app() {
     let daemon = Daemon::start();
     let _app = daemon.app();
@@ -362,7 +385,7 @@ fn every_command_works_through_the_daemon_and_the_app() {
 
     let capabilities = daemon.kanna(&["capabilities"]).ok();
     assert!(capabilities.starts_with("pane types: term, web, ios, md, code, diff, log, serial, run
-commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool, capabilities, close, cloud, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, ios.fetch, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
+commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool, capabilities, close, cloud, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, ios.fetch, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, planner, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
     assert!(capabilities.ends_with("Kanna.app: attached"), "{capabilities}");
     assert_eq!(daemon.kanna(&["toast", "Build finished", "it took", "3m"]).ok(), "raised toast-1");
     assert_eq!(daemon.kanna(&["toast", "Messages wait", "--pane", "a", "--key", "k1"]).ok(), "raised toast-2");
@@ -650,11 +673,11 @@ fn help_never_starts_anything_and_marks_what_the_running_kanna_lacks() {
     assert!(kanna_at(&dir, Some(&nowhere), &["raw", "--help"]).ok().starts_with("usage: kanna raw REQUEST"));
     kanna_at(&dir, Some(&nowhere), &["help", "nope"]).fails(2, "unknown command \"nope\"");
     let commands = kanna_at(&dir, Some(&nowhere), &["commands"]).ok();
-    assert_eq!(commands.lines().count(), 41);
+    assert_eq!(commands.lines().count(), 42);
     assert!(commands.starts_with("open          Open a terminal"), "{commands}");
     let described = kanna_at(&dir, Some(&nowhere), &["commands", "--json"]).json();
     assert_eq!(described["running"], false);
-    assert_eq!(described["commands"].as_array().unwrap().len(), 41);
+    assert_eq!(described["commands"].as_array().unwrap().len(), 42);
     assert_eq!(described["exitCodes"]["6"], "needs Kanna.app, which isn't attached and wasn't started");
     assert!(described["globalOptions"].as_array().unwrap().iter().any(|o| o["flag"] == "--"));
 

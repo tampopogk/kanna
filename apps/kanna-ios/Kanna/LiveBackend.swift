@@ -311,6 +311,15 @@ final class LiveBackend: Backend {
         return sent.item
     }
 
+    func answer(repo: String, id: String, seq: Int, answers: [DialogAnswer]) async throws -> Item {
+        let sent: Sent = try await call("chat.answer", ["repo": repo, "id": id, "seq": seq, "answers": answers.map(\.wire)])
+        return sent.item
+    }
+
+    func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws {
+        let _: Done = try await call("task.answer", ["task": task, "id": id, "seq": seq, "answers": answers.map(\.wire)])
+    }
+
     private struct Done: Decodable {}
 
     func tasks(repo: String) async throws -> ShelfPage {

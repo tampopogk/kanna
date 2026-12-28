@@ -9,7 +9,11 @@ final class Dial: @unchecked Sendable {
 
     func set(_ json: JSON) {
         let text = String(decoding: json.encoded(), as: UTF8.self)
-        lock.withLock { request = text }
+        let changed = lock.withLock {
+            defer { request = text }
+            return request != text
+        }
+        if changed { kanna_machines_know(text) }
     }
 
     func portOpen(_ port: Int) -> JSON {

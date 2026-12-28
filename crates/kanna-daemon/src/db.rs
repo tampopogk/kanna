@@ -385,6 +385,41 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
         doc text not null default '{}' check (json_valid(doc))
     );
     create index queue_tests_by_commit on queue_tests (repo, tested, stage, id);
+"), Step::Sql("
+    create table phone_chat_wider (
+        repo text not null,
+        seq integer not null,
+        at real not null,
+        kind text not null check (kind in ('me', 'say', 'ask', 'show', 'round', 'sys', 'dialog')),
+        client text,
+        message integer references messages (id),
+        read integer not null default 0,
+        doc text not null default '{}' check (json_valid(doc)),
+        primary key (repo, seq)
+    );
+    insert into phone_chat_wider (repo, seq, at, kind, client, message, read, doc) select repo, seq, at, kind, client, message, read, doc from phone_chat;
+    drop table phone_chat;
+    alter table phone_chat_wider rename to phone_chat;
+    create unique index phone_chat_once on phone_chat (repo, client) where client is not null;
+"), Step::Sql("
+    create table planner_moves (
+        id text primary key,
+        project text not null,
+        role text not null check (role in ('out', 'in')),
+        peer text not null,
+        state text not null,
+        doc text not null default '{}' check (json_valid(doc)),
+        at real not null
+    );
+"), Step::Sql("
+    create table traffic (
+        day integer not null,
+        peer text not null,
+        kind text not null,
+        relayed integer not null,
+        direct integer not null,
+        primary key (day, peer, kind)
+    );
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -1003,6 +1038,24 @@ impl Db {
         self.conn.execute("insert into machines (id, doc) values (1, ?1) on conflict (id) do update set doc = excluded.doc", params![doc.to_string()]).map(|_| ())
     }
 
+    pub fn traffic(&self, first_day: i64) -> rusqlite::Result<Vec<(crate::traffic::Key, kanna_net::Bytes)>> {
+        let mut statement = self.conn.prepare("select day, peer, kind, relayed, direct from traffic where day >= ?1")?;
+        let rows = statement.query_map([first_day], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), kanna_net::Bytes { relayed: r.get::<_, i64>(3)? as u64, direct: r.get::<_, i64>(4)? as u64 })))?;
+        rows.collect()
+    }
+
+    pub fn put_traffic(&self, rows: &[(crate::traffic::Key, kanna_net::Bytes)], first_day: i64) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for ((day, peer, kind), bytes) in rows {
+            tx.execute(
+                "insert into traffic (day, peer, kind, relayed, direct) values (?1, ?2, ?3, ?4, ?5) on conflict (day, peer, kind) do update set relayed = excluded.relayed, direct = excluded.direct",
+                params![day, peer, kind, bytes.relayed as i64, bytes.direct as i64],
+            )?;
+        }
+        tx.execute("delete from traffic where day < ?1", [first_day])?;
+        tx.commit()
+    }
+
     pub fn put_layout(&self, doc: &Value) -> rusqlite::Result<()> {
         put_layout(&self.conn, doc)
     }
@@ -1012,8 +1065,14 @@ impl Db {
         Ok(doc.and_then(|doc| serde_json::from_str(&doc).ok()))
     }
 
+    pub fn planners(&self) -> rusqlite::Result<Vec<(String, Value)>> {
+        let mut statement = self.conn.prepare("select path, doc from planners")?;
+        let rows = statement.query_map([], |r| Ok((r.get(0)?, doc_of(r.get(1)?))))?;
+        rows.collect()
+    }
+
     pub fn put_planner(&self, path: &str, doc: &Value) -> rusqlite::Result<()> {
-        self.conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
+        put_planner_in(&self.conn, path, doc)
     }
 
     pub fn reports(&self) -> rusqlite::Result<Vec<(String, Value)>> {
@@ -1136,6 +1195,16 @@ impl Db {
         rows.collect()
     }
 
+    pub fn phone_dialogs(&self) -> rusqlite::Result<Vec<(String, PhoneItem)>> {
+        let mut statement = self.conn.prepare("select seq, at, kind, client, message, doc, repo from phone_chat where kind = 'dialog' and json_extract(doc, '$.state') in ('open', 'touched', 'sending', 'failed') order by at")?;
+        let rows = statement.query_map([], |r| Ok((r.get(6)?, Self::phone_item_row(r)?)))?;
+        rows.collect()
+    }
+
+    pub fn phone_dialog(&self, thread: &str) -> rusqlite::Result<Option<PhoneItem>> {
+        self.conn.query_row("select seq, at, kind, client, message, doc from phone_chat where repo = ?1 and kind = 'dialog' order by seq desc limit 1", [thread], Self::phone_item_row).optional()
+    }
+
     pub fn phone_asked(&self, thread: &str) -> rusqlite::Result<Option<f64>> {
         self.conn.query_row("select at from phone_chat where repo = ?1 and seq = (select max(seq) from phone_chat where repo = ?1) and kind = 'ask' and json_extract(doc, '$.chosen') is null", [thread], |r| r.get(0)).optional()
     }
@@ -1191,6 +1260,10 @@ impl Db {
         let at = now();
         self.conn.execute("insert into messages (recipient, repo, sender, at, text, remote) values (?1, ?2, ?3, ?4, ?5, ?6)", params![recipient, repo, sender, at, text, remote.to_string()])?;
         Ok(self.message(self.conn.last_insert_rowid())?.expect("the row just inserted"))
+    }
+
+    pub fn passed_on(&self, id: i64, remote: &Value) -> rusqlite::Result<()> {
+        self.conn.execute("update messages set remote = ?2 where id = ?1", params![id, remote.to_string()]).map(|_| ())
     }
 
     pub fn settle_copy(&self, id: i64, remote: &Value, delivered: Option<f64>, held: Option<&str>) -> rusqlite::Result<()> {
@@ -1928,7 +2001,19 @@ pub fn put_row(conn: &Connection, row: &Row, change: Option<&Change>) -> rusqlit
     Ok(())
 }
 
-fn insert_schedule(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<i64> {
+pub fn put_planner_in(conn: &Connection, path: &str, doc: &Value) -> rusqlite::Result<()> {
+    conn.execute("insert into planners (path, doc) values (?1, ?2) on conflict (path) do update set doc = excluded.doc", params![path, doc.to_string()]).map(|_| ())
+}
+
+pub fn drop_planner_in(conn: &Connection, path: &str) -> rusqlite::Result<()> {
+    conn.execute("delete from planners where path = ?1", [path]).map(|_| ())
+}
+
+pub fn drop_schedule_in(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("delete from schedules where id = ?1", [id]).map(|_| ())
+}
+
+pub fn insert_schedule(conn: &Connection, schedule: &Schedule) -> rusqlite::Result<i64> {
     conn.execute(
         "insert into schedules (repo, name, target, rule, prompt, next, message, made_at, paused, doc) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, json_patch('{}', ?10))",
         params![schedule.repo, schedule.name, schedule.target, schedule.rule, schedule.prompt, schedule.next, schedule.message, schedule.made_at, schedule.paused, schedule.doc.to_string()],
@@ -2521,6 +2606,29 @@ mod tests {
         assert_eq!(db.planner("/w/app").unwrap(), Some(serde_json::json!({ "agent": "claude", "session": "s2" })));
         assert_eq!(db.planner("/w/tool").unwrap(), Some(serde_json::json!({ "agent": "codex" })));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_phone_chat_from_before_dialogs_keeps_its_items_and_takes_one() {
+        let dir = folder("dialogs-migration");
+        let wider = MIGRATIONS.iter().position(|s| matches!(s, Step::Sql(sql) if sql.contains("phone_chat_wider"))).unwrap();
+        let conn = connect(&dir.join(FILE)).unwrap();
+        for step in &MIGRATIONS[..wider] {
+            match step {
+                Step::Sql(sql) => conn.execute_batch(sql).unwrap(),
+                Step::Run(run) => run(&conn).unwrap(),
+            }
+        }
+        conn.pragma_update(None, "user_version", wider as i64).unwrap();
+        conn.execute("insert into phone_chat (repo, seq, at, kind, client, read, doc) values ('r', 1, 5.0, 'me', 'c1', 1, '{\"text\":\"hi\"}')", []).unwrap();
+        drop(conn);
+        let db = Db::open(&dir).unwrap();
+        let kept = db.phone_item_of("r", "c1").unwrap().unwrap();
+        assert_eq!((kept.seq, kept.doc["text"].as_str()), (1, Some("hi")));
+        let asked = db.put_phone_item("r", "dialog", None, None, &serde_json::json!({ "state": "open" })).unwrap();
+        assert_eq!(asked.seq, 2);
+        assert_eq!(db.phone_dialogs().unwrap().len(), 1);
+        assert_eq!(db.phone_dialog("r").unwrap().unwrap().seq, 2);
     }
 
     #[test]

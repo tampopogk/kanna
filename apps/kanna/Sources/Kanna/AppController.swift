@@ -20,6 +20,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var deskIDs: [String: [String: String]] = [:]
     var deskStacks: [String: [String: String]] = [:]
     var paneSets: [String: Set<String>] = [:]
+    private var contentRecords: [String: JSON] = [:]
+    private(set) var blankSeen: Set<String> = []
     var places: [String: JSON] = [:]
     var identities: [String: String] = [:]
     var lastSeen: [String: Date] = [:]
@@ -302,11 +304,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.onAttach = { [weak self] in self?.attached($0, on: machine) }
         link.onView = { [weak self] view in self?.viewArrived(view, on: machine) }
         link.onStart = { [weak self] pane in self?.startContent(pane) }
-        link.onStop = { [weak self] pane in self?.contents.stop(pane) }
+        link.onStop = { [weak self] pane in
+            self?.contentRecords.removeValue(forKey: pane)
+            self?.contents.stop(pane)
+        }
         link.onDiff = { [weak self] content, message in self?.contents.received(diff: message, content: content) }
         link.onDiffPiece = { [weak self] content, message in self?.contents.received(diffPiece: message, content: content) }
         link.onLog = { [weak self] content, message in self?.contents.received(log: message, content: content) }
         link.onFile = { [weak self] content, message in self?.contents.received(file: message, content: content) }
+        link.onImages = { [weak self] message in self?.contents.received(images: message, on: machine) }
         link.onMarkup = { [weak self] content, message in self?.contents.received(markup: message, content: content) }
         link.onSerial = { [weak self] content, message in self?.contents.received(serial: message, content: content) }
         link.onRun = { [weak self] content, message in self?.contents.received(run: message, content: content) }
@@ -314,6 +320,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.onStats = { [weak self] repo in self?.statsChanged(repo, on: machine) }
         link.onPane = { [weak self] pane in
             self?.learn(pane)
+            self?.record(pane)
             self?.contents.update(pane)
         }
         link.onExited = { [weak self] terminal, code in
@@ -369,8 +376,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             physical.keep(panes: ids, in: plain, on: machine)
         }
         if case .array(let list) = panes {
-            for pane in list where pane["type"]?.string != "term" {
-                guard let id = pane["id"]?.string else { continue }
+            contentRecords = contentRecords.filter { MachineIDs.machine(of: $0.key) != machine }
+            for pane in list {
+                record(pane)
+                guard let id = pane["id"]?.string, contents.started.contains(id) else { continue }
                 if contents.shows(id) { contents.resend(id) } else { contents.start(pane, restoring: true) }
             }
         }
@@ -404,6 +413,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         views.removeValue(forKey: machine)
         shelves.removeValue(forKey: machine)
         deskMade.removeValue(forKey: machine)
+        contentRecords = contentRecords.filter { MachineIDs.machine(of: $0.key) != machine }
         mergeShelves()
         published = merged()
         restate()
@@ -538,8 +548,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = openDesk(project: Self.startFolder, fresh: Self.startFolder == nil, origin: origin)
     }
 
+    private func record(_ pane: JSON) {
+        guard let id = pane["id"]?.string, pane["type"]?.string != "term" else { return }
+        contentRecords[id] = pane
+    }
+
+    private func startMissing(in placed: Set<String>) {
+        let missing = placed.subtracting(contents.started).sorted().compactMap { contentRecords[$0] }
+        guard !missing.isEmpty else { return }
+        for pane in missing { contents.start(pane, restoring: true) }
+        refreshSoon()
+    }
+
     private func startContent(_ pane: JSON) {
         learn(pane)
+        record(pane)
         if let id = pane["id"]?.string { panes.restarted(id) }
         contents.start(pane)
         refreshSoon()
@@ -666,8 +689,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         showToastPane()
         let known = placed
-        for id in contents.ids where !known.contains(id) { contents.forget(id) }
+        for id in contents.started where !known.contains(id) { contents.forget(id) }
+        startMissing(in: known)
         agentStatuses.keep(known)
+        if Self.debugging { watchBlanks() }
+    }
+
+    var blanks: Set<String> {
+        let queue = Set(controllers.values.flatMap { $0.queuePanes?.ids ?? [] })
+        return placed.subtracting(queue).filter { !$0.hasPrefix("term-") && !contents.shows($0) && contents.states[$0] != "failed" }
+    }
+
+    private func watchBlanks() {
+        let now = blanks
+        guard !now.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self else { return }
+            blankSeen.formUnion(now.intersection(blanks))
+        }
     }
 
     func refresh() {
@@ -860,6 +899,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         controller.queuePage.onTakeOut = { [weak self] task in self?.takeOut(task, from: id) }
         controller.queuePage.onResume = { [weak self] run in self?.resumeQueued(run, from: id) }
+        controller.queuePage.onRetry = { [weak self, weak controller] in controller.map { self?.retryOrigin($0) } }
         controller.queuePage.onPick = { [weak self, weak controller] in
             guard let self, let controller else { return }
             redraw(controller)

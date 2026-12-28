@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Merge Queue and Origin Mockup</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --warn: #f0b35a; --bad: #ef6b6b; --machine: #b48cff; --term: #16181c;
+  --page: #0d0e10; --shadow: 0 20px 50px rgba(0,0,0,.5);
+  --mono: "SF Mono", ui-monospace, Menlo, monospace; --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --panel: #f4f5f7; --panel2: #eaecf0; --line: #d8dce2; --text: #1d2026; --muted: #6b7280;
+  --accent: #2f63d8; --ok: #1f9d5c; --warn: #b7791f; --bad: #cf3f3f; --machine: #7c4dcc; --term: #fbfbfc;
+  --page: #dfe2e7; --shadow: 0 20px 50px rgba(0,0,0,.18);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1500px; margin: 0 auto; }
+body.picture main { padding: 0; max-width: none; }
+body.picture .intro { display: none; }
+.intro h1 { font-size: 15px; margin: 0 0 4px; }
+.intro p { color: var(--muted); margin: 0 0 12px; max-width: 980px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; align-items: center; }
+button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); }
+#said { color: var(--muted); font-size: 12px; margin-left: 8px; }
+
+.window { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid #000; box-shadow: var(--shadow); background: var(--bg); height: 900px; display: flex; flex-direction: column; }
+body.picture .window { border-radius: 0; border: 0; box-shadow: none; height: 100vh; }
+.bar { height: 36px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 12px; }
+.lights { display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--line); display: block; }
+.where { color: var(--muted); font-size: 12px; }
+.where b { color: var(--text); font-weight: 600; }
+.content { flex: 1; display: flex; min-height: 0; }
+.agent { flex: 0 0 30%; min-width: 0; display: flex; flex-direction: column; }
+.agent .head { flex: none; height: 34px; padding: 0 14px; display: flex; align-items: center; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); }
+.term { flex: 1; min-height: 0; background: var(--term); font: 12px/1.6 var(--mono); padding: 10px 14px; white-space: pre-wrap; overflow: hidden; }
+.term .p { color: var(--warn); } .term .g { color: var(--muted); } .term .m { color: var(--machine); }
+.term .ok { color: var(--ok); } .term .bad { color: var(--bad); } .term .c { color: var(--accent); }
+.docs { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+.dtabs { height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); }
+.dtab { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; color: var(--muted); white-space: nowrap; font-weight: 500; border-radius: 6px; }
+.dtab.on { color: var(--text); background: var(--panel); }
+.dtab .count { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 5px; line-height: 14px; }
+.pane { position: relative; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.divider { flex: none; height: 1px; background: var(--line); }
+.qlist { flex: 1; min-height: 0; overflow: auto; padding: 18px 32px 6px; }
+.group { margin-bottom: 14px; }
+.gh { padding: 0 0 6px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 12px; }
+.gh b { color: var(--text); }
+.row { display: flex; align-items: center; gap: 10px; padding: 5px 10px; margin: 0 -10px; border-radius: 8px; cursor: default; }
+.row:hover { background: var(--panel); }
+.row.sel, .row.sel:hover { background: var(--panel2); }
+.row .t { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: baseline; white-space: nowrap; overflow: hidden; }
+.row .n { font-weight: 500; flex: none; }
+.row .s { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.row .go { color: var(--accent); font-size: 12px; white-space: nowrap; }
+.pos { color: var(--muted); font-variant-numeric: tabular-nums; width: 14px; text-align: right; flex: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot.in { background: var(--accent); } .dot.landed { background: var(--ok); } .dot.failed { background: var(--bad); }
+.dot.suspect { background: var(--warn); } .dot.queued { background: transparent; border: 1.5px solid var(--accent); width: 9px; height: 9px; }
+.s .bad { color: var(--bad); } .s .warn { color: var(--warn); } .s .ok { color: var(--ok); }
+
+.batch { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px 6px; background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.batch.sel { border-color: var(--accent); }
+.bh { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.bh .what b { font-weight: 600; }
+.bh .what span { color: var(--muted); }
+.bh .acts { color: var(--accent); font-size: 12px; white-space: nowrap; }
+.chain { display: flex; align-items: center; gap: 0; margin: 10px 0 4px; font: 11px var(--mono); }
+.chain .main { color: var(--muted); padding-right: 8px; white-space: nowrap; }
+.cell { position: relative; width: 34px; height: 24px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); margin-left: -1px; color: var(--muted); background: var(--bg); }
+.cell:first-of-type { border-radius: 5px 0 0 5px; } .cell:last-of-type { border-radius: 0 5px 5px 0; }
+.cell.landed { background: color-mix(in srgb, var(--ok) 22%, var(--bg)); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
+.cell.testing { background: color-mix(in srgb, var(--accent) 22%, var(--bg)); color: var(--accent); border-color: var(--accent); z-index: 1; }
+.cell.suspect { background: color-mix(in srgb, var(--warn) 16%, var(--bg)); color: var(--warn); }
+.cell.testing.suspect { border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--warn); }
+.cell.bad { background: color-mix(in srgb, var(--bad) 25%, var(--bg)); color: var(--bad); border-color: var(--bad); z-index: 1; }
+.cell.back { border-style: dashed; }
+.cell.bad.back { text-decoration: line-through; }
+.chain .cap { color: var(--muted); padding-left: 12px; font-family: var(--sans); font-size: 12px; }
+.steps { color: var(--muted); font-size: 12px; margin: 2px 0 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.steps .ok { color: var(--ok); } .steps .bad { color: var(--bad); } .steps .now { color: var(--accent); }
+.legend { display: flex; gap: 14px; color: var(--muted); font-size: 11px; margin: 0 0 4px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+
+.window { height: 640px; }
+.origin { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.origin.needs { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+.origin .w { flex: 1; min-width: 0; color: var(--muted); }
+.origin b { font-weight: 600; color: var(--text); }
+.origin.needs b { color: var(--warn); }
+.origin .go, .row .go { color: var(--accent); white-space: nowrap; cursor: pointer; }
+.origin code { font: 11px var(--mono); color: var(--text); }
+.out { flex: none; height: 190px; background: var(--term); font: 12px/1.6 var(--mono); padding: 12px 32px; white-space: pre-wrap; color: var(--muted); overflow: auto; }
+.off { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>The Merge queue tab when origin and the queue differ</h1>
+    <p>A landing is a push to origin's main. While that works the tab looks as it does today. One line appears under Merging only when origin is away, refuses a push, or has a main that moved apart from what landed.</p>
+    <div class="controls" id="scenes"></div>
+  </div>
+  <div class="window">
+    <div class="bar"><div class="lights"><i></i><i></i><i></i></div><div class="where"><b>kanna</b></div></div>
+    <div class="content"><div class="docs" style="border-left:0"><div class="dtabs" id="tabs"></div><div class="qlist" id="list"></div><div class="divider"></div><div class="out" id="out"></div></div></div>
+  </div>
+</main>
+<script>
+const row = (dot, name, said, go) => ({ dot, name, said, go });
+const T = { a: "Tab bar copes with more tabs than fit", b: "Shelf rows say which machine", c: "Diff viewer folds moved blocks", d: "Stats tab scrolls with the cursor over a table" };
+const off = '<span class="off">not on origin yet</span>';
+const SCENES = [
+  { id: "well", name: "All is well", at: "3be1f07a",
+    live: [row("in", T.c, "testing on main 3be1f07a + diff-fold-moved · 2m10s", "Take out")],
+    past: [row("landed", T.b, "landed as 3be1f07a · 6m ago · tested in 11m02s"), row("landed", T.a, "landed as 4e11b08c · 31m ago · tested in 12m40s")],
+    out: "running tests…" },
+  { id: "away", name: "GitHub is away", at: "3be1f07a",
+    origin: ["", "<b>Origin is away.</b> 2 landings aren't on origin yet. Merging goes on, and they're pushed when it's back.", "Try now"],
+    live: [row("in", T.c, "testing on main 3be1f07a + diff-fold-moved · 2m10s", "Take out")],
+    past: [row("landed", T.b, "landed as 3be1f07a · " + off + " · 6m ago"), row("landed", T.a, "landed as 4e11b08c · " + off + " · 31m ago"), row("landed", T.d, "landed as 9ad4c770 · 2h ago · tested in 10m51s")],
+    out: "running tests…" },
+  { id: "refused", name: "Origin refuses a push", at: "4e11b08c", needs: 1,
+    live: [row("suspect", T.b, '<span class="warn">needs you · origin refuses the push to main: main is protected</span>', "Try again</span> &nbsp; <span class=\"go\">Take out"), row("queued", T.c, "waiting · tested on top of “" + T.b + "”", "Take out")],
+    past: [row("landed", T.a, "landed as 4e11b08c · 31m ago · tested in 12m40s")],
+    out: "Its tests passed, but origin refuses the push:\n\n  remote: main is protected\n\nIt's tried again every 5 minutes. The entries behind it wait." },
+  { id: "join", name: "Origin moved while it was away", at: "3be1f07a",
+    origin: ["", "<b>Origin's main moved while it was away.</b> 2 landings aren't on origin yet. The queue merges the two first, then pushes.", ""],
+    live: [row("in", "Origin's main", "testing on main 3be1f07a + origin/main 71c0e5aa · 1m04s", ""), row("queued", T.c, "waiting · tested on top of “Origin's main”", "Take out")],
+    past: [row("landed", T.b, "landed as 3be1f07a · " + off + " · 26m ago"), row("landed", T.a, "landed as 4e11b08c · " + off + " · 51m ago")],
+    out: "running tests…" },
+  { id: "conflict", name: "The two conflict", at: "3be1f07a", needs: 1,
+    origin: ["needs", "<b>Needs you: origin's main conflicts with what landed, in TabBar.swift.</b> 2 landings aren't on origin yet. The planner has what to merge; merging goes on here meanwhile.", "Try again"],
+    live: [row("in", T.c, "testing on main 3be1f07a + diff-fold-moved · 2m10s", "Take out")],
+    past: [row("landed", T.b, "landed as 3be1f07a · " + off + " · 26m ago"), row("landed", T.a, "landed as 4e11b08c · " + off + " · 51m ago")],
+    out: "running tests…" },
+  { id: "rewritten", name: "Origin's main was rewritten", at: "3be1f07a", needs: 1,
+    origin: ["needs", "<b>Needs you: origin's main was force-pushed to 9ad4c770.</b> Pushing the 2 landings here would put back what was removed, so they wait for you to push or drop them. The planner has how.", "Try again"],
+    live: [], past: [row("landed", T.b, "landed as 3be1f07a · " + off + " · 26m ago"), row("landed", T.a, "landed as 4e11b08c · " + off + " · 51m ago")],
+    out: "" },
+];
+let at = SCENES.find(s => s.id === location.hash.slice(1)) || SCENES[1];
+const draw = r => `<div class="row"><span class="dot ${r.dot}"></span><div class="t"><span class="n">${r.name}</span><span class="s">${r.said}</span></div>${r.go ? `<span class="go">${r.go}</span>` : ""}</div>`;
+function paint() {
+  document.getElementById("scenes").innerHTML = `<button id="theme">Light / dark</button>` + SCENES.map(s => `<button data-id="${s.id}" class="${s === at ? "on" : ""}">${s.name}</button>`).join("");
+  document.getElementById("tabs").innerHTML = ["Desk", "Machines", "Builds", "Stats", "Schedules", "Merge queue"].map(t => `<div class="dtab${t === "Merge queue" ? " on" : ""}">${t}${t === "Merge queue" && at.live.length ? `<span class="count">${at.live.length}</span>` : ""}</div>`).join("");
+  const o = at.origin;
+  document.getElementById("list").innerHTML = `<div class="group"><div class="gh"><span><b>Merging</b> into main ${at.at}</span><span>${at.live.length ? at.live.length + " in line" : ""}</span></div>${o ? `<div class="origin ${o[0]}"><span class="w">${o[1]}</span>${o[2] ? `<span class="go">${o[2]}</span>` : ""}</div>` : ""}${at.live.map(draw).join("")}</div><div class="group"><div class="gh"><span><b>Recent</b></span></div>${at.past.map(draw).join("")}</div>`;
+  document.getElementById("out").textContent = at.out;
+}
+document.addEventListener("click", e => {
+  if (e.target.id === "theme") { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "light" ? "" : "light"; }
+  const id = e.target.dataset && e.target.dataset.id;
+  if (id) { at = SCENES.find(s => s.id === id); history.replaceState(null, "", "#" + id); paint(); }
+});
+paint();
+</script>
+</body>
+</html>

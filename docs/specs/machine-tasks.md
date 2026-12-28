@@ -84,7 +84,7 @@ sequenceDiagram
 | `ack {task, birth, epoch}` | `{}` |
 | `list` (local socket only) | `{device, records, authority}`, for tests and debugging |
 
-A `sync` stream carries only `replica` requests and adds the asking daemon's key as `peer`; a `control` stream or an app link drops a `peer` sent with `replica`, so neither `kanna --host` nor a remote app can speak for a machine.
+A `sync` stream carries only `replica` requests, and kanna-net hands each to the daemon with the key of the machine the stream came from (`Host::replica`), as it does a transfer stream's. That key is never a field of the request: a `peer` a caller writes is ignored. On `kanna.sock`, a `control` stream, an app link or a phone, `replica` only answers `list`, so neither a local process (a task's agent included), `kanna --host` nor a remote app can speak for a machine. Before, the key travelled as the argument `peer`, stripped from a control stream and an app link but not from `kanna.sock`, where any caller could write it: read every op (`sync`), write them (`ops`), ask for, grant and acknowledge a task, leave a message as the planner in `bypass` (`send`), or have a file it named deleted as a refused transfer's.
 
 - **One transaction per change:** saving a task's row writes its record's fields and, the first time, this machine's permission with it, so a crash can't leave a task done here but waiting in the replica.
 - **Edits from elsewhere:** a waiting task's name, `after` and `on` take another machine's later write (by the clock), so a grant that overtakes an edit doesn't undo it.

@@ -1,5 +1,6 @@
 import AppKit
 import GhosttyKit
+import WebKit
 
 @MainActor
 enum Snapshot {
@@ -14,8 +15,18 @@ enum Snapshot {
         createImage?(.null, CGWindowListOption.optionIncludingWindow.rawValue, UInt32(window.windowNumber), CGWindowImageOption([.boundsIgnoreFraming, .bestResolution]).rawValue)?.takeRetainedValue()
     }
 
-    static func capture(_ window: NSWindow, terminals: [TerminalSurfaceView]) async throws -> CGImage {
+    static func capture(_ window: NSWindow, terminals: [TerminalSurfaceView], webs: [FocusReportingWebView] = []) async throws -> CGImage {
         window.displayIfNeeded()
+        let covered = TerminalSurfaceView.ignoresOcclusion || window.occlusionState.contains(.visible) ? [] : webs
+        func detectOcclusion(_ detect: Bool) {
+            guard !covered.isEmpty else { return }
+            for web in covered { web.detectOcclusion(detect) }
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        detectOcclusion(false)
+        defer { detectOcclusion(true) }
+        for web in covered { _ = try? await web.takeSnapshot(configuration: nil) }
+        if !covered.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
         let hidden = terminals.filter(\.hiddenFromGhostty).map { ($0, $0.presented) }
         for (terminal, _) in hidden { terminal.showToGhostty() }
         defer { for (terminal, _) in hidden { terminal.updateVisibility() } }
@@ -44,8 +55,8 @@ enum Snapshot {
         return png
     }
 
-    static func run(_ window: NSWindow, id: String, panes: [(id: String, view: NSView)], tabBar: NSView? = nil, path: String?, marker: String?) async throws -> [String: JSON] {
-        let image = try await capture(window, terminals: panes.compactMap { $0.view as? TerminalSurfaceView })
+    static func run(_ window: NSWindow, id: String, panes: [(id: String, view: NSView)], webs: [FocusReportingWebView] = [], tabBar: NSView? = nil, path: String?, marker: String?) async throws -> [String: JSON] {
+        let image = try await capture(window, terminals: panes.compactMap { $0.view as? TerminalSurfaceView }, webs: webs)
         guard let data = image.dataProvider?.data else { throw KannaError("unavailable", "window capture unavailable") }
         var out: [String: JSON] = ["window": .string(id), "width": .number(Double(image.width)), "height": .number(Double(image.height))]
         if let path {

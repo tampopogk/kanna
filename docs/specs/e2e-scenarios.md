@@ -45,6 +45,10 @@ Put a function `NAME()` in the area's file, with `scenario NAME MILESTONE` on th
 - **Full-run order.** `run-order` holds the scenarios that existed when the script was split, in the order they ran, and a full run takes those first. Every other scenario follows, by area file in name order, then by its place in the file. Nobody edits `run-order`: a name in it that no longer exists is skipped. `scripts/e2e-kanna.sh NAME…` runs in the order given.
 - **Failure lines.** `$LINENO` in a scenario's messages counts lines of its area's file.
 
+## No blank panes
+
+After a scenario passes, the runner asks each of its instances' apps for `debug.blank` and fails the scenario if a pane has a place (a Desk, a window, the Shelf) and nothing in it. A scenario checks the panes it names; this checks all the others, on any route. The app (with `KANNA_DEBUG=1`) looks after every layout change and again 3 s later, so a pane that was blank in the middle of a scenario counts too (`seen`), as well as one that is at its end (`now`). A pane that says why it failed isn't blank. The check covers whether a pane has its view, not what the view draws: that's for the scenario.
+
 ## Rejected
 
 - **A sort key on each `scenario` line:** it numbers scenarios, which [the plan](../plans/mux-build.md) rules out so that parallel tasks can't collide.

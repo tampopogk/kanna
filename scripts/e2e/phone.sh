@@ -458,3 +458,194 @@ print(json.load(sys.stdin)["workspaces"][0]["where"]["planner"])')" == daemon ||
   check wait_for 40 eval '[[ "$(phone read repo | grep -c "\"text\":\"back from the keeper")" -gt $answered ]]' || { echo "phone_chat: no answer after the keeper died: $(phone read repo | tail -3 | cut -c1-400); $(kanna workspace list --all | tail -5)"; return 1; }
   check test "$(phone_place)" == daemon || { echo "phone_chat: the new planner isn't windowless: $(phone_place)"; return 1; }
 }
+
+phone_item() { python3 -c 'import json, sys
+r = json.load(sys.stdin)
+v = [i for i in r["items"] if str(i["seq"]) == sys.argv[1] or i.get("client") == sys.argv[1]][0]
+for k in sys.argv[2].split("."): v = v[int(k)] if k.isdigit() else v.get(k)
+print(json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else v)' "$1" "$2"; }
+
+phone_type_at_mac() {
+  python3 - "$KANNA_SOCKET" "$(sed -n 's/^pub const PROTOCOL: u32 = \([0-9]*\);/\1/p' "$repo_root/crates/kanna-build/src/lib.rs")" "$1" "$2" <<'PY'
+import base64, json, socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
+f.write(json.dumps({"id": 0, "cmd": "app.hello", "args": {"pid": 1, "protocol": int(sys.argv[2])}}) + "\n"); f.flush()
+f.readline()
+for data in (b"\x1b[I", sys.argv[4].encode().decode("unicode_escape").encode()):
+    f.write(json.dumps({"cmd": "input", "args": {"terminal": sys.argv[3], "data": base64.b64encode(data).decode()}}) + "\n"); f.flush()
+    time.sleep(0.3)
+PY
+}
+
+scenario phone_questions M4
+phone_questions() {
+  phone_rig claude || { echo "phone_questions line $LINENO"; return 1; }
+  local me="$bin/kanna" planner asked seq sent last=0
+  local answers='[{"choices":["Web"]},{"choices":["Trials","Invoices"],"text":"Gift cards, too"},{"choices":[],"text":"Teachers 2 start"}]'
+  item() { phone read repo | phone_item "$1" "$2"; }
+  asks() {
+    kanna send "$planner" "$1" >/dev/null || return 1
+    asked="$(phone wait repo dialog 15 "$last")" || { echo "phone_questions: the phone never saw \"$1\""; kanna read "$planner"; tail -5 "$out/daemon.log"; return 1; }
+    seq="$(field seq <<<"$asked")" last="$seq"
+  }
+  ends() { check wait_for 15 eval '[[ "$(item "$seq" doc.state)" == '"$1"' ]]' || { echo "phone_questions: the card isn't $1: $(item "$seq" doc)"; kanna read "$planner"; tail -5 "$out/daemon.log"; return 1; }; }
+  phone send repo m1 "mock: run $me phone say ready" >/dev/null && check phone wait repo say 30 >/dev/null && check phone status repo idle 10 >/dev/null || { echo "phone_questions: no planner"; return 1; }
+  planner="$(phone_planner)"
+
+  asks dialog || return 1
+  check test "$(field doc.state <<<"$asked")" == open && check test "$(field doc.questions.1.question <<<"$asked")" == "Which billing?" && check test "$(field doc.questions.1.multi <<<"$asked")" == True && check test "$(field doc.questions.1.options.2.description <<<"$asked")" == PDFs || { echo "phone_questions: the dialog read $asked"; return 1; }
+  check phone status repo asks 10 >/dev/null || { echo "phone_questions: an open dialog isn't Asks you: $(phone read repo 1000)"; return 1; }
+  phone send repo m2 "mock: run $me phone say after the question" >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  check test "$(item m2 waits)" == question || { echo "phone_questions: a message doesn't say it waits for the question: $(item m2 waits)"; return 1; }
+  [[ "$(phone answer repo bad "$seq" '[{"choices":["Web"]}]')" == *bad_request* ]] || { echo "phone_questions: an answer to one of three questions was taken"; return 1; }
+  sent="$(phone answer repo a1 "$seq" "$answers")"
+  check test "$(field item.doc.state <<<"$sent")" == sending || { echo "phone_questions: the answer was $sent"; return 1; }
+  ends answered || return 1
+  check test "$(item "$seq" doc.by)" == phone && check test "$(item "$seq" doc.answers)" == '[["Web"], ["Trials", "Invoices", "Gift cards, too"], ["Teachers 2 start"]]' || { echo "phone_questions: answered as $(item "$seq" doc)"; return 1; }
+  shows "$planner" 'DIALOG_ANSWERED {"Which approach?": "Web"' && shows "$planner" '"Who first?": "Teachers 2 start"}' || { echo "phone_questions: the terminal doesn't show it answered"; kanna read "$planner"; return 1; }
+  check test "$(phone answer repo a1 "$seq" "$answers" | field item.doc.state)" == answered || { echo "phone_questions: a repeat wasn't the same item"; return 1; }
+  check wait_for 20 eval 'phone read repo | grep -q "\"text\":\"after the question\""' || { echo "phone_questions: the waiting message wasn't delivered once answered"; kanna read "$planner"; return 1; }
+  check test "$(item m2 waits)" == None && check phone status repo idle 15 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+
+  asks "dialog one" || return 1
+  kanna send-key "$planner" 2 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  ends answered || return 1
+  check test "$(item "$seq" doc.by)" == mac && check test "$(item "$seq" doc.answers)" == '[["Web"]]' || { echo "phone_questions: answered at the Mac as $(item "$seq" doc)"; return 1; }
+  [[ "$(phone answer repo a2 "$seq" '[{"choices":["Native"]}]')" == *'"code":"answered"'* ]] || { echo "phone_questions: a late answer wasn't refused"; return 1; }
+  check phone status repo idle 15 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+
+  asks "dialog one" || return 1
+  kanna send-key "$planner" esc >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  ends declined || return 1
+  check phone status repo idle 15 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+
+  asks dialog || return 1
+  phone_type_at_mac "$(pane "$planner" terminal)" '\x1b[B' || { echo "phone_questions line $LINENO"; return 1; }
+  ends touched || return 1
+  [[ "$(phone answer repo a3 "$seq" "$answers")" == *'"code":"touched"'* ]] || { echo "phone_questions: a dialog someone typed in was answered"; return 1; }
+  ! shows "$planner" "picked Web" || { echo "phone_questions: keys went into a touched dialog"; kanna read "$planner"; return 1; }
+  kanna send-key "$planner" esc >/dev/null; ends declined || return 1
+  check phone status repo idle 15 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+
+  asks dialog || return 1
+  phone answer repo a4 "$seq" "$answers" >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  sleep 0.5
+  phone_type_at_mac "$(pane "$planner" terminal)" '\x1b' || { echo "phone_questions line $LINENO"; return 1; }
+  ends declined || return 1
+  ! shows "$planner" "echo: Gift\|Teachers 2 start" || { echo "phone_questions: keys went on after the dialog closed"; kanna read "$planner"; return 1; }
+  check phone status repo idle 15 >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+
+  kanna send "$planner" ask >/dev/null || { echo "phone_questions line $LINENO"; return 1; }
+  check phone status repo blocked 10 >/dev/null || { echo "phone_questions: an approval isn't Needs you: $(phone read repo 1000)"; return 1; }
+  sleep 3
+  ! phone wait repo dialog 1 "$last" >/dev/null 2>&1 || { echo "phone_questions: an approval showed as a question"; return 1; }
+  kanna send-key "$planner" enter >/dev/null
+}
+
+scenario phone_questions_task M4
+phone_questions_task() {
+  phone_rig claude || { echo "phone_questions_task line $LINENO"; return 1; }
+  local id seq agent
+  task_of() { (cd "$phone_repo" && kanna task new "$@" --agent "$phone_fake/claude") | grep -o 'task-[0-9a-f]*' | head -1; }
+  item() { phone task "$id" | phone_item "$1" "$2"; }
+  dialog_seq() { phone task "$id" | python3 -c 'import json, sys; print([i["seq"] for i in json.load(sys.stdin)["items"] if i["kind"] == "dialog"][-1])' 2>/dev/null; }
+  listed() { phone tasks repo | python3 -c 'import json, sys; print(next(t["status"] for t in json.load(sys.stdin)["tasks"] if t["id"].startswith(sys.argv[1])))' "$id"; }
+  machine_runners 0
+  id="$(task_of Desked "work 1")" && phone pick "$id" "$(kanna machine list --json | field name)" >/dev/null || { echo "phone_questions_task line $LINENO"; return 1; }
+  check wait_for 15 shows Desked WORK_DONE && check wait_for 10 is Desked status idle || { echo "phone_questions_task: the Desk task didn't run"; return 1; }
+  kanna send Desked "dialog one" >/dev/null
+  check wait_for 15 eval '[[ -n "$(dialog_seq)" ]]' || { echo "phone_questions_task: no card on the task's page: $(phone task "$id")"; tail -5 "$out/daemon.log"; return 1; }
+  seq="$(dialog_seq)"
+  check test "$(phone tell "$id" t1 "and then this" | field state)" == question && check test "$(phone task "$id" | field thread.0.waits)" == question || { echo "phone_questions_task: a message doesn't say it waits: $(phone task "$id")"; return 1; }
+  phone answertask "$id" b1 "$seq" '[{"choices":[],"text":"Both"}]' | grep -q '"ok":true' || { echo "phone_questions_task: the answer was refused"; return 1; }
+  check wait_for 15 eval '[[ "$(item "$seq" doc.state) $(item "$seq" doc.by)" == "answered phone" ]]' || { echo "phone_questions_task: $(item "$seq" doc)"; kanna read Desked; return 1; }
+  check wait_for 15 shows Desked "peer: \[message from phone\] and then this" || { echo "phone_questions_task: the message wasn't delivered"; kanna read Desked; return 1; }
+
+  id="$(task_of Waits "dialog one")"
+  machine_runners 1
+  check wait_for 30 eval '[[ "$(item "$(dialog_seq)" doc.state)" == open ]]' || { echo "phone_questions_task: a Shelf task that asks: $(phone task "$id")"; tail -8 "$out/daemon.log"; return 1; }
+  sleep 3
+  seq="$(dialog_seq)"
+  phone answertask "$id" b3 "$seq" '[{"choices":["Native"]}]' | grep -q '"ok":true' || { echo "phone_questions_task: a waiting Shelf task's answer was refused: $(item "$seq" doc)"; return 1; }
+  check wait_for 15 eval '[[ "$(item "$seq" doc.state) $(item "$seq" doc.by)" == "answered phone" ]]' || { echo "phone_questions_task: $(item "$seq" doc)"; return 1; }
+  check wait_for 20 eval '[[ "$(listed)" == idle || "$(listed)" == stopped ]]' || { echo "phone_questions_task: answered on the Shelf, it didn't go on: $(phone tasks repo)"; return 1; }
+
+  mkdir -p "$phone_repo/.kanna" && printf '{"shelf": {"asking": 0}}\n' >"$phone_repo/.kanna/config.json" || { echo "phone_questions_task line $LINENO"; return 1; }
+  id="$(task_of Runs "dialog")"
+  check wait_for 30 eval '[[ "$(item "$(dialog_seq)" doc.state)" == stopped ]]' || { echo "phone_questions_task: a task past shelf.asking: $(phone task "$id")"; tail -8 "$out/daemon.log"; return 1; }
+  seq="$(dialog_seq)"
+  check wait_for 10 eval '[[ "$(listed)" == needs ]]' || { echo "phone_questions_task: a stopped task that asked isn't needs: $(phone tasks repo)"; return 1; }
+  check test "$(phone tell "$id" t2 "one more thing" | field state)" == question && check test "$(item t2 waits 2>/dev/null || phone task "$id" | field thread.0.waits)" == question || { echo "phone_questions_task: a message to a task stopped asking doesn't say it waits: $(phone task "$id")"; return 1; }
+  phone answertask "$id" b2 "$seq" '[{"choices":["Web"]},{"choices":["Coupons"]},{"choices":["Students"]}]' | grep -q '"ok":true' || { echo "phone_questions_task: a stopped task's answer was refused"; return 1; }
+  check test "$(item "$seq" doc.state) $(item "$seq" doc.by)" == "answered phone" || { echo "phone_questions_task: $(item "$seq" doc)"; return 1; }
+  check wait_for 30 eval 'kanna task messages "$id" | grep -q "Which approach? Web" && [[ "$(phone task "$id" | field thread.1.read)" != None ]]' || { echo "phone_questions_task: the answers didn't wake the task: $(phone task "$id")"; return 1; }
+}
+
+scenario real_agent_questions M4
+real_agent_questions() {
+  local claude="${KANNA_E2E_CLAUDE:-$(command -v claude)}" codex="${KANNA_E2E_CODEX:-$(command -v codex)}"
+  [[ -x "$claude" && -x "$codex" ]] || { echo "real_agent_questions: claude and codex must be installed (or set KANNA_E2E_CLAUDE, KANNA_E2E_CODEX)"; return 1; }
+  local agents="$KANNA_STATE_DIR/agents" repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" harness="$repo_root/tools/agent-harness"
+  CODEX_HOME="$agents/codex-home/.codex" CLAUDE_CONFIG_DIR="$agents/claude-home/.claude" start_daemon || { echo "real_agent_questions line $LINENO"; return 1; }
+  mkdir -p "$agents" "$repo" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "real_agent_questions line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  python3 -I "$harness/mock_server.py" --log "$agents/mock.jsonl" >"$agents/port" 2>"$agents/mock.log" &
+  check wait_for 10 eval '[[ -s "$agents/port" ]]' || { echo "real_agent_questions: the mock model didn't start"; return 1; }
+  local port agent real id name seq last n given; port="$(cat "$agents/port")"
+  page() { raw "{\"id\":1,\"cmd\":\"phone\",\"args\":{\"request\":\"here.read\",\"task\":\"$id\"}}"; }
+  asked() { page | python3 -c 'import json, sys; print(max([i["seq"] for i in json.load(sys.stdin)["items"] if i["kind"] == "dialog" and i["doc"]["state"] == "open"] or [0]))'; }
+  round() {
+    kanna send "$name" "$1" >/dev/null || return 1
+    check wait_for 60 eval '(( $(asked) > last ))' || { echo "real_agent_questions: $agent's $1 never showed: $(page)"; kanna read "$name"; tail -5 "$out/daemon.log"; return 1; }
+    seq="$(asked)" last="$seq" n=$((n + 1))
+    given="$(raw "{\"id\":1,\"cmd\":\"phone\",\"args\":{\"request\":\"here.answer\",\"task\":\"$id\",\"id\":\"answer-$n\",\"seq\":$seq,\"answers\":$2}}")"
+    [[ "$given" == *'"ok":true'* ]] || { echo "real_agent_questions: $agent's answer was refused: $given"; return 1; }
+    check wait_for 25 eval '[[ "$(page | phone_item "$seq" doc.state)" != sending ]]' || { echo "real_agent_questions line $LINENO"; return 1; }
+    check test "$(page | phone_item "$seq" doc.by) $(page | phone_item "$seq" doc.answers)" == "phone $3" || { echo "real_agent_questions: $agent recorded $(page | phone_item "$seq" doc)"; kanna read "$name"; tail -5 "$out/daemon.log"; return 1; }
+    check wait_for 60 eval '[[ "$(raw "{\"id\":1,\"cmd\":\"status\",\"args\":{\"action\":\"explain\",\"pane\":\"$name\"}}" | field status)" == idle ]]' || { echo "real_agent_questions: $agent didn't go on after $1"; kanna read "$name"; return 1; }
+  }
+  heard() { grep -c "Merge it now? No" "$agents/mock.jsonl"; }
+  answered_stopped() {
+    local before; before="$(heard)"
+    machine_runners 1
+    given="$(raw "{\"id\":1,\"cmd\":\"phone\",\"args\":{\"request\":\"here.answer\",\"task\":\"$id\",\"id\":\"stopped-$agent\",\"seq\":$seq,\"answers\":[{\"choices\":[\"No\"]}]}}")"
+    [[ "$given" == *'"ok":true'* ]] || { echo "real_agent_questions: a stopped task's answer was refused: $given"; return 1; }
+    check wait_for 60 eval '(( $(heard) > before ))'  || { echo "real_agent_questions: the answers didn't start $agent again"; tail -8 "$out/daemon.log"; return 1; }
+    ! grep -q "Ask it again" "$agents/mock.jsonl" || { echo "real_agent_questions: $agent was told nobody answered"; return 1; }
+  }
+  stopped_then() {
+    id="$(cd "$repo" && kanna task new "$agent stops" "$1 stopped" --agent "$agents/bin/$agent" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')" last=0
+    machine_runners 1
+    check wait_for 60 eval '(( $(asked) > 0 ))' || { echo "real_agent_questions: $agent on the Shelf never asked: $(page)"; kanna read "$agent stops"; tail -5 "$out/daemon.log"; return 1; }
+    seq="$(asked)"
+    kanna task stop "$id" >/dev/null || { echo "real_agent_questions line $LINENO"; return 1; }
+    check wait_for 20 eval '[[ "$(page | phone_item "$seq" doc.state)" == stopped ]]' || { echo "real_agent_questions: stopped while asking, its card is $(page | phone_item "$seq" doc.state)"; tail -5 "$out/daemon.log"; return 1; }
+    answered_stopped "$agent stops"
+  }
+  for agent in claude codex; do
+    [[ $agent == claude ]] && real="$claude" || real="$codex"
+    name="$agent asks" last=0 n=0
+    python3 -I "$harness/isolate.py" --agent $agent --real "$real" --home "$agents/$agent-home" --port "$port" --trust "$repo" --out "$agents/bin/$agent" || { echo "real_agent_questions line $LINENO"; return 1; }
+    id="$(cd "$repo" && kanna task new "$name" "LAST_WORDS $agent" --agent "$agents/bin/$agent" | sed -n 's/^added \(task-[0-9a-f]*\).*/\1/p')"
+    kanna task pick "$id" >/dev/null || { echo "real_agent_questions: $agent's task didn't start"; return 1; }
+    check wait_for 60 shows "$name" "Agent status probe" || { echo "real_agent_questions: $agent didn't show the mock's answer"; kanna read "$name"; return 1; }
+    sleep 3
+    if [[ $agent == claude ]]; then
+      round ASK_QUESTIONS '[{"choices":[],"text":"Both, web first"},{"choices":["Apple"]},{"choices":["Trials","Invoices"],"text":"Gift cards, too"},{"choices":["Students"]}]' '[["Both, web first"], ["Apple"], ["Trials", "Invoices", "Gift cards, too"], ["Students"]]' || return 1
+      round ASK_ONE '[{"choices":["No"]}]' '[["No"]]' || return 1
+      round ASK_MANY '[{"choices":["Coupons"]}]' '[["Coupons"]]' || return 1
+      stopped_then "ASK_ONE" || return 1
+    else
+      kanna send-key "$name" shift+tab >/dev/null || { echo "real_agent_questions line $LINENO"; return 1; }
+      check wait_for 10 shows "$name" "Plan mode" || { echo "real_agent_questions: codex isn't in Plan mode"; kanna read "$name"; return 1; }
+      round ASK_QUESTIONS '[{"choices":["Web"]},{"choices":["Apple"]},{"choices":[],"text":"Gift cards, too"},{"choices":["Students"]}]' '[["Web"], ["Apple"], ["Gift cards, too"], ["Students"]]' || return 1
+      round ASK_ONE '[{"choices":["No"]}]' '[["No"]]' || return 1
+      kanna send "$name" ASK_ONE >/dev/null && check wait_for 60 eval '(( $(asked) > last ))' || { echo "real_agent_questions: codex didn't ask before its stop"; return 1; }
+      seq="$(asked)"
+      kanna task shelve "$name" >/dev/null && kanna task stop "$id" >/dev/null || { echo "real_agent_questions line $LINENO"; return 1; }
+      check wait_for 20 eval '[[ "$(page | phone_item "$seq" doc.state)" == stopped ]]' || { echo "real_agent_questions: stopped while asking, codex's card is $(page | phone_item "$seq" doc.state)"; return 1; }
+      answered_stopped "$name" || return 1
+    fi
+  done
+  stop_agents
+}

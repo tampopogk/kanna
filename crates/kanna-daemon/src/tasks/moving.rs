@@ -102,9 +102,9 @@ fn handoff_args(command: &str, session: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-fn write_handoff(command: &str, session: &str, folder: &Path) -> Result<String, String> {
+fn write_handoff(programs: &Lookup, command: &str, session: &str, folder: &Path) -> Result<String, String> {
     let args = handoff_args(command, session).ok_or("no handoff for this agent")?;
-    let mut child = Command::new(&args[0]).args(&args[1..]).current_dir(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("can't run {}: {e}", args[0]))?;
+    let mut child = programs.command(&args[0], Some(folder))?.args(&args[1..]).current_dir(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("can't run {}: {e}", args[0]))?;
     let mut stdout = child.stdout.take().ok_or("no output")?;
     let reading = std::thread::spawn(move || {
         let mut text = String::new();
@@ -141,7 +141,7 @@ fn handed_over(doc: &Value) -> Option<String> {
 }
 
 impl Tasks {
-    fn peer_named(&self, to: &str) -> Result<Peer, KmuxError> {
+    pub(super) fn peer_named(&self, to: &str) -> Result<Peer, KmuxError> {
         let machines = self.machines();
         if to == machines.me.name || to == machines.me.key {
             return Err(bad(format!("{to} is this machine")));
@@ -268,10 +268,11 @@ impl Tasks {
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Packed(Box::new(moving), id.clone()));
         let events = self.events.clone();
+        let programs = self.agent_programs.borrow().clone();
         std::thread::spawn(move || {
             let base = crate::task_scripts::base(&folder);
             let packed = (|| {
-                let handoff = write_handoff(&agent, &session, &folder).map_err(|why| format!("its agent wrote no handoff: {why}"))? + &workspace;
+                let handoff = write_handoff(&programs, &agent, &session, &folder).map_err(|why| format!("its agent wrote no handoff: {why}"))? + &workspace;
                 fs::create_dir_all(&outbox).map_err(|e| format!("can't make {}: {e}", outbox.display()))?;
                 let packed = transfer::pack(&folder, &task)?;
                 match transfer::bundle(&folder, &packed.branch, &theirs, &outbox.join(format!("{id}.bin"))) {
@@ -470,9 +471,8 @@ impl Tasks {
         Ok(Map::from_iter([("heads".to_string(), json!(transfer::heads(Path::new(&repo))))]))
     }
 
-    pub(super) fn take_transfer(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let Some(peer) = string(args, kanna_net::PEER).map(String::from) else { return responder.reply(Err(bad("a transfer comes from another machine's daemon, over a transfer stream"))) };
-        self.came_back(&peer);
+    pub(super) fn take_transfer(self: &Rc<Self>, peer: &str, args: &Value, responder: Responder) {
+        self.came_back(peer);
         let (id, file) = (string(args, "id").unwrap_or_default().to_string(), string(args, "file").unwrap_or_default().to_string());
         if let Some(saved) = transfer::saved(&self.db, &id).filter(|s| s.role == IN) {
             match saved.state.as_str() {
@@ -506,16 +506,16 @@ impl Tasks {
         if !valid_branch(&self.state, &branch) {
             return responder.reply(Err(bad(format!("\"{branch}\" isn't a branch name"))));
         }
-        let name = self.machines().name_of(&peer);
+        let name = self.machines().name_of(peer);
         let mut doc = args.clone();
         if let Some(fields) = doc.as_object_mut() {
-            for key in [kanna_net::PEER, "file", "action", "id"] {
+            for key in ["file", "action", "id"] {
                 fields.remove(key);
             }
         }
         doc["repo"] = json!(repo);
         doc["from"] = json!(name);
-        let saved = Saved { id: id.clone(), task: task.clone(), role: IN.into(), peer: peer.clone(), state: "receiving".into(), doc };
+        let saved = Saved { id: id.clone(), task: task.clone(), role: IN.into(), peer: peer.to_string(), state: "receiving".into(), doc };
         if let Err(error) = self.db.atomically(|conn| transfer::save(conn, &saved)) {
             return responder.reply(Err(KmuxError::new("failed", format!("couldn't save the transfer of {task}: {error}"))));
         }
