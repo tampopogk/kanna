@@ -12,6 +12,10 @@ pub struct Lands {
     pub key: String,
 }
 
+pub fn valid_queue(id: &str) -> bool {
+    id.len() == "queue-".len() + 8 && id.starts_with("queue-") && id["queue-".len()..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub fn joined(row: &QueueRow) -> bool {
     row.doc.get("joined") == Some(&Value::Bool(true))
 }
@@ -157,12 +161,20 @@ impl Queue {
 
     pub(crate) fn take_join(self: &Rc<Self>, args: &Value) -> Result<Map, KmuxError> {
         let tasks = self.tasks()?;
-        let id = string(args, "queueJoin").filter(|id| id.starts_with("queue-")).ok_or_else(|| KmuxError::new("bad_request", "a join names its queue entry"))?.to_string();
         let file = string(args, "file").unwrap_or_default().to_string();
         let gone = |reply: Result<Map, KmuxError>| {
             let _ = fs::remove_file(&file);
             reply
         };
+        let Some(id) = string(args, "queueJoin").filter(|id| valid_queue(id)).map(String::from) else { return gone(Err(KmuxError::new("bad_request", "a join names its queue entry as queue-XXXXXXXX"))) };
+        let task = string(args, "task").unwrap_or_default().to_string();
+        if !crate::tasks::valid_task(&task) {
+            return gone(Err(KmuxError::new("bad_request", format!("\"{task}\" isn't a task ID"))));
+        }
+        let head = string(args, "head").unwrap_or_default().to_string();
+        if head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return gone(Err(KmuxError::new("bad_request", format!("\"{head}\" isn't a commit"))));
+        }
         if self.live.borrow().iter().any(|q| q.id == id) || self.db.queued(false).unwrap_or_default().iter().any(|q| q.id == id) {
             return gone(Ok(Map::from_iter([("queue".to_string(), json!(id)), ("state".to_string(), json!("joined"))])));
         }
@@ -175,9 +187,10 @@ impl Queue {
         if let Some(lands) = self.lands_elsewhere(Path::new(&repo)).ok().flatten() {
             return gone(Err(KmuxError::new("lands_elsewhere", format!("this queue lands on {} now", lands.name))));
         }
-        let task = string(args, "task").unwrap_or_default().to_string();
-        let head = string(args, "head").unwrap_or_default().to_string();
         let branch = string(args, "branch").unwrap_or_default().to_string();
+        if !crate::tasks::valid_branch(Path::new(&repo), &branch) {
+            return gone(Err(KmuxError::new("bad_request", format!("\"{branch}\" isn't a branch name"))));
+        }
         let inbound = format!("refs/kanna/queue-in/{task}");
         let fetched = git(Path::new(&repo), &["fetch", "--no-tags", "--quiet", &file, &format!("+refs/heads/{branch}:{inbound}")]);
         let _ = fs::remove_file(&file);
@@ -268,6 +281,14 @@ mod tests {
         assert_eq!(resolve("own", &roster(), &holders), Ok(None));
         assert_eq!(resolve("mac", &roster(), &holders), Err(format!("{LANDS_FILE} lands on mac, and mbp, studio all declare it: name one machine")));
         assert_eq!(resolve("r720", &roster(), &holders), Err(format!("{LANDS_FILE} lands on r720, which isn't one of your machines or a role one of them declares")));
+    }
+
+    #[test]
+    fn a_join_names_its_entry_as_the_queue_names_them() {
+        assert!(valid_queue("queue-46ff2d90"));
+        for bad in ["queue-", "queue-46ff2d9", "queue-46ff2d90a", "queue-../../x", "queue-46ff2d9g", "task-46ff2d90"] {
+            assert!(!valid_queue(bad), "{bad}");
+        }
     }
 
     #[test]

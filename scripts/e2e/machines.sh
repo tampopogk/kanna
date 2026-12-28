@@ -893,8 +893,8 @@ merge_queue_machines() {
   git -C "$seed" config user.email e@e && git -C "$seed" config user.name e
   printf 'target/\n.kanna/tmp/\n' >"$seed/.gitignore"
   printf '{"version": 1, "tasks": {"timeout": 5}}\n' >"$seed/.kanna/config.json"
-  printf 'echo "testing in $(pwd)"\nuntil [ -e "%s" ]; do sleep 0.2; done\necho "test result: ok."\n' "$go" >"$seed/test.sh"
-  printf 'lands = on mbp\nmerge = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"\ntest = run sh test.sh label "testing"\nmerge -[pass]-> test\ntest -[pass]-> done\n' >"$seed/.kanna/pipelines/merge-queue.kojo"
+  printf 'echo "testing in $(pwd) at $KANNA_MERGE_HEAD" >>"%s"\nuntil [ -e "%s" ]; do sleep 0.2; done\necho "test result: ok."\n' "$KANNA_STATE_DIR/tested" "$go" >"$seed/test.sh"
+  printf 'lands = on mbp\nmerge = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"\ntest = run sh test.sh on vm, here label "testing"\nmerge -[pass]-> test\ntest -[pass]-> done\n' >"$seed/.kanna/pipelines/merge-queue.kojo"
   git -C "$seed" add -A && git -C "$seed" commit -qm first && git -C "$seed" push -q "$bare" main || { echo "$me line $LINENO"; return 1; }
   local r
   for r in "$repo" "$theirs"; do
@@ -918,6 +918,8 @@ rows = [r for g in v["groups"] for r in g["rows"]]
 print(v["live"], len(rows), " ".join("%s:%s:%s:%s" % (r["task"], r["state"], r["lands"], r["from"]) for r in rows))'; }
   local expected="1 1 $task:testing:mbp:vm"
   check wait_for 20 eval '[[ "$(view_of raw "$repo")" == "$expected" && "$(view_of vraw "$theirs")" == "$expected" ]]' || { echo "$me: the two machines don't show the same entry and count: mbp: $(view_of raw "$repo") · vm: $(view_of vraw "$theirs")"; return 1; }
+  local head; head="$(git -C "$worktree" rev-parse HEAD)"
+  check wait_for 30 eval 'grep -q "testing in .*/vm-home/.* at $head" "$KANNA_STATE_DIR/tested"' || { echo "$me: the test stage placed on vm didn't run there with the merge's variables"; cat "$KANNA_STATE_DIR/tested"; tail -20 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
   touch "$go"
   check wait_for 60 eval '[[ "$(state_on_mbp)" == landed ]]' || { echo "$me: vm's task didn't land on mbp: $(state_on_mbp)"; tail -30 "$out/daemon.log"; return 1; }
   check git -C "$bare" cat-file -e main:vm.txt || { echo "$me: origin's main lacks vm's work"; git -C "$bare" log --oneline main; return 1; }

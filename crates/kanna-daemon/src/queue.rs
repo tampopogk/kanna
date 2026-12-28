@@ -81,6 +81,22 @@ pub fn has_tests(pipeline: Option<&str>, config: Option<&str>) -> bool {
     pipeline.is_some() || config.and_then(merge_test).is_some()
 }
 
+fn overlay_live(view: &mut Value, here: &[Value]) {
+    let live = |shown: &mut Value| {
+        if let Some(row) = here.iter().find(|row| row["id"] == shown["id"]) {
+            for key in ["state", "doc", "run", "terminal", "offOrigin", "endedAt"] {
+                if let Some(value) = row.get(key) {
+                    shown[key] = value.clone();
+                }
+            }
+        }
+    };
+    for group in view["groups"].as_array_mut().into_iter().flatten().filter(|g| g["here"] == true) {
+        group["rows"].as_array_mut().into_iter().flatten().for_each(live);
+    }
+    view["recent"].as_array_mut().into_iter().flatten().for_each(live);
+}
+
 pub fn pipeline_from(pipeline: Option<String>, config: Option<&str>) -> Option<(String, String)> {
     if let Some(text) = pipeline {
         return Some((text, PIPELINE_FILE.to_string()));
@@ -410,10 +426,11 @@ impl Queue {
             None => rows,
         };
         let rows: Vec<Value> = rows.iter().map(|row| self.row_shown(row)).collect();
-        let view = match (repo.as_deref(), self.tasks.upgrade()) {
+        let mut view = match (repo.as_deref(), self.tasks.upgrade()) {
             (Some(repo), Some(tasks)) => tasks.queue_view(&repo.to_string_lossy()),
             _ => Value::Null,
         };
+        overlay_live(&mut view, &rows);
         Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref()))), ("origins".to_string(), Value::Array(self.origins_value(repo.as_deref()))), ("view".to_string(), view)]))
     }
 
@@ -1302,6 +1319,19 @@ mod tests {
         fs::write(&mine, r#"{"version": 1, "tasks": {"agent": "my-wrapper --fast"}}"#).unwrap();
         assert_eq!(tasks::stage_agent_name(&[mine], kanna_pipe::REPO_AGENT), tasks::DEFAULT_AGENT, "a command isn't an agent a stage can name");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn this_machine_s_rows_show_their_live_terminal_and_origin_and_others_as_recorded() {
+        let mut view = json!({ "groups": [
+            { "here": true, "rows": [{ "id": "queue-1", "machine": "mbp", "state": "testing", "terminal": null, "offOrigin": true }] },
+            { "here": false, "rows": [{ "id": "queue-2", "machine": "studio", "state": "testing", "terminal": "term-3" }] }],
+            "recent": [{ "id": "queue-3", "state": "landed", "offOrigin": true }] });
+        let here = [json!({ "id": "queue-1", "state": "testing", "terminal": "term-9", "offOrigin": false }), json!({ "id": "queue-2", "terminal": "term-1" }), json!({ "id": "queue-3", "state": "landed", "offOrigin": false })];
+        overlay_live(&mut view, &here);
+        assert_eq!(view["groups"][0]["rows"][0], json!({ "id": "queue-1", "machine": "mbp", "state": "testing", "terminal": "term-9", "offOrigin": false }));
+        assert_eq!(view["groups"][1]["rows"][0]["terminal"], "term-3");
+        assert_eq!(view["recent"][0]["offOrigin"], false);
     }
 
     #[test]

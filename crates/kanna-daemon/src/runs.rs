@@ -2969,6 +2969,7 @@ impl Runs {
         let mut spec = json!({
             "run": row.id, "task": row.task, "taskName": task.as_ref().and_then(|t| t.name.clone()), "stage": stage_row.stage, "instance": opt(stage_row.instance.as_deref()), "label": label,
             "n": n, "base": doc.base, "within": command_timeout(running.within), "verdicts": running.verdicts(),
+            "env": doc.env.iter().filter(|(key, _)| key.starts_with("KANNA_MERGE_") && key.as_str() != "KANNA_MERGE_ENTRIES").collect::<BTreeMap<_, _>>(),
         });
         let sessions = match &running.kind {
             Kind::Agent(agent) => {

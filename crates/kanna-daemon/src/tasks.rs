@@ -32,6 +32,7 @@ mod phone;
 mod planner_moving;
 mod queue_view;
 pub use merging::Candidate as MergeCandidate;
+pub(crate) use moving::{valid_branch, valid_task};
 pub(crate) use phone::tail;
 mod workers;
 

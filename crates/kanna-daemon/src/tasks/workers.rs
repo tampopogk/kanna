@@ -559,6 +559,7 @@ impl Tasks {
         let repo = saved.text("repo").unwrap_or_default().to_string();
         let scratch = folder.join(SCRATCH);
         let n = spec["n"].as_u64().unwrap_or(1);
+        let carried: Vec<(String, String)> = spec["env"].as_object().into_iter().flatten().filter(|(key, _)| key.starts_with("KANNA_MERGE_")).filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string()))).collect();
         let mut vars = vec![
             ("KANNA_TASK", text("task")),
             ("KANNA_TASK_NAME", text("taskName")),
@@ -572,6 +573,7 @@ impl Tasks {
         if let Some(instance) = string(&spec, "instance") {
             vars.push(("KANNA_INSTANCE", instance.to_string()));
         }
+        vars.extend(carried.iter().map(|(key, value)| (key.as_str(), value.clone())));
         let files = config_files(Path::new(&repo));
         let made = fs::create_dir_all(&scratch).map_err(|e| format!("can't make {}: {e}", scratch.display())).and_then(|_| match string(&spec, "kind") {
             Some("run") => {
