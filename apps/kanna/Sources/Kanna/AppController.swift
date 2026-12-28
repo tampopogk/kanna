@@ -17,6 +17,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var views: [String: JSON] = [:]
     var shelves: [String: [JSON]] = [:]
     var deskMade: [String: [String: Int]] = [:]
+    var deskIdle: [String: [String: Double]] = [:]
     var deskIDs: [String: [String: String]] = [:]
     var deskStacks: [String: [String: String]] = [:]
     var paneSets: [String: Set<String>] = [:]
@@ -413,6 +414,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         views.removeValue(forKey: machine)
         shelves.removeValue(forKey: machine)
         deskMade.removeValue(forKey: machine)
+        deskIdle.removeValue(forKey: machine)
         contentRecords = contentRecords.filter { MachineIDs.machine(of: $0.key) != machine }
         mergeShelves()
         published = merged()
@@ -488,7 +490,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var deskTasks: [DeskTask] {
         deskEntries.compactMap { entry -> DeskTask? in
             guard let id = entry["task"]?.string else { return nil }
-            return DeskTask(id: id, title: taskTitle(id, name: entry["name"]?.string), leftAt: entry["leftAt"]?.number, status: agentStatuses.statuses[id], detail: taskDetail(id), agent: entry["agent"]?.string,
+            return DeskTask(id: id, title: taskTitle(id, name: entry["name"]?.string), idleSince: idleSince(id), status: agentStatuses.statuses[id], detail: taskDetail(id), agent: entry["agent"]?.string,
                              place: placeText(id), offline: offline(MachineIDs.machine(of: id)), made: made(id), stack: stack(id), task: deskTaskID(id))
         }
     }

@@ -494,6 +494,13 @@ fn a_task_on_this_app_s_desk_lists_under_its_desk_wherever_it_runs_and_the_machi
     assert_eq!(on_desk["machine"], "studio", "{json}");
     assert!(json["elsewhere"].as_array().unwrap().iter().all(|t| t["id"] != task.as_str()), "{json}");
 
+    let resting = || ask(&studio, "tasks", json!({ "action": "list" }))["desk"].as_array().unwrap().iter().find(|t| t["id"] == task.as_str()).map_or(Value::Null, |t| t["idleSince"].clone());
+    within(30, "the Studio's agent to end its turn", || resting().is_f64());
+    let listed = list_in(&mbp, &here, &[]);
+    assert!(listed.lines().any(|l| l.contains("Studio work  idle") && l.ends_with("  idle <1m  on studio")), "mbp asks the Studio how long its agent has been idle: {listed}");
+    let json: Value = serde_json::from_str(&list_in(&mbp, &here, &["--json"])).unwrap();
+    assert_eq!(json["tasks"][0]["idleSince"], resting(), "the time is the Studio's own, not when mbp heard: {json}");
+
     let there_listed = list_in(&studio, &there, &[]);
     assert!(there_listed.starts_with("Desk\n(empty)\n"), "the Studio's own Desk doesn't have mbp's task: {there_listed}");
     assert!(there_listed.contains("\n\nOther Desks\n") && there_listed.lines().any(|l| l.starts_with(&task[..9]) && l.ends_with("on mbp's Desk")), "it says whose Desk: {there_listed}");

@@ -1,5 +1,5 @@
 use super::{caller, repo_here, usage, Call, Command, Flow};
-use crate::output::{self, ago, join, tilde};
+use crate::output::{self, ago, join, lasting, tilde};
 use crate::target::Session;
 use kanna_client::{exit, fail, Failure};
 use serde_json::{json, Value};
@@ -610,12 +610,21 @@ pub fn name_out(reply: &mut Value, out: &Value) {
     for task in tasks {
         if let Some(known) = out.as_array().into_iter().flatten().find(|o| o["pane"] == task["id"]) {
             task["task"] = known["id"].clone();
-            for key in ["repo", "merged", "replied", "ready", "claim", "merge", "mainConflicts", "stale", "bases", "branch", "run"] {
+            for key in ["repo", "merged", "replied", "ready", "claim", "merge", "mainConflicts", "stale", "bases", "branch", "run", "idleSince"] {
                 if let Some(value) = known.get(key) {
                     task[key] = value.clone();
                 }
             }
         }
+    }
+}
+
+fn rested(task: &Value, now: f64) -> Option<String> {
+    let long = lasting(now - task["idleSince"].as_f64()?);
+    match task["status"].as_str() {
+        Some("working") => None,
+        Some("needs-you") => Some(format!("waiting {long}")),
+        _ => Some(format!("idle {long}")),
     }
 }
 
@@ -720,9 +729,11 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 [id.into(), t["name"].as_str().unwrap_or("").into(), state(t), tail.join("  ")]
             };
             let desk: Vec<[String; 4]> = tasks.iter().map(|t| {
-                let mut row = row(t, t["task"].as_str().or(t["id"].as_str()).unwrap_or("?"), t["leftAt"].as_f64().map(|at| ago(now - at)));
+                let mut row = row(t, t["task"].as_str().or(t["id"].as_str()).unwrap_or("?"), rested(t, now));
                 if let Some(machine) = t["machine"].as_str() {
-                    row[2] = t["state"].as_str().unwrap_or("").into();
+                    if t["status"].is_null() {
+                        row[2] = t["state"].as_str().unwrap_or("").into();
+                    }
                     row[3] = [row[3].as_str(), &format!("on {machine}")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
                 }
                 row
@@ -1092,14 +1103,35 @@ mod list_tests {
     }
 
     #[test]
+    fn a_desk_row_says_how_long_its_agent_has_been_idle_or_waiting_by_the_clock_of_the_machine_that_runs_it() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let row = |fields: Value| {
+            let mut task = json!({ "id": "p1", "task": "t1", "name": "A", "where": { "desk": "mac" }, "leftAt": now });
+            task.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            let text = show(&json!({ "action": "list" }), &json!({ "agent": "claude", "tasks": [task], "shelf": [] }));
+            text.lines().nth(1).unwrap().to_string()
+        };
+        assert_eq!(row(json!({ "running": true, "status": "idle", "idleSince": now - 7200.0 })), "t1  A  idle  idle 2h");
+        assert_eq!(row(json!({ "running": true, "status": "idle", "idleSince": now })), "t1  A  idle  idle <1m");
+        assert_eq!(row(json!({ "running": true, "status": "needs-you", "idleSince": now - 300.0 })), "t1  A  needs you  waiting 5m");
+        assert_eq!(row(json!({ "running": true, "status": "working", "idleSince": null })), "t1  A  working");
+        assert_eq!(row(json!({ "running": false, "status": "exited", "idleSince": now - 90000.0 })), "t1  A  stopped  idle 1d");
+        assert_eq!(row(json!({ "running": true, "idleSince": null })), "t1  A  running", "it never ran a turn");
+        assert_eq!(row(json!({ "machine": "studio", "state": "started", "running": true, "status": "idle", "idleSince": now - 7200.0 })), "t1  A  idle  idle 2h  on studio");
+        assert_eq!(row(json!({ "machine": "studio", "state": "started", "running": true, "status": "working", "idleSince": null })), "t1  A  working  on studio");
+        assert_eq!(row(json!({ "machine": "studio", "state": "started", "running": false, "status": "exited", "idleSince": now - 7200.0 })), "t1  A  stopped  idle 2h  on studio");
+        assert_eq!(row(json!({ "machine": "studio", "state": "started" })), "t1  A  started  on studio", "the Studio can't be asked");
+    }
+
+    #[test]
     fn the_desk_is_this_app_s_wherever_its_tasks_run_and_other_apps_desks_say_whose() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
         let mut reply = json!({
             "agent": "claude",
             "tasks": [
-                { "id": "p1", "task": "t1", "name": "Newest here", "running": true, "status": "idle", "where": { "desk": "mac" }, "leftAt": now - 60.0 },
-                { "id": "p2", "task": "t2", "name": "Lent", "running": true, "status": "working", "where": { "desk": "mbp" }, "leftAt": now - 90.0 },
-                { "id": "p3", "task": "t3", "name": "Oldest here", "running": true, "status": "idle", "where": { "desk": "mac" }, "leftAt": now - 600.0 }
+                { "id": "p1", "task": "t1", "name": "Newest here", "running": true, "status": "idle", "where": { "desk": "mac" }, "leftAt": now - 60.0, "idleSince": now - 7200.0 },
+                { "id": "p2", "task": "t2", "name": "Lent", "running": true, "status": "working", "where": { "desk": "mbp" }, "leftAt": now - 90.0, "idleSince": null },
+                { "id": "p3", "task": "t3", "name": "Oldest here", "running": true, "status": "working", "where": { "desk": "mac" }, "leftAt": now - 600.0, "idleSince": null }
             ],
             "shelf": []
         });
@@ -1110,7 +1142,7 @@ mod list_tests {
         let text = show(&json!({ "action": "list" }), &reply);
         assert_eq!(
             text,
-            "Desk\nt1  Newest here    idle     1m ago\nt4  On the Studio  started  5m ago  on studio\nt3  Oldest here    idle     10m ago\n\nShelf\n(empty)\n\nOther Desks\nt2  Lent           working  on mbp's Desk"
+            "Desk\nt1  Newest here    idle     idle 2h\nt4  On the Studio  started  on studio\nt3  Oldest here    working\n\nShelf\n(empty)\n\nOther Desks\nt2  Lent           working  on mbp's Desk"
         );
     }
 }

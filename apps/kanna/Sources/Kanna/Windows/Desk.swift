@@ -248,6 +248,10 @@ extension AppController {
         deskMade[MachineIDs.machine(of: pane) ?? ""]?[pane] ?? .max
     }
 
+    func idleSince(_ pane: String) -> Double? {
+        deskIdle[MachineIDs.machine(of: pane) ?? ""]?[pane]
+    }
+
     func deskTaskID(_ pane: String) -> String? {
         deskIDs[MachineIDs.machine(of: pane) ?? ""]?[pane]
     }
@@ -259,6 +263,7 @@ extension AppController {
     func shelfChanged(_ tasks: [JSON], desk: [JSON], on machine: String?) {
         deskIDs[machine ?? ""] = Dictionary(desk.compactMap { entry in entry["pane"]?.string.flatMap { pane in entry["id"]?.string.map { (pane, $0) } } }, uniquingKeysWith: { first, _ in first })
         deskMade[machine ?? ""] = Dictionary(desk.enumerated().compactMap { at, entry in entry["pane"]?.string.map { ($0, at) } }, uniquingKeysWith: { first, _ in first })
+        deskIdle[machine ?? ""] = Dictionary(desk.compactMap { entry in entry["pane"]?.string.flatMap { pane in entry["idleSince"]?.number.map { (pane, $0) } } }, uniquingKeysWith: { first, _ in first })
         deskStacks[machine ?? ""] = Dictionary(desk.compactMap { entry in entry["pane"]?.string.flatMap { pane in ShelfTask.stack(entry).map { (pane, $0) } } }, uniquingKeysWith: { first, _ in first })
         let tag: JSON = machine.map { .string($0) } ?? .null
         shelves[machine ?? ""] = tasks.map { entry in

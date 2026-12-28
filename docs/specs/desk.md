@@ -64,7 +64,7 @@ flowchart LR
 
 ## 3. The Desk's tasks
 
-- **The strip** (pictured above) holds the Desk's tasks other than the active one, in key order, ⌘1 first ([Desk view](desk-view.md#2--and-pull-back)), so the order changes as you switch tasks. A task's key shows on hover; its time stays current. "⌘. Desk" shows the Desk view when clicked.
+- **The strip** (pictured above) holds the Desk's tasks other than the active one, in key order, ⌘1 first ([Desk view](desk-view.md#2--and-pull-back)), so the order changes as you switch tasks. A task's key shows on hover; its time, [how long its agent has been idle](desk-view.md#6-how-long-the-agent-has-been-idle), stays current. "⌘. Desk" shows the Desk view when clicked.
 - **Its items arriving, leaving or changing place** move briefly: [task row animation](task-row-animation.md).
 - **A narrower strip gives way in this order**, each title in proportion to its length, down to a short floor:
 
@@ -91,7 +91,7 @@ The Desk view (pictured in [Desk view](desk-view.md)) shows the window's plannin
 
 | Command | Does |
 |---|---|
-| `kanna task list [QUERY] [--all]` | The caller's repo's tasks, the Desk's under a Desk heading, then the Shelf's: ID, name, state (`merged` once its branch is in main, `replied` while its message to the planner waits), and only what else matters: an agent other than the default, what it waits for by name, when a Desk task was last active; `--all` every repo's, naming the others' ([task list](task-list.md)); QUERY filters by name and first message |
+| `kanna task list [QUERY] [--all]` | The caller's repo's tasks, the Desk's under a Desk heading, then the Shelf's: ID, name, state (`merged` once its branch is in main, `replied` while its message to the planner waits), and only what else matters: an agent other than the default, what it waits for by name, how long a Desk task's agent has been idle; `--all` every repo's, naming the others' ([task list](task-list.md)); QUERY filters by name and first message |
 | `kanna task activate ID` | Make a Desk task active and show it: on the caller's Desk if it's on the task's project, else on a Desk on its project, else a new one (relayed to the app; [the CLI acts on its caller](cli-caller.md)) |
 | `kanna task park [ID]` | ⌘.: show the Desk view of the task's Desk (default: the caller's own; outside a Kanna terminal ID is needed); the task stays active (relayed to the app) |
 | `kanna task done ID` | End a task: close its panes |
@@ -100,8 +100,8 @@ The Desk view (pictured in [Desk view](desk-view.md)) shows the window's plannin
 ```text
 $ kanna task list
 Desk
-task-ffb6  Fix the flaky keeper take-back restart test  idle     just now
-task-66b7  Crash capture and restart                    merged   3h ago
+task-ffb6  Fix the flaky keeper take-back restart test  idle     idle <1m
+task-66b7  Crash capture and restart                    merged   idle 3h
 
 Shelf
 task-9387  Agent permission prompts setting             replied

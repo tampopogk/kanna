@@ -1,3 +1,4 @@
+use kanna_detect::Status;
 use kanna_mux::json::Value;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::cell::RefCell;
@@ -1461,6 +1462,30 @@ impl Db {
         Ok(found.flatten())
     }
 
+    pub fn agent_since(&self, task: &str) -> rusqlite::Result<Option<(Status, f64)>> {
+        let mut statement = self.conn.prepare(
+            "select what, at, json_extract(doc, '$.status') from task_events
+             where task = ?1 and what in ('status', 'stopped', 'started') order by at desc, id desc",
+        )?;
+        let mut rows = statement.query([task])?;
+        let mut latest_first = vec![];
+        while let Some(row) = rows.next()? {
+            let (what, at, status): (String, f64, Option<String>) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let status = status.as_deref().and_then(Status::parse);
+            latest_first.push((what, at, status));
+            if status == Some(Status::Working) {
+                break;
+            }
+        }
+        Ok(latest_first.into_iter().rev().fold(None, |since: Option<(Status, f64)>, (what, at, status)| match (status, since) {
+            (Some(status), Some((before, _))) if status == before => since,
+            (Some(status), _) => Some((status, at)),
+            (None, Some((Status::NeedsYou, asked))) if what == "started" => Some((Status::Idle, asked)),
+            (None, Some((Status::Working, _))) if what != "started" => Some((Status::Idle, at)),
+            _ => since,
+        }))
+    }
+
     pub fn lives(&self, repo: &str, since: f64) -> rusqlite::Result<Vec<Life>> {
         let mut statement = self.conn.prepare(
             "select id, name, made, started, done from (
@@ -2313,6 +2338,36 @@ mod tests {
         assert_eq!((events[1].from, events[1].to, events[1].doc["window"].as_str()), (Some(Place::Shelf), Some(Place::Desk), Some("w2")));
         assert_eq!(events[0].by.as_deref(), Some("p1"));
         assert!(db.log("task-00000404", &Change::new("made")).is_err(), "an event needs its task");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_agent_s_time_is_its_turn_s_end_or_its_question_s_start_and_survives_a_stop() {
+        let dir = folder("agent-since");
+        let db = Db::open(&dir).unwrap();
+        let after = |rows: &[(&'static str, f64)]| {
+            let id = db.new_id(vec![random_id().unwrap()], |_| true).unwrap();
+            db.put(&Row { id: id.clone(), repo: "/r".into(), place: Place::Desk, terminal: None, made_at: 1.0, doc: json!({}) }, None).unwrap();
+            for (what, at) in rows {
+                let change = match *what {
+                    "stopped" | "started" | "looked" | "activated" => Change::new(what),
+                    status => Change::new("status").with("status", json!(status)),
+                };
+                db.log(&id, &Change { at: Some(*at), ..change }).unwrap();
+            }
+            db.agent_since(&id).unwrap()
+        };
+        assert_eq!(after(&[]), None, "never ran");
+        assert_eq!(after(&[("started", 1.0), ("exited", 2.0)]), None, "never reported");
+        assert_eq!(after(&[("idle", 1.0), ("working", 2.0)]), Some((Status::Working, 2.0)));
+        assert_eq!(after(&[("working", 2.0), ("idle", 5.0), ("looked", 9.0), ("activated", 10.0)]), Some((Status::Idle, 5.0)), "looking at it changes nothing");
+        assert_eq!(after(&[("working", 2.0), ("needs-you", 5.0)]), Some((Status::NeedsYou, 5.0)));
+        assert_eq!(after(&[("working", 2.0), ("needs-you", 5.0), ("idle", 7.0)]), Some((Status::Idle, 7.0)), "its question was dismissed");
+        assert_eq!(after(&[("working", 2.0), ("idle", 5.0), ("stopped", 8.0), ("exited", 8.5)]), Some((Status::Idle, 5.0)), "a stop isn't a turn's end");
+        assert_eq!(after(&[("working", 2.0), ("idle", 5.0), ("stopped", 8.0), ("started", 20.0), ("idle", 21.0)]), Some((Status::Idle, 5.0)), "nor is starting it again");
+        assert_eq!(after(&[("working", 2.0), ("needs-you", 5.0), ("stopped", 8.0), ("started", 20.0), ("idle", 21.0)]), Some((Status::Idle, 5.0)));
+        assert_eq!(after(&[("working", 2.0), ("stopped", 8.0), ("exited", 9.0)]), Some((Status::Idle, 8.0)), "stopped mid-turn");
+        assert_eq!(after(&[("working", 2.0), ("exited", 9.0)]), Some((Status::Idle, 9.0)), "died mid-turn");
         fs::remove_dir_all(&dir).unwrap();
     }
 
