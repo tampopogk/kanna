@@ -393,6 +393,7 @@ impl Queue {
                 let mut value = row_value(row);
                 let terminal = row.run.as_deref().filter(|_| row.state == "testing").and_then(|run| runs.as_ref().and_then(|r| r.terminal_of(run)));
                 value["terminal"] = opt(terminal.as_deref());
+                value["offOrigin"] = json!(self.off_origin(row));
                 value
             })
             .collect();

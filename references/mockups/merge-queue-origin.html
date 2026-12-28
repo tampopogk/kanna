@@ -129,7 +129,7 @@ const SCENES = [
     past: [row("landed", T.b, "landed as 3be1f07a · " + off + " · 6m ago"), row("landed", T.a, "landed as 4e11b08c · " + off + " · 31m ago"), row("landed", T.d, "landed as 9ad4c770 · 2h ago · tested in 10m51s")],
     out: "running tests…" },
   { id: "refused", name: "Origin refuses a push", at: "4e11b08c", needs: 1,
-    live: [row("suspect", T.b, '<span class="warn">needs you · origin refuses the push to main: main is protected</span>', "Try again"), row("queued", T.c, "waiting · tested on top of “" + T.b + "”", "Take out")],
+    live: [row("suspect", T.b, '<span class="warn">needs you · origin refuses the push to main: main is protected</span>', "Try again</span> &nbsp; <span class=\"go\">Take out"), row("queued", T.c, "waiting · tested on top of “" + T.b + "”", "Take out")],
     past: [row("landed", T.a, "landed as 4e11b08c · 31m ago · tested in 12m40s")],
     out: "Its tests passed, but origin refuses the push:\n\n  remote: main is protected\n\nIt's tried again every 5 minutes. The entries behind it wait." },
   { id: "join", name: "Origin moved while it was away", at: "3be1f07a",

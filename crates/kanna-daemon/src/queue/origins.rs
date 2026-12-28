@@ -280,12 +280,12 @@ impl Queue {
             Standing::Rewritten { theirs } => self.needs_you(
                 repo,
                 "Origin's main was rewritten",
-                &format!("Origin's main was force-pushed to {} while {}. Pushing them would put back what was removed, so the merge queue keeps them in {} until you choose: push that to origin's main yourself, or drop them with `git update-ref -d {}`.", short(&theirs), landings(owed.landings), origin::STAND_IN, origin::STAND_IN),
+                &format!("Origin's main was force-pushed to {} while {}. Pushing them would put back what was removed, so the merge queue keeps them in {} until you choose: push that to origin's main yourself, or drop them with `git update-ref -d {}`.", short(&theirs), landings(owed.landings.len()), origin::STAND_IN, origin::STAND_IN),
             ),
             Standing::Apart { conflicts, .. } if !conflicts.is_empty() => self.needs_you(
                 repo,
                 "Origin's main conflicts with what landed",
-                &format!("Origin's main moved while {}, and the two conflict in {}. Merge `origin/main` into a branch made from {}, resolve them there, and merge that as a task.", landings(owed.landings), conflicts.join(", "), origin::STAND_IN),
+                &format!("Origin's main moved while it was away from the merge queue: {}, and the two conflict in {}. Merge `origin/main` into a branch made from {}, resolve them there, and merge that as a task.", landings(owed.landings.len()), conflicts.join(", "), origin::STAND_IN),
             ),
             Standing::Apart { theirs, .. } => self.join(repo, &owed.head, &theirs),
         }
@@ -414,7 +414,7 @@ impl Queue {
             return Landing::Wait(format!("the queue can't keep the landing while origin is away: {error}"));
         }
         let owed = origin::survey(path);
-        log!("kanna-daemon: {repo} lands {} without origin: {}", short(tip), landings(owed.as_ref().map_or(0, |owed| owed.landings)));
+        log!("kanna-daemon: {repo} lands {} without origin: {}", short(tip), landings(owed.as_ref().map_or(0, |owed| owed.landings.len())));
         let (following, main) = (path.to_path_buf(), origin::main_of(path));
         self.origins.change(repo, |state| {
             state.owed = owed;
@@ -444,6 +444,11 @@ impl Queue {
         Ok(Map::from_iter([("trying".to_string(), json!(!found.is_empty()))]))
     }
 
+    pub(super) fn off_origin(&self, row: &QueueRow) -> bool {
+        let landed = string(&row.doc, "landed").filter(|_| row.state == "landed");
+        landed.is_some_and(|landed| self.origins.states.borrow().get(&row.repo).and_then(|state| state.owed.as_ref()).is_some_and(|owed| owed.landings.iter().any(|commit| commit == landed)))
+    }
+
     pub(super) fn origins_value(&self, repo: Option<&Path>) -> Vec<Value> {
         let states = self.origins.states.borrow();
         states
@@ -451,10 +456,51 @@ impl Queue {
             .filter(|(key, _)| repo.is_none_or(|repo| same_folder(key) == *repo))
             .filter(|(_, state)| state.owed.is_some() || state.away.is_some() || state.needs.is_some() || state.refused.is_some())
             .map(|(key, state)| {
-                let owed = state.owed.as_ref().map_or(0, |owed| owed.landings);
-                json!({ "repo": key, "owed": owed, "away": opt(state.away.as_deref()), "refused": opt(state.refused.as_ref().map(|(_, why)| why.as_str())), "needs": opt(state.needs.as_deref()), "says": if owed > 0 { json!(landings(owed)) } else { Value::Null } })
+                let owed = state.owed.as_ref().map_or(0, |owed| owed.landings.len());
+                let told = told(state, origin::heard(Path::new(key)).is_some());
+                json!({ "repo": key, "owed": owed, "away": opt(state.away.as_deref()), "refused": opt(state.refused.as_ref().map(|(_, why)| why.as_str())), "needs": opt(state.needs.as_deref()), "says": if owed > 0 { json!(landings(owed)) } else { Value::Null }, "told": told.map_or(Value::Null, |told| json!({ "title": told.title, "detail": told.detail, "needs": told.needs, "retry": told.retry })) })
             })
             .collect()
+    }
+}
+
+struct Told {
+    title: String,
+    detail: String,
+    needs: bool,
+    retry: bool,
+}
+
+fn told(state: &State, heard: bool) -> Option<Told> {
+    let you = |title: String, detail: String| Some(Told { title: format!("Needs you: {title}."), detail, needs: true, retry: true });
+    let refused = state.refused.as_ref().map(|(_, why)| why.trim_end_matches('.'));
+    let Some(owed) = &state.owed else {
+        if state.away.is_some() {
+            let detail = if heard { "Merging goes on, and what lands is pushed when it's back." } else { "The queue has never had its main, so nothing merges until it's back." };
+            return Some(Told { title: "Origin is away.".into(), detail: detail.into(), needs: false, retry: true });
+        }
+        let why = state.refused.as_ref().filter(|(tip, _)| tip.is_empty()).and(refused)?;
+        if !heard {
+            return you(format!("origin refuses the queue's fetch: {why}"), "Nothing merges until it's allowed.".into());
+        }
+        return Some(Told { title: format!("Origin refuses the queue's fetch: {why}."), detail: "Merging goes on from origin's main as last heard.".into(), needs: false, retry: true });
+    };
+    let count = owed.landings.len();
+    let lacks = landings(count);
+    match &owed.standing {
+        Standing::Settled => None,
+        Standing::Rewritten { theirs } => {
+            let (them, wait) = if count == 1 { ("the landing", "it waits for you to push or drop it") } else { ("the landings", "they wait for you to push or drop them") };
+            you(format!("origin's main was force-pushed to {}", short(theirs)), format!("{lacks}. Pushing {them} would put back what was removed, so {wait}. The planner has how."))
+        }
+        Standing::Apart { conflicts, .. } if !conflicts.is_empty() => you(format!("origin's main conflicts with what landed, in {}", conflicts.join(", ")), format!("{lacks}. The planner has what to merge; merging goes on here meanwhile.")),
+        Standing::Apart { theirs, .. } if state.unjoined.as_ref().is_some_and(|(_, tried)| tried == theirs) => you("origin's main and what landed don't work together".into(), format!("{lacks}. The planner has why; merging goes on here meanwhile.")),
+        Standing::Apart { .. } => Some(Told { title: "Origin's main moved while it was away.".into(), detail: format!("{lacks}. The queue merges the two first, then pushes."), needs: false, retry: false }),
+        Standing::Ahead => match (refused, &state.away) {
+            (Some(why), _) => you(format!("origin refuses what landed: {why}"), format!("{lacks}. The push is tried again every 5 minutes; merging goes on here meanwhile.")),
+            (None, Some(_)) => Some(Told { title: "Origin is away.".into(), detail: format!("{lacks}. Merging goes on, and {} pushed when it's back.", if count == 1 { "it's" } else { "they're" }), needs: false, retry: true }),
+            (None, None) => Some(Told { title: format!("{lacks}."), detail: "The queue is pushing.".into(), needs: false, retry: false }),
+        },
     }
 }
 
@@ -602,8 +648,12 @@ mod tests {
         assert!(landed(rig.land(&base, &a)));
         let b = rig.merge(&a, "b");
         assert!(landed(rig.land(&a, &b)));
-        assert_eq!((rig.main(), rig.origin()), (b.clone(), base));
-        assert_eq!(rig.queue.origins_value(None)[0]["says"], "2 landings aren't on origin yet");
+        assert_eq!((rig.main(), rig.origin()), (b.clone(), base.clone()));
+        let value = &rig.queue.origins_value(None)[0];
+        assert_eq!(value["says"], "2 landings aren't on origin yet");
+        assert_eq!(value["told"], json!({ "title": "Origin is away.", "detail": "2 landings aren't on origin yet. Merging goes on, and they're pushed when it's back.", "needs": false, "retry": true }));
+        let row = |landed: &str| QueueRow { id: "queue-1".into(), repo: rig.repo.clone(), task: "task-1".into(), head: a.clone(), state: "landed".into(), queued_at: 0.0, ended_at: None, run: None, doc: json!({ "landed": landed }) };
+        assert_eq!([&base, &a, &b].map(|landed| rig.queue.off_origin(&row(landed))), [false, true, true]);
         let again = rig.queue.origins.of(&rig.repo).again.unwrap();
         assert!(again > Instant::now() && again <= Instant::now() + AWAY_MOST);
         rig.back();
@@ -707,5 +757,25 @@ mod tests {
         rig.back();
         rig.queue.origins.change(&rig.repo, |state| state.again = None);
         assert!(!rig.queue.based(&rig.repo) && rig.queue.based(&rig.repo));
+    }
+
+    #[test]
+    fn the_tab_is_told_what_stands_between_origin_and_what_landed() {
+        let owed = |standing| State { owed: Some(Owed { head: "b".repeat(40), landings: vec!["a".repeat(40), "b".repeat(40)], standing }), ..State::default() };
+        let theirs = "9ad4c770".repeat(5);
+        let said = |state: &State, heard| told(state, heard).map(|told| (told.title, told.needs, told.retry));
+        let line = |title: &str, needs, retry| Some((title.to_string(), needs, retry));
+        let refused = |tip: &str| Some((tip.to_string(), "main is protected.".to_string()));
+        assert_eq!(said(&State::default(), true), None);
+        assert_eq!(said(&State { refused: refused("b"), ..State::default() }, true), None, "a push the batch waits on is said on its entries");
+        assert_eq!(said(&State { away: Some("no route".into()), ..State::default() }, false), line("Origin is away.", false, true));
+        assert_eq!(said(&State { refused: refused(""), ..State::default() }, false), line("Needs you: origin refuses the queue's fetch: main is protected.", true, true));
+        assert_eq!(said(&State { refused: refused("b"), ..owed(Standing::Ahead) }, true), line("Needs you: origin refuses what landed: main is protected.", true, true));
+        assert_eq!(said(&owed(Standing::Ahead), true), line("2 landings aren't on origin yet.", false, false));
+        assert_eq!(said(&owed(Standing::Rewritten { theirs: theirs.clone() }), true), line("Needs you: origin's main was force-pushed to 9ad4c770.", true, true));
+        assert_eq!(said(&owed(Standing::Apart { theirs: theirs.clone(), conflicts: vec!["TabBar.swift".into()] }), true), line("Needs you: origin's main conflicts with what landed, in TabBar.swift.", true, true));
+        let apart = owed(Standing::Apart { theirs: theirs.clone(), conflicts: vec![] });
+        assert_eq!(said(&apart, true), line("Origin's main moved while it was away.", false, false));
+        assert_eq!(said(&State { unjoined: Some(("b".repeat(40), theirs)), ..apart }, true), line("Needs you: origin's main and what landed don't work together.", true, true));
     }
 }

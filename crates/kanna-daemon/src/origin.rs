@@ -98,7 +98,7 @@ pub enum Standing {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Owed {
     pub head: String,
-    pub landings: usize,
+    pub landings: Vec<String>,
     pub standing: Standing,
 }
 
@@ -114,7 +114,7 @@ pub fn survey(repo: &Path) -> Option<Owed> {
     let head = stand_in(repo)?;
     let theirs = heard(repo)?.head;
     let owed = |standing| {
-        let landings = git(repo, &["rev-list", "--count", "--first-parent", &format!("{theirs}..{head}")]).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let landings = git(repo, &["rev-list", "--first-parent", &format!("{theirs}..{head}")]).unwrap_or_default().lines().map(String::from).collect();
         Some(Owed { head: head.clone(), landings, standing })
     };
     if contains(repo, &head, &theirs) {
@@ -123,7 +123,7 @@ pub fn survey(repo: &Path) -> Option<Owed> {
                 log!("kanna-daemon: can't drop {name} in {}: {error}", repo.display());
             }
         }
-        return Some(Owed { head, landings: 0, standing: Standing::Settled });
+        return Some(Owed { head, landings: vec![], standing: Standing::Settled });
     }
     if git(repo, &["rev-parse", "--verify", "--quiet", STAND_IN_FROM]).is_ok_and(|from| !contains(repo, &from, &theirs)) {
         return owed(Standing::Rewritten { theirs: theirs.clone() });
@@ -613,7 +613,7 @@ pub mod tests {
         assert_eq!(survey(&lab.repo), None);
         let a = tip(&lab.repo, "a");
         stand_in_at(&lab.repo, &a).unwrap();
-        let stands = || survey(&lab.repo).map(|owed| (owed.landings, owed.standing));
+        let stands = || survey(&lab.repo).map(|owed| (owed.landings.len(), owed.standing));
         assert_eq!(stands(), Some((1, Standing::Ahead)));
         moved(&lab, "echo t >t && git add t && git commit -q -m t && git push -q origin main");
         assert!(matches!(stands(), Some((1, Standing::Apart { conflicts, .. })) if conflicts.is_empty()));

@@ -899,6 +899,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         controller.queuePage.onTakeOut = { [weak self] task in self?.takeOut(task, from: id) }
         controller.queuePage.onResume = { [weak self] run in self?.resumeQueued(run, from: id) }
+        controller.queuePage.onRetry = { [weak self, weak controller] in controller.map { self?.retryOrigin($0) } }
         controller.queuePage.onPick = { [weak self, weak controller] in
             guard let self, let controller else { return }
             redraw(controller)

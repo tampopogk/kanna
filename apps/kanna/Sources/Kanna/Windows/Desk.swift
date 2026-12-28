@@ -320,7 +320,7 @@ extension AppController {
         return docked.filter { root == nil || sameProject(projectRoot($0), root) }.count
     }
 
-    private func noted(_ window: String, _ reply: JSON, task: String? = nil, verb: String = "start", otherwise: String? = nil) {
+    func noted(_ window: String, _ reply: JSON, task: String? = nil, verb: String = "start", otherwise: String? = nil) {
         guard reply["ok"]?.bool != true, let controller = controllers[window] else { return }
         let shelved = controller.shelf.first { $0.id == task }
         switch reply["error"]?["code"]?.string {

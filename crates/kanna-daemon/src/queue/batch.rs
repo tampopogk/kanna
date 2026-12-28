@@ -557,6 +557,7 @@ impl Queue {
                 "batch": batch.id, "place": index + 1, "of": of, "in": member.shown(), "suspect": suspects.contains(&member.queue), "suspects": suspects.len(),
                 "stage": opt(batch.stage.as_deref().filter(|_| shows)), "label": opt(batch.label.as_deref().filter(|_| shows)), "labels": batch.labels,
                 "needs": opt(batch.needs.as_deref().filter(|_| shows)), "told": opt(batch.told.as_deref().filter(|_| shows)),
+                "refused": shows && batch.waits.is_some() && batch.waits == batch.needs,
                 "merge": opt(member.merge.as_deref()), "put": opt(member.why.as_deref().filter(|_| member.put)), "base": batch.base, "main": batch.main,
                 "kept": batch.kept.get("kept").cloned().unwrap_or(Value::Null), "sections": batch.kept.get("sections").cloned().unwrap_or(Value::Null),
             }));

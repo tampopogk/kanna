@@ -1,6 +1,6 @@
 # Merging to origin's main
 
-**Status:** step 1 of [§9](#9-building-it) is built except the tab's part, whose mockup waits for the user; step 2 is proposed · **Part of:** [merge queue](merge-queue.md), changes its [landing](merge-queue.md#33-landing) · **Beside:** merge queue across machines (`merge-queue-machines.md`, proposed on the MacBook Pro's `merge-queue-one-machine` branch), which has the queue itself · **Agrees with:** [merge queue batches](merge-queue-batches.md), [planner move](planner-move.md) · **Model:** [queue-origin](../../references/prototypes/queue-origin/README.md) · **Mockup:** [the tab](../../references/mockups/merge-queue-origin.html)
+**Status:** step 1 of [§9](#9-building-it) is built; step 2 is proposed · **Part of:** [merge queue](merge-queue.md), changes its [landing](merge-queue.md#33-landing) · **Beside:** merge queue across machines (`merge-queue-machines.md`, proposed on the MacBook Pro's `merge-queue-one-machine` branch), which has the queue itself · **Agrees with:** [merge queue batches](merge-queue-batches.md), [planner move](planner-move.md) · **Model:** [queue-origin](../../references/prototypes/queue-origin/README.md) · **Mockup:** [the tab](../../references/mockups/merge-queue-origin.html)
 
 A project has **one merge queue**, on the machine its `merge-queue.kojo` names, and it merges to **origin's main**. Each batch starts from origin's main, and a task has landed when origin's main has it. A machine's local main is only a checkout: the queue never builds on it, and it follows origin's. While GitHub is away, the queue's machine stands in for origin, and pushes when it's back.
 
@@ -130,7 +130,7 @@ Which machine merges for this repo is asked in merge queue across machines.
 - **Tests:** e2e with two private daemons and a bare origin: both land, and the one that loses the race lands after a second test; a commit only on the local main isn't merged; origin gone while two batches land, then back, with and without a push by hand meanwhile; a hook that refuses; a restart mid-push; a dirty checkout; a rewritten main; no origin; the other machine follows, awake and after a sleep. A unit for each row of §4 and §5, and each of git's answers in the model.
 - **Tested so far:** `merge_queue_lands_on_origin`, `merge_queue_origin_away` and `merge_queue_mains_apart`, with a second clone in place of the second daemon; a rewritten main, no origin and a dirty checkout are units. Two daemons come with step 2.
 - **The join's terminals** are in a place of the queue's own (`where: queue`), in no window: `Origin's main` is no task's, and every task that landed has closed its workspace.
-- **The tab's part** follows the mockup once the user has agreed to it. `kanna queue list` says the same in words.
+- **The tab** follows the mockup. The daemon writes its line about origin (`told` in the `queue` `list` reply) and marks the landed entries origin lacks (`offOrigin`), so every machine's tab says the same. *Try now* and *Try again* are `kanna queue retry`. A refused entry can also be taken out; `Origin's main` can't. `kanna queue list` says the same in words.
 
 ## 10. Rejected
 
