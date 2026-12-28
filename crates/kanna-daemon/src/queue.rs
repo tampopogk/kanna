@@ -553,6 +553,15 @@ impl Queue {
             if let Some(inbound) = string(&row.doc, "inbound") {
                 let _ = git(Path::new(&row.repo), &["update-ref", "-d", inbound]);
             }
+            if let Some(pushed) = string(&row.doc, "pushed").map(String::from) {
+                let (remote, path) = (self.origins.remote(), PathBuf::from(&row.repo));
+                crate::runtime::spawn("a merge's ref on origin", async move {
+                    let dropping = pushed.clone();
+                    if let Some(Err(why)) = crate::runtime::off_loop(move || remote.drop_ref(&path, &dropping)).await {
+                        log!("kanna-daemon: couldn't delete {pushed} on origin: {why}");
+                    }
+                });
+            }
         }
         let mut live = self.live.borrow_mut();
         match LIVE.contains(&row.state.as_str()) {

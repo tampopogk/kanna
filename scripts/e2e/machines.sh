@@ -923,6 +923,8 @@ print(v["live"], len(rows), " ".join("%s:%s:%s:%s" % (r["task"], r["state"], r["
   touch "$go"
   check wait_for 60 eval '[[ "$(state_on_mbp)" == landed ]]' || { echo "$me: vm's task didn't land on mbp: $(state_on_mbp)"; tail -30 "$out/daemon.log"; return 1; }
   check git -C "$bare" cat-file -e main:vm.txt || { echo "$me: origin's main lacks vm's work"; git -C "$bare" log --oneline main; return 1; }
+  grep -q "$task pushed .* to origin as refs/kanna/queue/$task" "$out/daemon-vm.log" || { echo "$me: vm's branch didn't go to mbp through origin"; return 1; }
+  check wait_for 20 eval '! git -C "$bare" show-ref --quiet "refs/kanna/queue/$task"' || { echo "$me: the landed entry's ref is still on origin"; git -C "$bare" show-ref; return 1; }
   [[ "$(git -C "$bare" log -1 --format=%s main)" == "Merge branch '$task': work from vm" ]] || { echo "$me: the merge commit's message: $(git -C "$bare" log -1 --format=%s main)"; return 1; }
   check wait_for 30 eval 'vmk task list "$task" --include-done | grep -q "is done"' || { echo "$me: vm's task isn't Done after landing on mbp"; vmk task list "$task" --include-done; tail -20 "$out/daemon-vm.log"; return 1; }
   check wait_for 20 eval '[[ "$(view_of raw "$repo")" == "0 0 " && "$(view_of vraw "$theirs")" == "0 0 " ]]' || { echo "$me: the landed entry is still counted: mbp: $(view_of raw "$repo") · vm: $(view_of vraw "$theirs")"; return 1; }
@@ -933,9 +935,12 @@ print(v["live"], len(rows), " ".join("%s:%s:%s:%s" % (r["task"], r["state"], r["
   vmk task start "$second" >/dev/null 2>&1 || true
   check wait_for 60 test -e "$theirs/.kanna-worktrees/$second/test.sh" || { echo "$me: vm's second task didn't start"; return 1; }
   (cd "$theirs/.kanna-worktrees/$second" && echo two >two.txt && git add -A && git commit -qm two) || { echo "$me line $LINENO"; return 1; }
+  chmod -R a-w "$bare/refs"
   (cd "$theirs" && vmk task merge "$second" -m "taken out") >/dev/null || { echo "$me: the second merge on vm failed"; return 1; }
   second_on_mbp() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$second' order by queued_at desc limit 1"; }
   check wait_for 60 eval '[[ "$(second_on_mbp)" == testing ]]' || { echo "$me: the second entry didn't start testing on mbp: $(second_on_mbp)"; return 1; }
+  chmod -R u+w "$bare/refs"
+  grep -q "$second's push to origin failed, so its branch goes over the link" "$out/daemon-vm.log" || { echo "$me: with origin refusing, the branch didn't go over the link"; return 1; }
   away_of() { "$1" "{\"id\":1,\"cmd\":\"queue\",\"args\":{\"action\":\"list\",\"repo\":\"$2\",\"recent\":8}}" | python3 -c 'import json, sys
 v = json.load(sys.stdin)["view"]
 print(v["live"], " ".join("%s:%s:%d" % (g["machine"], g["away"], len(g["rows"])) for g in v["groups"]))'; }

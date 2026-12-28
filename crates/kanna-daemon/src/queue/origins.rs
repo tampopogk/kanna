@@ -66,7 +66,7 @@ impl Origins {
         change(self.states.borrow_mut().entry(repo.to_string()).or_default())
     }
 
-    fn remote(&self) -> Remote {
+    pub(super) fn remote(&self) -> Remote {
         self.programs.borrow().clone().map_or_else(Remote::default, Remote::new)
     }
 }

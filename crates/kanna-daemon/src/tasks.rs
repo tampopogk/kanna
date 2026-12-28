@@ -2222,6 +2222,7 @@ impl Tasks {
             }
             "send" => self.vouched_send(peer, args),
             "queue-take-out" => self.queue_hooked("take-out", args),
+            "queue-join" => self.queue_hooked("join", args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(peer, task, birth, args),
             "ask" => self.grant_to(peer, task, birth),
             "grant" => match self.take_grant(peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {

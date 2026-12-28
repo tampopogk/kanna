@@ -251,6 +251,26 @@ impl Remote {
         Ran::Said(Said { ok: status.is_some_and(|s| s.success()), out: read(out), err: read(err) })
     }
 
+    pub fn put_ref(&self, repo: &Path, tip: &str, refname: &str) -> Result<(), String> {
+        self.done(repo, &["push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "origin", &format!("+{tip}:{refname}")])
+    }
+
+    pub fn take_ref(&self, repo: &Path, refname: &str, into: &str) -> Result<(), String> {
+        self.done(repo, &["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "origin", &format!("+{refname}:{into}")])
+    }
+
+    pub fn drop_ref(&self, repo: &Path, refname: &str) -> Result<(), String> {
+        self.done(repo, &["push", "--porcelain", "--no-verify", "origin", &format!(":{refname}")])
+    }
+
+    fn done(&self, repo: &Path, args: &[&str]) -> Result<(), String> {
+        match self.run(repo, args, SILENT) {
+            Ran::Silent(why) => Err(why),
+            Ran::Said(said) if said.ok => Ok(()),
+            Ran::Said(said) => Err(words(&said.err, "origin refused it")),
+        }
+    }
+
     fn named(&self, repo: &Path) -> Result<Option<String>, Fetched> {
         match self.run(repo, &["ls-remote", "--symref", "origin", "HEAD"], SILENT) {
             Ran::Silent(why) => Err(Fetched::Away(why)),

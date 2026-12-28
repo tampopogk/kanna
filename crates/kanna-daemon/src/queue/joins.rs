@@ -12,6 +12,10 @@ pub struct Lands {
     pub key: String,
 }
 
+pub fn queue_ref(task: &str) -> String {
+    format!("refs/kanna/queue/{task}")
+}
+
 pub fn valid_queue(id: &str) -> bool {
     id.len() == "queue-".len() + 8 && id.starts_with("queue-") && id["queue-".len()..].bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -129,20 +133,59 @@ impl Queue {
                 "queueJoin": join.id, "project": join.doc["project"], "task": join.task, "head": join.head, "branch": join.doc["branch"],
                 "message": join.doc["message"], "by": join.doc["by"], "name": join.doc["name"], "from": me.name, "fromKey": me.key,
             });
-            let folder = PathBuf::from(text(&join.doc, "folder"));
-            let base = origin::heard(Path::new(&join.repo)).map(|m| m.head);
-            let weak = Rc::downgrade(self);
-            let id = join.id.clone();
-            tasks.send_join(&join.peer, &join.id, args, &folder, &text(&join.doc, "branch"), base, Box::new(move |result| {
-                let Some(this) = weak.upgrade() else { return };
-                if let Err(why) = result {
-                    log!("kanna-daemon: {id} didn't join the merge queue yet: {why}");
-                    this.join_refused(&id, &why);
-                }
-                this.soon.set(true);
-            }));
+            match join.doc.get("pushedAt").is_some() || origin::main_of(Path::new(&join.repo)).is_none() {
+                true => self.send_bundle(&join, args),
+                false => self.send_pushed(join, args),
+            }
             self.retry_at(Instant::now() + Duration::from_secs(RESEND as u64));
         }
+    }
+
+    fn sent(self: &Rc<Self>, id: &str) -> Box<dyn FnOnce(Result<Value, String>)> {
+        let weak = Rc::downgrade(self);
+        let id = id.to_string();
+        Box::new(move |result| {
+            let Some(this) = weak.upgrade() else { return };
+            if let Err(why) = result {
+                log!("kanna-daemon: {id} didn't join the merge queue yet: {why}");
+                this.join_refused(&id, &why);
+            }
+            this.soon.set(true);
+        })
+    }
+
+    fn send_bundle(self: &Rc<Self>, join: &JoinRow, args: Value) {
+        let Some(tasks) = self.tasks.upgrade() else { return };
+        let folder = PathBuf::from(text(&join.doc, "folder"));
+        let base = origin::heard(Path::new(&join.repo)).map(|m| m.head);
+        tasks.send_join(&join.peer, &join.id, args, &folder, &text(&join.doc, "branch"), base, self.sent(&join.id));
+    }
+
+    fn send_pushed(self: &Rc<Self>, join: JoinRow, mut args: Value) {
+        let (remote, folder, head, refname) = (self.origins.remote(), PathBuf::from(text(&join.doc, "folder")), join.head.clone(), queue_ref(&join.task));
+        let weak = Rc::downgrade(self);
+        crate::runtime::spawn("a merge's push to origin", async move {
+            let pushing = refname.clone();
+            let pushed = crate::runtime::off_loop(move || remote.put_ref(&folder, &head, &pushing)).await;
+            let Some(this) = weak.upgrade() else { return };
+            let Ok(mut joins) = this.db.joins() else { return };
+            let Some(mut join) = joins.drain(..).find(|j| j.id == join.id) else { return };
+            patch(&mut join.doc, json!({ "pushedAt": now() }));
+            let _ = this.db.put_join(&join);
+            let Some(tasks) = this.tasks.upgrade() else { return };
+            match pushed {
+                Some(Ok(())) => {
+                    log!("kanna-daemon: {} pushed {} to origin as {refname} for the merge queue on its landing machine", join.task, short(&join.head));
+                    args["ref"] = json!(refname);
+                    tasks.send_join_ref(&join.peer, args, this.sent(&join.id));
+                }
+                failed => {
+                    let why = failed.map_or_else(|| "the push was cut short".to_string(), |r| r.err().unwrap_or_default());
+                    log!("kanna-daemon: {}'s push to origin failed, so its branch goes over the link: {why}", join.task);
+                    this.send_bundle(&join, args);
+                }
+            }
+        });
     }
 
     fn retry_at(&self, at: Instant) {
@@ -192,16 +235,51 @@ impl Queue {
             return gone(Err(KmuxError::new("bad_request", format!("\"{branch}\" isn't a branch name"))));
         }
         let inbound = format!("refs/kanna/queue-in/{task}");
+        if let Some(pushed) = string(args, "ref") {
+            if pushed != queue_ref(&task) {
+                return Err(KmuxError::new("bad_request", format!("a join's ref is {}, not \"{pushed}\"", queue_ref(&task))));
+            }
+            let (remote, path, pushed, into, args) = (self.origins.remote(), PathBuf::from(&repo), pushed.to_string(), inbound.clone(), args.clone());
+            let weak = Rc::downgrade(self);
+            crate::runtime::spawn("a merge's fetch from origin", async move {
+                let fetching = (path.clone(), pushed.clone(), into.clone());
+                let fetched = crate::runtime::off_loop(move || remote.take_ref(&fetching.0, &fetching.1, &fetching.2)).await;
+                let Some(this) = weak.upgrade() else { return };
+                match fetched {
+                    Some(Ok(())) => {
+                        let id = string(&args, "queueJoin").unwrap_or_default().to_string();
+                        if let Err(error) = this.accept_join(&repo, &args, &into) {
+                            log!("kanna-daemon: {id} couldn't join the merge queue: {}", error.message);
+                        }
+                    }
+                    failed => log!("kanna-daemon: couldn't fetch {pushed} from origin for the merge queue: {}", failed.map_or_else(|| "cut short".to_string(), |r| r.err().unwrap_or_default())),
+                }
+            });
+            return Ok(Map::from_iter([("queue".to_string(), json!(id)), ("state".to_string(), json!("fetching"))]));
+        }
         let fetched = git(Path::new(&repo), &["fetch", "--no-tags", "--quiet", &file, &format!("+refs/heads/{branch}:{inbound}")]);
         let _ = fs::remove_file(&file);
         fetched.map_err(|why| failed(format!("couldn't take {task}'s branch from its bundle: {why}")))?;
-        let at = git(Path::new(&repo), &["rev-parse", "--verify", &inbound]).map_err(failed)?;
+        self.accept_join(&repo, args, &inbound)
+    }
+
+    fn accept_join(self: &Rc<Self>, repo: &str, args: &Value, inbound: &str) -> Result<Map, KmuxError> {
+        let tasks = self.tasks()?;
+        let id = string(args, "queueJoin").unwrap_or_default().to_string();
+        let task = string(args, "task").unwrap_or_default().to_string();
+        let head = string(args, "head").unwrap_or_default().to_string();
+        let branch = string(args, "branch").unwrap_or_default().to_string();
+        let repo = repo.to_string();
+        if self.live.borrow().iter().any(|q| q.id == id) {
+            return Ok(Map::from_iter([("queue".to_string(), json!(id)), ("state".to_string(), json!("joined"))]));
+        }
+        let at = git(Path::new(&repo), &["rev-parse", "--verify", inbound]).map_err(failed)?;
         if at != head {
-            return Err(failed(format!("{task}'s bundle holds {at}, not the head {head} it was merged at")));
+            return Err(failed(format!("{task}'s branch came at {at}, not the head {head} it was merged at")));
         }
         let doc = json!({
             "message": args["message"], "by": args["by"], "branch": branch, "name": args["name"], "attempt": 1,
-            "from": args["from"], "fromKey": args["fromKey"], "joined": true, "settled": true, "inbound": inbound,
+            "from": args["from"], "fromKey": args["fromKey"], "joined": true, "settled": true, "inbound": inbound, "pushed": opt(string(args, "ref")),
         });
         let row = QueueRow { id: id.clone(), repo: repo.clone(), task: task.clone(), head: head.clone(), state: "queued".into(), queued_at: now(), ended_at: None, run: None, doc };
         self.db.put_queued(&row).map_err(failed)?;

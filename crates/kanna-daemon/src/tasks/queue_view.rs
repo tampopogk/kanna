@@ -91,6 +91,11 @@ impl Tasks {
         self.send_payload_then(peer, id, args, out, Box::new(move |_, reply| then(reply)));
     }
 
+    pub fn send_join_ref(&self, peer: &str, mut args: Value, then: Box<dyn FnOnce(Result<Value, String>)>) {
+        args["action"] = json!("queue-join");
+        self.ask_peer(peer, args, move |_, reply| then(reply));
+    }
+
     pub fn ask_cancel(&self, key: &str, queue: &str, by: &str) {
         let (queue_id, by_whom) = (queue.to_string(), by.to_string());
         self.cancels.borrow_mut().insert(queue.to_string(), by.to_string());
