@@ -182,6 +182,8 @@ e2e `merge_queue_machines`, two paired private daemons (`a` and `b`, iroh loopba
 8. With no `lands` line: a task on each machine merges on its own, into origin's main; both tabs show two groups and count two.
 9. A batch of three, two from `b` and one from `a`, with `broken` in one of `b`'s: every candidate is tested on `b`, the other two land on origin's main, and `b` gets its task back. Both tabs count three until then.
 
+**Built so far** (`scripts/e2e/machines.sh`, where `a` is `mbp` and `b` is `vm`): items 1 and 2, without the warm worktree or the checkout following; 4, with `a` stopped and restarted, and with `b` stopped before a stage placed `on b, here`, and 5. A failure is handed back to the task's machine (3) but not yet in the e2e. Still to build: the warm worktree, `queue.slots` and the warm machine first (§4), the stage's whole output, the failure's log fetched across, origin's main over the link (§8), the phone, a waiting take out kept across a restart, and items 6 to 9.
+
 Units: `cargo test -p kanna-pipe` for `lands` (parse; only in `merge-queue.kojo`; exactly one machine; not a list) and `on` lists; `-p kanna-daemon queue::` for `view` (the count is the live rows, ended rows aren't counted, a landing machine away keeps its rows marked stale) and the landing machine chosen from the kojo at origin's main (never the branch's), else the task's own machine.
 
 ## 11. Rejected

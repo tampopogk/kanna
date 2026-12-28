@@ -174,7 +174,6 @@ impl Tasks {
     pub fn placement_of(&self, on: &[String]) -> (Placed, String) {
         let me = self.this_machine();
         let peers = self.peers();
-        let now = Instant::now();
         let keys = self.machines().peers;
         let free = self.free_runner();
         let mut fallback: Option<(Placed, String)> = None;
@@ -182,7 +181,7 @@ impl Tasks {
             match place(Some(item), &me, &peers, free) {
                 Placed::Here => return (Placed::Here, item.clone()),
                 Placed::There => {
-                    let reachable = keys.iter().zip(&peers).any(|(key, peer)| admits(item, peer) && !self.is_away(&key.key, now));
+                    let reachable = keys.iter().zip(&peers).any(|(key, peer)| admits(item, peer) && !self.is_offline(&key.key));
                     if reachable {
                         return (Placed::There, item.clone());
                     }
@@ -230,7 +229,7 @@ impl Tasks {
         if git(folder, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).is_ok() {
             return Err("a merge is in progress in its worktree, which can't travel: finish the merge in a stage on this machine first".into());
         }
-        let project = identity(&offer.repo).ok_or("the repo has neither a remote nor a first commit to know it by on another machine")?;
+        let project = identity(&offer.repo).or_else(|| crate::projects::identity_off_loop(Path::new(&offer.repo))).ok_or("the repo has neither a remote nor a first commit to know it by on another machine")?;
         let id = new_id()?;
         let packed = transfer::pack(folder, &id)?;
         let mut replica = self.replica.borrow_mut();

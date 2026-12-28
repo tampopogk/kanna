@@ -1948,6 +1948,10 @@ impl Tasks {
         machines.peers.iter().all(|p| synced.get(&p.key).is_some_and(|at| *at >= woke) || away.get(&p.key).is_some_and(|a| a.last >= woke))
     }
 
+    pub(crate) fn is_offline(&self, peer: &str) -> bool {
+        self.away.borrow().contains_key(peer)
+    }
+
     fn came_back(&self, peer: &str) {
         self.away.borrow_mut().remove(peer);
     }

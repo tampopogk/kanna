@@ -936,8 +936,35 @@ print(v["live"], len(rows), " ".join("%s:%s:%s:%s" % (r["task"], r["state"], r["
   (cd "$theirs" && vmk task merge "$second" -m "taken out") >/dev/null || { echo "$me: the second merge on vm failed"; return 1; }
   second_on_mbp() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$second' order by queued_at desc limit 1"; }
   check wait_for 60 eval '[[ "$(second_on_mbp)" == testing ]]' || { echo "$me: the second entry didn't start testing on mbp: $(second_on_mbp)"; return 1; }
+  away_of() { "$1" "{\"id\":1,\"cmd\":\"queue\",\"args\":{\"action\":\"list\",\"repo\":\"$2\",\"recent\":8}}" | python3 -c 'import json, sys
+v = json.load(sys.stdin)["view"]
+print(v["live"], " ".join("%s:%s:%d" % (g["machine"], g["away"], len(g["rows"])) for g in v["groups"]))'; }
+  local port; port="$(sed -n 's/.*kanna-daemon: endpoint .* on UDP port \([0-9]*\)$/\1/p' "$out/daemon.log" | tail -1)"
+  [[ -n "$port" ]] || { echo "$me: mbp's link port isn't in its log"; return 1; }
+  stop_daemon
+  check wait_for 90 eval '[[ "$(away_of vraw "$theirs")" == "1 mbp:True:1" ]]' || { echo "$me: vm doesn't show mbp offline with its entry and count kept: $(away_of vraw "$theirs")"; return 1; }
+  KANNA_MACHINE_PORT="$port" start_daemon || { echo "$me: mbp didn't start again"; return 1; }
+  check wait_for 90 eval '[[ "$(away_of vraw "$theirs")" == "1 mbp:False:1" ]]' || { echo "$me: vm doesn't show mbp back: $(away_of vraw "$theirs")"; return 1; }
   said="$(cd "$theirs" && vmk task merge --cancel "$second" 2>&1)" || { echo "$me: take out on vm failed: $said"; return 1; }
   check wait_for 30 eval '[[ "$(second_on_mbp)" == cancelled ]]' || { echo "$me: taking it out on vm didn't take it out on mbp: $(second_on_mbp)"; tail -20 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
   check wait_for 30 eval '! vmk task list "$second" --json | grep -q "\"queue\": {"' || { echo "$me: vm's task still says it's queued"; vmk task list "$second" --json; return 1; }
   ! git -C "$bare" cat-file -e main:two.txt 2>/dev/null || { echo "$me: the entry taken out landed"; return 1; }
+
+  local lines; lines="$(($(wc -l <"$out/daemon.log")))"
+  kill "$vm_pid"; wait_for 10 eval '! kill -0 '"$vm_pid" || { echo "$me: vm's daemon didn't stop"; return 1; }
+  check wait_for 90 eval 'tail -n +"$lines" "$out/daemon.log" | grep -q "couldn.t sync the Shelf with vm"' || { echo "$me: mbp didn't see vm go"; return 1; }
+  touch "$go"
+  (cd "$repo" && kanna task new "On mbp" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
+  local own; own="$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id from tasks order by rowid limit 1")"
+  kanna task start "$own" >/dev/null 2>&1 || true
+  check wait_for 60 test -e "$repo/.kanna-worktrees/$own/test.sh" || { echo "$me: mbp's task didn't start"; return 1; }
+  (cd "$repo/.kanna-worktrees/$own" && echo mbp >mbp.txt && git add -A && git commit -qm mbp) || { echo "$me line $LINENO"; return 1; }
+  (cd "$repo" && kanna task merge "$own" -m "work on mbp") >/dev/null || { echo "$me: the merge on mbp failed"; return 1; }
+  own_state() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$own' order by queued_at desc limit 1"; }
+  check wait_for 60 eval '[[ "$(own_state)" == landed ]]' || { echo "$me: with vm offline, the stage placed on vm, here didn't run here: $(own_state)"; tail -20 "$out/daemon.log"; return 1; }
+  check grep -q "testing in $repo/" "$KANNA_STATE_DIR/tested" || { echo "$me: the test didn't run on mbp"; cat "$KANNA_STATE_DIR/tested"; return 1; }
+  check git -C "$bare" cat-file -e main:mbp.txt || { echo "$me: origin's main lacks mbp's work"; return 1; }
+  KANNA_AGENTS_HOME="$vmhome" KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >>"$out/daemon-vm.log" 2>&1 &
+  vm_pid=$!
+  check wait_for 10 test -S "$vm/kanna.sock" || { echo "$me: vm's daemon didn't start again"; return 1; }
 }

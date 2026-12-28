@@ -44,13 +44,12 @@ impl Tasks {
         let records: Vec<Record> = replica.queue_records().filter(|r| r.text("project") == Some(project.as_str())).cloned().collect();
         drop(replica);
         let machines = self.machines();
-        let now = Instant::now();
         let seen = self.project_seen(&project);
         let away = |key: &str| -> Option<Option<f64>> {
             if key == machines.me.key {
                 return None;
             }
-            self.is_away(key, now).then(|| seen.get(key).copied())
+            self.is_offline(key).then(|| seen.get(key).copied())
         };
         view(records, &machines.peers, &machines.me.key, &away)
     }
