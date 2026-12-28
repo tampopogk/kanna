@@ -386,18 +386,12 @@ impl Queue {
             }
             None => rows,
         };
-        let runs = self.runs.upgrade();
-        let rows: Vec<Value> = rows
-            .iter()
-            .map(|row| {
-                let mut value = row_value(row);
-                let terminal = row.run.as_deref().filter(|_| row.state == "testing").and_then(|run| runs.as_ref().and_then(|r| r.terminal_of(run)));
-                value["terminal"] = opt(terminal.as_deref());
-                value["offOrigin"] = json!(self.off_origin(row));
-                value
-            })
-            .collect();
-        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref()))), ("origins".to_string(), Value::Array(self.origins_value(repo.as_deref())))]))
+        let rows: Vec<Value> = rows.iter().map(|row| self.row_shown(row)).collect();
+        let view = match (repo.as_deref(), self.tasks.upgrade()) {
+            (Some(repo), Some(tasks)) => tasks.queue_view(&repo.to_string_lossy()),
+            _ => Value::Null,
+        };
+        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref()))), ("origins".to_string(), Value::Array(self.origins_value(repo.as_deref()))), ("view".to_string(), view)]))
     }
 
     fn log(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -526,8 +520,17 @@ impl Queue {
         }
         drop(live);
         if let Some(tasks) = self.tasks.upgrade() {
+            tasks.publish_queue_row(&row.repo, &self.row_shown(row));
             tasks.queue_moved();
         }
+    }
+
+    fn row_shown(&self, row: &QueueRow) -> Value {
+        let mut value = row_value(row);
+        let terminal = row.run.as_deref().filter(|_| row.state == "testing").and_then(|run| self.runs.upgrade().and_then(|r| r.terminal_of(run)));
+        value["terminal"] = opt(terminal.as_deref());
+        value["offOrigin"] = json!(self.off_origin(row));
+        value
     }
 
     pub fn tick(self: &Rc<Self>) -> Option<Instant> {

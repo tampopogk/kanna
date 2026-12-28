@@ -1,6 +1,22 @@
 import AppKit
 import KannaWindows
 
+struct QueueAway: Equatable {
+    let machine: String
+    let since: Double?
+
+    init?(_ group: JSON) {
+        guard group["away"]?.bool == true, let machine = group["machine"]?.string else { return nil }
+        self.machine = machine
+        since = group["since"]?.number
+    }
+
+    var said: String {
+        let when = since.map { Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened) }.map { " since \($0)" } ?? ""
+        return "\(machine), where this queue lands, is offline\(when). This is the queue as it last said."
+    }
+}
+
 struct QueueEntry: Equatable {
     let id: String
     let task: String
@@ -37,6 +53,8 @@ struct QueueEntry: Equatable {
     let refused: Bool
     let offOrigin: Bool
     let join: Bool
+    var machine: String?
+    var lands: String?
     var after: String?
 
     init(_ json: JSON) {
@@ -76,6 +94,13 @@ struct QueueEntry: Equatable {
         refused = needs != nil && doc?["refused"]?.bool == true
         offOrigin = json["offOrigin"]?.bool == true
         join = doc?["join"]?.bool == true
+        lands = json["lands"]?.string
+    }
+
+    init(_ json: JSON, on group: JSON) {
+        self.init(json)
+        machine = group["here"]?.bool == true ? nil : group["machine"]?.string
+        lands = group["machine"]?.string ?? lands
     }
 
     static let offOriginSaid = "not on origin yet"
@@ -344,9 +369,12 @@ final class MergeQueuePage: NSView {
         return line.convert(center, to: nil)
     }
 
-    func show(_ entries: [QueueEntry]?, batch: QueueBatch? = nil, origin: QueueOrigin? = nil) {
+    private(set) var away: QueueAway?
+
+    func show(_ entries: [QueueEntry]?, batch: QueueBatch? = nil, origin: QueueOrigin? = nil, away: QueueAway? = nil) {
         self.batch = batch
         self.origin = origin
+        self.away = away
         var entries = entries
         if var list = entries {
             var before: String?
@@ -426,7 +454,14 @@ final class MergeQueuePage: NSView {
         let batch = self.batch.flatMap { batch in live.contains { $0.batch == batch.id } ? batch : nil }
         let inside = live.filter { $0.batch != nil && $0.batch == batch?.id }, waiting = live.filter { $0.batch == nil || $0.batch != batch?.id }
         let count = batch == nil ? "\(live.count) in line" : "\(inside.count) in a batch" + (waiting.isEmpty ? "" : ", \(waiting.count) waiting")
-        y = header("Merging", detail: "into \(main)\(at)", count: live.isEmpty ? "" : count, y: y, left: left, width: width)
+        let place = live.first?.machine.map { " on \($0)" } ?? ""
+        y = header("Merging", detail: "into \(main)\(at)\(place)", count: live.isEmpty ? "" : count, y: y, left: left, width: width)
+        if let away {
+            let note = label(away.said, color: .systemOrange)
+            note.frame.origin = NSPoint(x: left, y: y)
+            fixtures.append(("away", note))
+            y += note.frame.height + 8
+        }
         if let origin {
             let line = QueueOriginView(origin: origin, width: width + 2)
             line.onRetry = { [weak self] in self?.onRetry?() }

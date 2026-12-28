@@ -30,6 +30,7 @@ mod merging;
 mod moving;
 mod phone;
 mod planner_moving;
+mod queue_view;
 pub(crate) use phone::tail;
 mod workers;
 

@@ -749,6 +749,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let docked = window["dock"]?["pane"]?.string
             let lead = window["lead"]?["pane"]?.string
             controller.projectRoot = physical.desk(id).flatMap(deskProject)
+            if queueTimer == nil, controller.projectRoot != nil { loadQueue(controller) }
             let mine = controller.projectRoot.map { root in tasks.filter { sameProject(projectRoot($0.id), root) } } ?? tasks
             controller.deskTasks = mine
             controller.active = docked == nil ? window["active"]?.string : nil
