@@ -880,3 +880,62 @@ print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if n
     snap d1 "machine_picked_docs-$route" >/dev/null
   done
 }
+
+scenario merge_queue_machines M4
+merge_queue_machines() {
+  local me=merge_queue_machines vm vm_pid
+  local fake="$KANNA_STATE_DIR/agents" vmhome="$KANNA_STATE_DIR/vm-home" bare="$KANNA_STATE_DIR/origin.git" seed="$KANNA_STATE_DIR/seed" go="$KANNA_STATE_DIR/go"
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/q" theirs="$vmhome/.kanna-v4/repos/local/q"
+  mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  mkdir -p "$vmhome/.kanna-v4" && printf '{"version": 1, "shelf": {"runners": 2}}\n' >"$vmhome/.kanna-v4/config.json"
+  git init -q --bare -b main "$bare" && mkdir -p "$seed/.kanna/pipelines" && git -C "$seed" init -q -b main || { echo "$me line $LINENO"; return 1; }
+  git -C "$seed" config user.email e@e && git -C "$seed" config user.name e
+  printf 'target/\n.kanna/tmp/\n' >"$seed/.gitignore"
+  printf '{"version": 1, "tasks": {"timeout": 5}}\n' >"$seed/.kanna/config.json"
+  printf 'echo "testing in $(pwd)"\nuntil [ -e "%s" ]; do sleep 0.2; done\necho "test result: ok."\n' "$go" >"$seed/test.sh"
+  printf 'lands = on mbp\nmerge = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"\ntest = run sh test.sh label "testing"\nmerge -[pass]-> test\ntest -[pass]-> done\n' >"$seed/.kanna/pipelines/merge-queue.kojo"
+  git -C "$seed" add -A && git -C "$seed" commit -qm first && git -C "$seed" push -q "$bare" main || { echo "$me line $LINENO"; return 1; }
+  local r
+  for r in "$repo" "$theirs"; do
+    mkdir -p "$(dirname "$r")" && git clone -q "$bare" "$r" && git -C "$r" config user.email e@e && git -C "$r" config user.name e && git -C "$r" remote set-head origin main || { echo "$me line $LINENO"; return 1; }
+  done
+  repo="$(cd "$repo" && pwd -P)"; theirs="$(cd "$theirs" && pwd -P)"
+  machine_paired_vm "$me" "$vmhome" || return 1
+  (cd "$theirs" && vmk task new "From vm" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
+  local task; task="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks order by rowid limit 1")"
+  vmk task start "$task" >/dev/null 2>&1 || true
+  local worktree="$theirs/.kanna-worktrees/$task"
+  check wait_for 60 test -e "$worktree/test.sh" || { echo "$me: vm's task didn't start"; tail -20 "$out/daemon-vm.log"; return 1; }
+  (cd "$worktree" && echo vm >vm.txt && git add -A && git commit -qm "from vm") || { echo "$me line $LINENO"; return 1; }
+  local said; said="$(cd "$theirs" && vmk task merge "$task" -m "work from vm" 2>&1)" || { echo "$me: kanna task merge on vm failed: $said"; return 1; }
+  [[ "$said" == *"joins the merge queue on mbp"* ]] || { echo "$me: vm's merge didn't join mbp's queue: $said"; return 1; }
+  state_on_mbp() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$task' order by queued_at desc limit 1"; }
+  check wait_for 60 eval '[[ "$(state_on_mbp)" == testing ]]' || { echo "$me: the entry didn't reach mbp's queue and start testing: $(state_on_mbp)"; tail -30 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+  view_of() { "$1" "{\"id\":1,\"cmd\":\"queue\",\"args\":{\"action\":\"list\",\"repo\":\"$2\",\"recent\":8}}" | python3 -c 'import json, sys
+v = json.load(sys.stdin)["view"]
+rows = [r for g in v["groups"] for r in g["rows"]]
+print(v["live"], len(rows), " ".join("%s:%s:%s:%s" % (r["task"], r["state"], r["lands"], r["from"]) for r in rows))'; }
+  local expected="1 1 $task:testing:mbp:vm"
+  check wait_for 20 eval '[[ "$(view_of raw "$repo")" == "$expected" && "$(view_of vraw "$theirs")" == "$expected" ]]' || { echo "$me: the two machines don't show the same entry and count: mbp: $(view_of raw "$repo") · vm: $(view_of vraw "$theirs")"; return 1; }
+  touch "$go"
+  check wait_for 60 eval '[[ "$(state_on_mbp)" == landed ]]' || { echo "$me: vm's task didn't land on mbp: $(state_on_mbp)"; tail -30 "$out/daemon.log"; return 1; }
+  check git -C "$bare" cat-file -e main:vm.txt || { echo "$me: origin's main lacks vm's work"; git -C "$bare" log --oneline main; return 1; }
+  [[ "$(git -C "$bare" log -1 --format=%s main)" == "Merge branch '$task': work from vm" ]] || { echo "$me: the merge commit's message: $(git -C "$bare" log -1 --format=%s main)"; return 1; }
+  check wait_for 30 eval 'vmk task list "$task" --include-done | grep -q "is done"' || { echo "$me: vm's task isn't Done after landing on mbp"; vmk task list "$task" --include-done; tail -20 "$out/daemon-vm.log"; return 1; }
+  check wait_for 20 eval '[[ "$(view_of raw "$repo")" == "0 0 " && "$(view_of vraw "$theirs")" == "0 0 " ]]' || { echo "$me: the landed entry is still counted: mbp: $(view_of raw "$repo") · vm: $(view_of vraw "$theirs")"; return 1; }
+
+  rm "$go"
+  (cd "$theirs" && vmk task new "Taken out" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
+  local second; second="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks where id != '$task' order by rowid limit 1")"
+  vmk task start "$second" >/dev/null 2>&1 || true
+  check wait_for 60 test -e "$theirs/.kanna-worktrees/$second/test.sh" || { echo "$me: vm's second task didn't start"; return 1; }
+  (cd "$theirs/.kanna-worktrees/$second" && echo two >two.txt && git add -A && git commit -qm two) || { echo "$me line $LINENO"; return 1; }
+  (cd "$theirs" && vmk task merge "$second" -m "taken out") >/dev/null || { echo "$me: the second merge on vm failed"; return 1; }
+  second_on_mbp() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$second' order by queued_at desc limit 1"; }
+  check wait_for 60 eval '[[ "$(second_on_mbp)" == testing ]]' || { echo "$me: the second entry didn't start testing on mbp: $(second_on_mbp)"; return 1; }
+  said="$(cd "$theirs" && vmk task merge --cancel "$second" 2>&1)" || { echo "$me: take out on vm failed: $said"; return 1; }
+  check wait_for 30 eval '[[ "$(second_on_mbp)" == cancelled ]]' || { echo "$me: taking it out on vm didn't take it out on mbp: $(second_on_mbp)"; tail -20 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+  check wait_for 30 eval '! vmk task list "$second" --json | grep -q "\"queue\": {"' || { echo "$me: vm's task still says it's queued"; vmk task list "$second" --json; return 1; }
+  ! git -C "$bare" cat-file -e main:two.txt 2>/dev/null || { echo "$me: the entry taken out landed"; return 1; }
+}

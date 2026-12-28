@@ -171,10 +171,6 @@ impl Tasks {
         self.busy_runners(&core) + self.hosted_workers() < machine_runners(&my_config())
     }
 
-    pub fn placement(&self, on: Option<&str>) -> Placed {
-        place(on, &self.this_machine(), &self.peers(), self.free_runner())
-    }
-
     pub fn placement_of(&self, on: &[String]) -> (Placed, String) {
         let me = self.this_machine();
         let peers = self.peers();
@@ -362,6 +358,10 @@ impl Tasks {
         let epoch = Replica::authority(&self.db, &saved.id, birth).ok().flatten().map_or(0, |a| a.epoch);
         let args = json!({ "worker": saved.id, "birth": birth, "epoch": epoch, "project": saved.doc["project"], "branch": saved.doc["branch"], "pre": saved.doc["pre"], "wip": saved.doc["wip"] });
         self.send_payload(&saved.peer, &saved.id, args, path, Asked::WorkSent(saved.id.clone()));
+    }
+
+    pub(super) fn send_payload_then(&self, peer: &str, id: &str, args: Value, path: PathBuf, then: planner_moving::PeerThen) {
+        self.send_payload(peer, id, args, path, Asked::Then(then));
     }
 
     fn send_payload(&self, peer: &str, id: &str, args: Value, path: PathBuf, asked: Asked) {

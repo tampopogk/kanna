@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod batch;
+mod joins;
 mod origins;
 mod settle;
 
@@ -231,6 +232,21 @@ impl Queue {
                 this.ask_settle(run);
             }
         }));
+        if let Some(tasks) = self.tasks.upgrade() {
+            let hooked = Rc::downgrade(self);
+            *tasks.queue_hook.borrow_mut() = Some(Rc::new(move |action, args| {
+                let Some(this) = hooked.upgrade() else { return Err(KmuxError::new("app_gone", "the daemon is stopping")) };
+                match action {
+                    "join" => this.take_join(args),
+                    "take-out" => this.cancel_entry(string(args, "queue").unwrap_or_default(), string(args, "by").unwrap_or("another machine")),
+                    "records" => {
+                        this.records_moved();
+                        Ok(Map::new())
+                    }
+                    _ => Err(KmuxError::new("bad_request", format!("no queue action {action}"))),
+                }
+            }));
+        }
         let this = Rc::downgrade(self);
         core.add_command(
             "queue",
@@ -305,6 +321,9 @@ impl Queue {
         let name = entry.name.clone().unwrap_or_else(|| short.clone());
         let message = string(args, "message").map(str::trim).filter(|m| !m.is_empty()).map_or_else(|| format!("Merge branch '{branch}': {name}"), |m| if m.starts_with("Merge ") { m.to_string() } else { format!("Merge branch '{branch}': {m}") });
         let by = string(args, "by").unwrap_or("user").to_string();
+        if let Some(lands) = self.lands_elsewhere(&repo)? {
+            return self.join_out(candidate, lands, head, json!({ "message": message, "by": by, "branch": branch, "name": name, "attempt": 1 }), &main);
+        }
         let id = self.db.new_queue_id().map_err(failed)?;
         let row = QueueRow { id: id.clone(), repo: entry.repo.clone(), task: entry.id.clone(), head: head.clone(), state: "queued".into(), queued_at: now(), ended_at: None, run: None, doc: json!({ "message": message, "by": by, "branch": branch, "name": name, "attempt": 1 }) };
         self.db.put_queued(&row).map_err(failed)?;
@@ -332,6 +351,10 @@ impl Queue {
         let tasks = self.tasks()?;
         let reference = self.task_named(args)?;
         let id = tasks.resolve(&reference)?.ok_or_else(|| KmuxError::new("not_found", format!("no task {reference}")))?;
+        let elsewhere = tasks.entry(&id).and_then(|e| e.queued).filter(|queue| !self.live.borrow().iter().any(|q| q.id == *queue));
+        if let Some(queue) = elsewhere {
+            return self.cancel_elsewhere(&id, &queue, string(args, "by").unwrap_or("user"));
+        }
         let row = self.live.borrow().iter().find(|q| q.task == id && !origins::is_join(q)).cloned().ok_or_else(|| KmuxError::new("not_queued", format!("{} isn't in the merge queue", tasks.short_of(&id))))?;
         let by = string(args, "by").unwrap_or("user").to_string();
         self.take_out(&row.id, &by);
@@ -509,6 +532,11 @@ impl Queue {
         if let Err(error) = self.db.put_queued(row) {
             log!("kanna-daemon: couldn't save {} in kanna.db: {error}", row.id);
         }
+        if joins::joined(row) && !LIVE.contains(&row.state.as_str()) {
+            if let Some(inbound) = string(&row.doc, "inbound") {
+                let _ = git(Path::new(&row.repo), &["update-ref", "-d", inbound]);
+            }
+        }
         let mut live = self.live.borrow_mut();
         match LIVE.contains(&row.state.as_str()) {
             true => {
@@ -546,6 +574,11 @@ impl Queue {
     }
 
     fn step(self: &Rc<Self>) {
+        self.move_to_landing();
+        self.step_joins();
+        if let Some(tasks) = self.tasks.upgrade() {
+            tasks.resend_cancels();
+        }
         self.step_origins();
         let rows = self.live.borrow().clone();
         let mut repos: Vec<String> = vec![];
@@ -903,7 +936,7 @@ impl Queue {
             }
         }
         self.release_worker(row, true);
-        if let Some(tasks) = self.tasks.upgrade().filter(|_| !origins::is_join(row)) {
+        if let Some(tasks) = self.tasks.upgrade().filter(|_| !origins::is_join(row) && !joins::joined(row)) {
             tasks.landed(&row.task);
         }
         self.soon.set(true);
@@ -981,6 +1014,11 @@ impl Queue {
         }
         let verdict = result.and_then(|r| r["verdict"].as_str());
         let failure = json!({ "why": why, "queue": queue, "run": opt(row.run.as_deref()), "log": opt(kept.as_deref()), "at": num(now()), "verdict": opt(verdict), "note": opt(note) });
+        if joins::joined(&row) {
+            patch(&mut row.doc, json!({ "failure": failure, "said": said }));
+            self.save(&row);
+            return self.soon.set(true);
+        }
         if let Some(tasks) = self.tasks.upgrade() {
             tasks.merge_failed(&row.task, queue, failure, &said);
         }

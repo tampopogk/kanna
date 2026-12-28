@@ -31,6 +31,7 @@ mod moving;
 mod phone;
 mod planner_moving;
 mod queue_view;
+pub use merging::Candidate as MergeCandidate;
 pub(crate) use phone::tail;
 mod workers;
 
@@ -1162,6 +1163,8 @@ pub struct Tasks {
     pub payload: RefCell<Option<Box<dyn Fn(String, String, Value, PathBuf, u64)>>>,
     pub cloud: RefCell<Option<Rc<crate::cloud::Link>>>,
     asked: RefCell<HashMap<u64, Asked>>,
+    pub queue_hook: RefCell<Option<Rc<dyn Fn(&str, &Value) -> Result<Map, KmuxError>>>>,
+    cancels: RefCell<HashMap<String, String>>,
     away: RefCell<HashMap<String, Away>>,
     refused: RefCell<HashMap<String, Instant>>,
     syncing: RefCell<HashSet<String>>,
@@ -1374,6 +1377,8 @@ impl Tasks {
             payload: RefCell::default(),
             cloud: RefCell::default(),
             asked: RefCell::default(),
+            queue_hook: RefCell::default(),
+            cancels: RefCell::default(),
             away: RefCell::default(),
             refused: RefCell::default(),
             syncing: RefCell::default(),
@@ -2054,6 +2059,7 @@ impl Tasks {
         self.worker_changed();
         self.refresh();
         self.refill();
+        let _ = self.queue_hooked("records", &Value::Null);
     }
 
     /// Takes into this machine's waiting tasks the edits other machines made to them later than its own.
@@ -2182,6 +2188,10 @@ impl Tasks {
         match string(args, "action") {
             Some("transfer" | "planner-ask" | "planner-go" | "planner-drop" | "planner-back" | "planner-message") if args.get("planner").is_some() || string(args, "action") != Some("transfer") => self.planner_from(peer, args, responder),
             Some("transfer") if args.get("worker").is_some() => self.take_worker(peer, args, responder),
+            Some("transfer") if args.get("queueJoin").is_some() => {
+                self.came_back(peer);
+                responder.reply(self.queue_hooked("join", args));
+            }
             Some("transfer") => self.take_transfer(peer, args, responder),
             _ => responder.reply(self.replica_from(peer, args)),
         }
@@ -2206,6 +2216,7 @@ impl Tasks {
                 Ok(Map::new())
             }
             "send" => self.vouched_send(peer, args),
+            "queue-take-out" => self.queue_hooked("take-out", args),
             "ask" if task.starts_with(replica::WORKER) => self.grant_worker(peer, task, birth, args),
             "ask" => self.grant_to(peer, task, birth),
             "grant" => match self.take_grant(peer, task, birth, args["epoch"].as_i64().unwrap_or(0)) {

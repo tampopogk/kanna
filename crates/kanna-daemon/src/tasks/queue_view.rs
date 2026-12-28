@@ -1,5 +1,5 @@
 use super::*;
-use crate::replica::{Record, QUEUE};
+use crate::replica::Record;
 
 pub const QUEUE_BIRTH: &str = "queue";
 pub const RECENT: usize = 8;
@@ -30,6 +30,14 @@ impl Tasks {
         self.sync_at.set(Instant::now());
     }
 
+    pub fn queue_row_moved(&self, queue: &str, lands: &str, key: &str) {
+        let written = self.replica.borrow_mut().write(&self.db, queue, QUEUE_BIRTH, &[("lands", json!(lands)), ("landsKey", json!(key)), ("state", json!("queued")), ("run", Value::Null), ("terminal", Value::Null)]);
+        if let Err(error) = written {
+            log!("kanna-daemon: couldn't keep {queue} as moving to {lands}: {error}");
+        }
+        self.sync_at.set(Instant::now());
+    }
+
     pub fn queue_view(&self, repo: &str) -> Value {
         let Some(project) = identity(repo) else { return view(vec![], &[], "", &|_| None) };
         let replica = self.replica.borrow();
@@ -45,6 +53,76 @@ impl Tasks {
             self.is_away(key, now).then(|| seen.get(key).copied())
         };
         view(records, &machines.peers, &machines.me.key, &away)
+    }
+
+    pub(crate) fn queue_hooked(&self, action: &str, args: &Value) -> Result<Map, KmuxError> {
+        let hook = self.queue_hook.borrow().clone();
+        match hook {
+            Some(hook) => hook(action, args),
+            None => Err(KmuxError::new("no_queue", "this daemon's merge queue isn't open yet")),
+        }
+    }
+
+    pub fn project_of(&self, repo: &str) -> Option<String> {
+        identity(repo)
+    }
+
+    pub fn clone_here(&self, project: &str) -> Option<String> {
+        self.clone_of(project).or_else(|| self.clones().into_iter().find(|repo| crate::projects::identity_off_loop(Path::new(repo)).as_deref() == Some(project)))
+    }
+
+    pub fn queue_record(&self, queue: &str) -> Option<Value> {
+        self.replica.borrow().record(queue, QUEUE_BIRTH).map(Record::to_value)
+    }
+
+    pub fn queue_record_from(&self, queue: &str, peer: &str) -> bool {
+        self.replica.borrow().record(queue, QUEUE_BIRTH).and_then(|r| r.written("state")).is_some_and(|at| at.device == peer)
+    }
+
+    pub fn queued_tasks(&self) -> Vec<(String, String)> {
+        self.entries.borrow().iter().filter_map(|e| Some((e.id.clone(), e.queued.clone()?))).collect()
+    }
+
+    pub fn send_join(&self, peer: &str, id: &str, args: Value, folder: &Path, branch: &str, base: Option<String>, then: Box<dyn FnOnce(Result<Value, String>)>) {
+        let out = crate::transfer::outbox(&self.state).join(format!("{id}.bin"));
+        let made = fs::create_dir_all(crate::transfer::outbox(&self.state)).map_err(|e| e.to_string()).and_then(|_| crate::transfer::bundle(folder, branch, &base.into_iter().collect::<Vec<_>>(), &out));
+        if let Err(why) = made {
+            return then(Err(format!("its branch couldn't be bundled: {why}")));
+        }
+        self.send_payload_then(peer, id, args, out, Box::new(move |_, reply| then(reply)));
+    }
+
+    pub fn ask_cancel(&self, key: &str, queue: &str, by: &str) {
+        let (queue_id, by_whom) = (queue.to_string(), by.to_string());
+        self.cancels.borrow_mut().insert(queue.to_string(), by.to_string());
+        self.ask_peer(key, json!({ "action": "queue-take-out", "queue": queue, "by": by }), move |tasks, reply| {
+            match reply {
+                Ok(_) => {
+                    tasks.cancels.borrow_mut().remove(&queue_id);
+                }
+                Err(why) => log!("kanna-daemon: couldn't take {queue_id} out for {by_whom} yet: {why}"),
+            }
+        });
+    }
+
+    pub fn ask_cancel_later(&self, queue: &str, by: &str) {
+        self.cancels.borrow_mut().insert(queue.to_string(), by.to_string());
+    }
+
+    pub fn resend_cancels(&self) {
+        let now = Instant::now();
+        let waiting: Vec<(String, String)> = self.cancels.borrow().iter().map(|(q, b)| (q.clone(), b.clone())).collect();
+        for (queue, by) in waiting {
+            let Some(record) = self.queue_record(&queue) else { continue };
+            if !matches!(record["state"].as_str(), Some("queued" | "testing")) {
+                self.cancels.borrow_mut().remove(&queue);
+                continue;
+            }
+            let key = record["landsKey"].as_str().unwrap_or_default().to_string();
+            if !self.is_away(&key, now) {
+                self.ask_cancel(&key, &queue, &by);
+            }
+        }
     }
 
     fn project_seen(&self, project: &str) -> HashMap<String, f64> {

@@ -1239,7 +1239,8 @@ impl Runs {
     }
 
     fn checked(&self, text: &str, shown: &str, prompts: &BTreeMap<String, String>, name: &str) -> Result<Pipeline, KmuxError> {
-        let (machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
+        let (mut machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
+        machines.extend(self.tasks.upgrade().map(|tasks| tasks.machines().me.name).filter(|me| !me.is_empty()));
         let holders = self.tasks.upgrade().map(|tasks| tasks.holders()).unwrap_or_default();
         let context = Context { prompts: prompts.clone(), machine: Some(self.host.clone()), machines, roles, name: Some(name.to_string()), holders, ..Context::default() };
         let pipeline = kanna_pipe::parse(text).map_err(|errors| KmuxError::new("invalid", errors.iter().map(|e| e.at(shown)).collect::<Vec<_>>().join("\n")))?;
@@ -3631,8 +3632,10 @@ impl Runs {
                 prompts.entry(name).or_insert(text);
             }
         }
-        let (machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
-        Context { prompts, machine: Some(self.host.clone()), machines, roles, ..Context::default() }
+        let (mut machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
+        machines.extend(self.tasks.upgrade().map(|tasks| tasks.machines().me.name).filter(|me| !me.is_empty()));
+        let holders = self.tasks.upgrade().map(|tasks| tasks.holders()).unwrap_or_default();
+        Context { prompts, machine: Some(self.host.clone()), machines, roles, holders, ..Context::default() }
     }
 
     fn adopt(&self, id: &str, by: &str, revision: kanna_pipe::Revision, context: &Context, more: Value) -> Result<(i64, String), String> {
