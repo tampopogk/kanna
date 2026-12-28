@@ -245,3 +245,65 @@ fn each_entry_takes_no_placement_attempts_or_guard_and_settle_only_by_halves() {
     only(&BATCH.replace("fix = claude prompt fix verdict each entry", "fix = claude prompt fix verdict each entry x3 by test"), Rule::Syntax, "t.kojo:3: `each entry` doesn't go with xN or guard");
     only(&BATCH.replace("settle by halves", "settle by thirds"), Rule::Syntax, "t.kojo:6: `settle` narrows a failed batch `by halves`, or with no word after it only as its judge says");
 }
+
+fn queue(text: &str, holders: &[(&str, &[&str])]) -> Vec<(String, Rule)> {
+    let mut context = context();
+    context.name = Some("merge-queue".into());
+    for (role, machines) in holders {
+        context.roles.push(role.to_string());
+        context.holders.insert(role.to_string(), machines.iter().map(|m| m.to_string()).collect());
+    }
+    match load(text, &context) {
+        Ok(_) => vec![],
+        Err(errors) => errors.iter().map(|e| (e.at("t.kojo"), e.rule)).collect(),
+    }
+}
+
+#[test]
+fn lands_names_one_machine_by_name_or_by_a_role_one_machine_declares() {
+    let pipeline = load(&format!("lands = on mini\n{BATCH}"), &Context { name: Some("merge-queue".into()), ..context() }).unwrap();
+    assert_eq!(pipeline.lands.as_ref().map(|l| (l.on.as_str(), l.line)), Some(("mini", 1)));
+    assert_eq!(queue(&format!("lands = on mbp\n{BATCH}"), &[]), vec![]);
+    assert_eq!(queue(&format!("lands = on release\n{BATCH}"), &[("release", &["mini"])]), vec![]);
+    assert_eq!(queue(&format!("lands = on release\n{BATCH}"), &[("release", &["mini", "mbp"])]), vec![("t.kojo:1: lands on release: mini, mbp all declare it, and one machine lands the queue".to_string(), Rule::Lands)]);
+    assert_eq!(queue(&format!("lands = on studio\n{BATCH}"), &[]), vec![("t.kojo:1: no such machine 'studio': lands takes one of your machines, or a role one of them declares".to_string(), Rule::Lands)]);
+    assert!(load(&BATCH.replace("batch = 8", ""), &context()).is_err());
+}
+
+#[test]
+fn lands_is_one_machine_given_once_and_only_in_the_merge_queue() {
+    for (bad, message) in [
+        ("lands = on mini, mbp", "lands takes one machine, since one machine merges and pushes: got the list 'mini, mbp'"),
+        ("lands = on any", "lands takes a machine's name or a role one machine declares, not any: the queue lands on the same machine every time"),
+        ("lands = on here", "lands takes a machine's name or a role one machine declares, not here: the queue lands on the same machine every time"),
+        ("lands = mini", "expected `lands = on MACHINE`, the machine that lands the queue's entries on origin's main, got 'mini'"),
+        ("lands = on", "expected `lands = on MACHINE`, the machine that lands the queue's entries on origin's main, got 'on'"),
+    ] {
+        assert_eq!(queue(&format!("{bad}\n{BATCH}"), &[]), vec![(format!("t.kojo:1: {message}"), Rule::Syntax)], "{bad}");
+    }
+    assert_eq!(queue(&format!("lands = on mini\nlands = on mbp\n{BATCH}"), &[]), vec![("t.kojo:2: lands is given twice (first on line 1)".to_string(), Rule::Syntax)]);
+    let mut feature = context();
+    feature.name = Some("feature".into());
+    let found: Vec<(String, Rule)> = load("lands = on mini\nb = claude\n", &feature).unwrap_err().iter().map(|e| (e.at("t.kojo"), e.rule)).collect();
+    assert_eq!(found, vec![("t.kojo:1: lands is for merge-queue.kojo only: it says which machine lands the merge queue's entries".to_string(), Rule::Lands)]);
+}
+
+#[test]
+fn on_takes_a_list_in_order_of_preference() {
+    let pipeline = load("test = run make test on mini, e2e, here within 2h label \"testing\"\n", &context()).unwrap();
+    let test = &pipeline.stages[0];
+    assert_eq!(test.on, vec!["mini", "e2e", "here"]);
+    assert_eq!(test.within, Some(std::time::Duration::from_secs(7200)));
+    assert_eq!(test.kind, kanna_pipe::Kind::Run { command: "make test".into() });
+    assert_eq!(test.placement(), "mini, e2e, here");
+    assert_eq!(load("b = claude on mini,here verdict\n", &context()).unwrap().stages[0].on, vec!["mini", "here"]);
+    assert_eq!(load("q = ask \"Ship?\" on e2e, here\n", &context()).unwrap().stages[0].on, vec!["e2e", "here"]);
+    only("test = run make test on mini, nowhere\n", Rule::Placement, "t.kojo:1: no such machine 'nowhere': use here, any, or one of your machines or roles");
+    only("test = run make test on mini, mini\n", Rule::Syntax, "t.kojo:1: on names 'mini' twice");
+    assert_eq!(load("test = run echo a, b\n", &context()).unwrap().stages[0].kind, kanna_pipe::Kind::Run { command: "echo a, b".into() });
+}
+
+#[test]
+fn settle_takes_no_placement() {
+    only(&BATCH.replace("settle by halves", "settle by halves on mini"), Rule::Batch, "t.kojo:6: 'settle' lands the candidate where the queue lands, so it takes no `on`");
+}

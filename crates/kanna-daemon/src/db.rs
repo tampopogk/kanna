@@ -420,6 +420,17 @@ const MIGRATIONS: &[Step] = &[Step::Sql("
         direct integer not null,
         primary key (day, peer, kind)
     );
+"), Step::Sql("
+    create table queue_joins (
+        id text primary key,
+        repo text not null,
+        task text not null,
+        peer text not null,
+        head text not null,
+        state text not null check (state in ('waiting', 'sent', 'joined', 'cancelled')),
+        at real not null,
+        doc text not null default '{}' check (json_valid(doc))
+    );
 ")];
 
 const TERMINAL_COUNTERS: &str = "terminal_counters";
@@ -1683,6 +1694,18 @@ impl Db {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct JoinRow {
+    pub id: String,
+    pub repo: String,
+    pub task: String,
+    pub peer: String,
+    pub head: String,
+    pub state: String,
+    pub at: f64,
+    pub doc: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct QueueRow {
     pub id: String,
     pub repo: String,
@@ -1819,6 +1842,22 @@ impl Db {
                 params![row.id, row.repo, row.task, row.head, row.state, row.queued_at, row.ended_at, row.run, row.doc.to_string()],
             )
             .map(|_| ())
+    }
+
+    pub fn put_join(&self, join: &JoinRow) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "insert into queue_joins (id, repo, task, peer, head, state, at, doc) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 on conflict (id) do update set peer = excluded.peer, state = excluded.state, doc = excluded.doc",
+                params![join.id, join.repo, join.task, join.peer, join.head, join.state, join.at, join.doc.to_string()],
+            )
+            .map(|_| ())
+    }
+
+    pub fn joins(&self) -> rusqlite::Result<Vec<JoinRow>> {
+        let mut statement = self.conn.prepare("select id, repo, task, peer, head, state, at, doc from queue_joins where state in ('waiting', 'sent') order by at, id")?;
+        let rows = statement.query_map([], |r| Ok(JoinRow { id: r.get(0)?, repo: r.get(1)?, task: r.get(2)?, peer: r.get(3)?, head: r.get(4)?, state: r.get(5)?, at: r.get(6)?, doc: doc_of(r.get(7)?) }))?;
+        rows.collect()
     }
 
     pub fn queued(&self, live: bool) -> rusqlite::Result<Vec<QueueRow>> {

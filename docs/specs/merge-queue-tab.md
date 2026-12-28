@@ -19,8 +19,8 @@
 ## 1. The tab
 
 - **Fixed tab:** Merge queue comes after Schedules, with no close button, in Next and Previous Tab's order. Only the Desk view has it.
-- **Count:** the tab's title counts the entries in line, whichever tab shows.
-- **Repo:** the queue shown is the repo's that the window's Desk is on.
+- **Count:** the tab's title counts the entries in line, whichever tab shows. Proposed: it is the number of live rows in the same `queue list` reply the rows come from, so the two can't disagree ([merge queue across machines §6](merge-queue-machines.md#6-one-queue-on-every-surface)).
+- **Repo:** the queue shown is the repo's that the window's Desk is on. Proposed: it is the project's one queue, whichever machine it lands on, with the landing machine in the header and each entry's machine and its running stage's on its row; with the landing machine offline, the rows as it last said, dimmed, under why ([merge queue across machines §7](merge-queue-machines.md#7-offline-wait-dont-fail)).
 - **Merging:** the entries in queue order. The running one says the running stage's label from its pipeline (`testing`, `judging a failure`; its name without one), the merge it's on and how long it has run. A waiting one says which entry it'll be tested on top of. A `landing` one that waits says why.
 - **Needs you:** an entry whose run is paused says `needs you` and why, and has Resume beside Take out ([merge queue §4.1](merge-queue.md#41-an-entry-that-needs-you)). Resume runs `kanna run resume` on its run.
 - **Take out:** runs `kanna task merge --cancel` on that entry's task.
@@ -98,7 +98,7 @@ flowchart LR
 ```
 
 - **Entries:** `MergeQueuePage.swift` asks the daemon for the repo's queue ([merge queue §6](merge-queue.md#6-how-its-built)) when the tab is shown, when the Shelf changes, and every 2 seconds while the tab shows.
-- **Count:** from the task list's queued tasks, so it's right while another tab shows.
+- **Count:** from the task list's queued tasks, so it's right while another tab shows. That counts every machine's queued tasks while the page asks one machine, which on 10 Dec 2026 showed 1 over *Nothing is merging*; proposed: both from `queue list`'s rows and `live`, asked while any tab shows ([merge queue across machines §6](merge-queue-machines.md#6-one-queue-on-every-surface)).
 - **Terminal:** a stage's terminal is a background terminal of the task's workspace, which no window shows. The entry's pane is that terminal's `PaneView`, and it changes when the run goes from one stage to the next. When the entry ends, the terminal closes and the pane is the log's.
 - **Read-only:** the app drops what the terminal's view would write to the stage's program (`ExternalIOBackend`), so keys, paste, drops and mouse reports all stop in one place. The daemon answers the program's own queries, as it does with no app.
 - **Log:** `kanna/merge-queue/QUEUE.log` in the repo's git folder, which the queue writes as the entry's stages end and once more when its run ends: its agent stages' answers, then every stage's whole output ([merge queue output](merge-queue-output.md)). The newest 30 are kept. The pane is a terminal view the app feeds itself (`Replay.swift`): it reads the file 256 KB at a time with `file.read`, through the daemon on whichever machine the repo is on, writes each page to the view once the last is taken, and scrolls to the top after the first. No terminal runs behind it. The ended stages' pane above a live entry is the same view on the same file.

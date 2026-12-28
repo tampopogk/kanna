@@ -4,6 +4,8 @@ Status: built in the daemon, the CLI and the window's [Merge queue tab](merge-qu
 
 When you tell a ready task's agent to merge, it runs `kanna task merge`. The task leaves the Desk for its repo's merge queue, shown on the window's [Merge queue tab](merge-queue-tab.md), and its agent quits, so you don't wait. The queue takes one entry at a time per repo and runs the repo's merge-queue pipeline on it, in a worktree of its own, starting from main as it is now. If the pipeline ends on a commit that holds both main and the branch, origin's main moves to it ([landing on origin](merge-queue-origin.md)) and the task is Done. If it fails, the task goes back to the Shelf and its agent gets the reason. The next entry starts from whatever landed. What the pipeline does (merge, resolve conflicts, test, judge a failure, ask you) is the repo's: `.kanna/pipelines/merge-queue.kojo`, or the [default pipeline](merge-queue-pipeline.md).
 
+A project has one queue, landing on origin's main from the machine its kojo names (`lands = on MACHINE`), and a task on any of your machines joins it; its stages may run on other machines. Proposed in [merge queue across machines](merge-queue-machines.md); until it's built, each machine runs its own queue on its own main checkout.
+
 A pipeline with `batch = N`, as the default has, tests every waiting entry as one candidate, and on a failure its judge puts the entry that breaks back: [merge queue batches](merge-queue-batches.md). What follows is one entry's path, which a pipeline without `batch` still takes.
 
 ![The Merge queue tab: one entry's tests running in their terminal and two entries waiting, then the entries that landed or failed lately](merge-queue.png)
@@ -261,6 +263,8 @@ Making the task Done at `kanna task merge` would mean bringing a Done task back 
 Keeping the merge in the daemon, ahead of the pipeline, kept a pipeline from landing anything but the merge it tested, but it left the queue no way to deal with a conflict but refuse it. The merge is now a stage, and the rule moved to landing: the queue lands only a commit that holds both main and the entry's head, and only the one the run finished on.
 
 The queue knowing the default pipeline's stage names, to word `merging`, `resolving conflicts` and `judging a failure` and to tell a resolver's answer from a judge's, tied every queue to one pipeline: a repo's own stages showed by bare names and their answers were lost. The pipeline labels its stages instead, the queue keeps every agent's answer, and whether a branch conflicted comes from git.
+
+A queue on every machine that has the project's tasks, each landing on its own main checkout, as built first: two mains move apart, and a tab that counts one machine's entries and lists another's disagrees with itself. One queue per project, where its kojo says ([merge queue across machines](merge-queue-machines.md)).
 
 Reading the pipeline from the task's worktree refused a branch made before main had its pipeline, which merges into a tree that has one, until its agent merged main by hand; reading it from main's head at the entry's turn ran main's pipeline on a branch that changes it. The merge's tree is what the run tests, so it's what says which pipeline runs. A `git merge-tree` per `kanna task merge` and per entry costs a fraction of a second.
 

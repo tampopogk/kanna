@@ -66,7 +66,7 @@ impl Origins {
         change(self.states.borrow_mut().entry(repo.to_string()).or_default())
     }
 
-    fn remote(&self) -> Remote {
+    pub(super) fn remote(&self) -> Remote {
         self.programs.borrow().clone().map_or_else(Remote::default, Remote::new)
     }
 }
@@ -95,7 +95,7 @@ fn landings(n: usize) -> String {
 impl Queue {
     pub(super) fn owing(db: &Db) -> Origins {
         let origins = Origins::default();
-        let mut repos: Vec<String> = db.queued(false).unwrap_or_default().into_iter().map(|q| q.repo).collect();
+        let mut repos: Vec<String> = db.queued(false).unwrap_or_default().into_iter().map(|q| q.repo).filter(|repo| !repo.is_empty()).collect();
         repos.sort();
         repos.dedup();
         for repo in repos.into_iter().filter(|repo| origin::stand_in(Path::new(repo)).is_some()) {

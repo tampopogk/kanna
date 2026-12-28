@@ -75,11 +75,11 @@ fn workspace_of(listed: &Value, workspace: Option<&str>, agent_pane: Option<&str
     format!("\n\n## The workspace on {machine}\n\nKanna had these open beside the agent before the move; none are open here. Open again what you need (`kanna open --tab`):\n\n{}", lines.join("\n"))
 }
 
-fn valid_task(id: &str) -> bool {
+pub(crate) fn valid_task(id: &str) -> bool {
     id.len() == 13 && id.starts_with("task-") && id[5..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(super) fn valid_branch(repo: &Path, branch: &str) -> bool {
+pub(crate) fn valid_branch(repo: &Path, branch: &str) -> bool {
     !branch.starts_with('-') && git(repo, &["check-ref-format", "--branch", branch]).is_ok()
 }
 

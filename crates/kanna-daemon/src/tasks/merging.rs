@@ -21,7 +21,7 @@ impl Tasks {
     pub fn queue_info(&self, entry: &Entry) -> Value {
         let Some(id) = entry.queued.as_deref() else { return Value::Null };
         let live = self.db.queued(true).unwrap_or_default();
-        let Some(q) = live.iter().find(|q| q.id == id) else { return json!({ "id": id, "state": "queued" }) };
+        let Some(q) = live.iter().find(|q| q.id == id) else { return self.queue_info_elsewhere(id) };
         let line = |row: &crate::db::QueueRow| (row.state == "queued", row.doc.get("line").and_then(Value::as_f64).unwrap_or(row.queued_at));
         let before = |o: &&crate::db::QueueRow| o.repo == q.repo && o.id != q.id && line(o) < line(q);
         let ahead = live.iter().filter(before).count();
@@ -55,6 +55,32 @@ impl Tasks {
             "suspects": of("suspects"),
             "next": if q.state == "queued" && batching { json!(waiting + 1) } else { Value::Null },
             "waits": q.doc.get("waits").filter(|_| q.state == "queued").cloned().unwrap_or(Value::Null),
+        })
+    }
+
+    fn queue_info_elsewhere(&self, id: &str) -> Value {
+        let replica = self.replica.borrow();
+        let Some(record) = replica.record(id, super::queue_view::QUEUE_BIRTH) else {
+            let lands = self.db.joins().unwrap_or_default().into_iter().find(|j| j.id == id).and_then(|j| j.doc.get("lands").and_then(Value::as_str).map(String::from));
+            return json!({ "id": id, "state": "queued", "joining": opt(lands.as_deref()), "waits": opt(lands.map(|l| format!("waits to join the queue on {l}")).as_deref()) });
+        };
+        let line = |r: &crate::replica::Record| (r.text("state") == Some("queued"), r.get("doc")["line"].as_f64().or_else(|| r.get("queuedAt").as_f64()).unwrap_or(0.0));
+        let key = record.text("landsKey");
+        let live = |r: &&crate::replica::Record| matches!(r.text("state"), Some("queued" | "testing" | "landing"));
+        let ahead = replica.queue_records().filter(live).filter(|r| r.task != record.task && r.text("landsKey") == key && r.text("project") == record.text("project") && line(r) < line(record)).count();
+        let doc = record.get("doc");
+        json!({
+            "id": id,
+            "position": ahead + 1,
+            "state": record.text("state").unwrap_or("queued"),
+            "stage": doc.get("stage").cloned().unwrap_or(Value::Null),
+            "label": doc.get("label").cloned().unwrap_or(Value::Null),
+            "head": record.get("head"),
+            "queuedAt": record.get("queuedAt"),
+            "since": doc.get("since").cloned().unwrap_or_else(|| record.get("queuedAt").clone()),
+            "why": doc.get("why").cloned().unwrap_or(Value::Null),
+            "needs": doc.get("needs").cloned().unwrap_or(Value::Null),
+            "lands": record.get("lands"),
         })
     }
 
