@@ -8,6 +8,7 @@ extension AppController {
             guard let self, let controller, controller.projectRoot == root, let list = reply["queue"]?.array else { return }
             controller.queue = list.map(QueueEntry.init)
             controller.queueBatch = reply["batches"]?.array?.first { $0["state"]?.string == "open" }.map(QueueBatch.init)
+            controller.queueOrigin = reply["origins"]?.array?.compactMap(QueueOrigin.init).first
             guard controller.shownPage == WindowController.pages[5] else { return }
             redraw(controller)
             controller.queuePage.motion.caughtUp()
@@ -59,7 +60,7 @@ extension AppController {
         guard controller.page == MergeQueuePage.title else { return }
         controller.queueMachine = controller.projectRoot.flatMap { MachineIDs.split(location: $0).0 }
         if queueTimer == nil { loadQueue(controller) }
-        controller.queuePage.show(controller.queue, batch: controller.queueBatch)
+        controller.queuePage.show(controller.queue, batch: controller.queueBatch, origin: controller.queueOrigin)
         let entry = controller.queueEntry
         if let ended = controller.queueEnded { shows(Replay.id(ended.path, on: controller.queueMachine, version: ended.stamp), in: ended.id) }
         guard let path = entry.path else { return }
@@ -83,6 +84,16 @@ extension AppController {
         controller.queuePage.pick(entry)
         loadQueue(controller)
         redraw(controller)
+    }
+
+    func retryOrigin(_ controller: WindowController) {
+        guard let root = controller.projectRoot else { return }
+        let (machine, path) = MachineIDs.split(location: root)
+        controller.note = ""
+        request("queue", ["action": "retry", "repo": .string(path)], on: .some(machine)) { [weak self, id = controller.id] reply in
+            self?.noted(id, reply, otherwise: "origin wasn't asked again")
+            self?.queueChanged()
+        }
     }
 
     func queueChanged() {

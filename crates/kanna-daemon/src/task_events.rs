@@ -1,3 +1,4 @@
+use crate::origin;
 use crate::stacks::{self, Where};
 use crate::task_scripts;
 use crate::tasks::git;
@@ -153,6 +154,7 @@ pub struct Check {
 pub struct Seen {
     pub repo: PathBuf,
     pub main: Main,
+    pub name: String,
     pub moved: bool,
     pub tasks: Vec<SeenTask>,
     pub checks: Vec<(String, Option<Check>)>,
@@ -171,14 +173,16 @@ pub fn look(probes: Vec<Probe>) -> Vec<Seen> {
     probes
         .into_iter()
         .filter_map(|probe| {
-            let main = main_of(&probe.repo)?;
+            let found = origin::main_of(&probe.repo)?;
+            let name = found.merge_name();
+            let main = Main { branch: found.branch, head: found.head };
             let moved = probe.last.as_ref().is_some_and(|last| last.branch == main.branch && last.head != main.head);
             let checks = check_merges(&probe, &main);
             let tasks = match moved {
                 true => probe.tasks.iter().filter_map(|task| check(&probe.repo, &main, task, checks.iter().find(|(id, _)| *id == task.id).and_then(|(_, c)| c.as_ref()))).collect(),
                 false => vec![],
             };
-            Some(Seen { repo: probe.repo, main, moved, tasks, checks })
+            Some(Seen { repo: probe.repo, main, name, moved, tasks, checks })
         })
         .collect()
 }
@@ -364,11 +368,6 @@ fn merge_trees(repo: &Path, quarantine: &Path, objects: &str, main: &str, tips: 
     }
 }
 
-fn main_of(repo: &Path) -> Option<Main> {
-    let branch = git(repo, &["branch", "--show-current"]).ok().filter(|b| !b.is_empty())?;
-    let head = stacks::head(repo, &Where::Folder(repo.to_path_buf()))?;
-    Some(Main { branch, head })
-}
 
 fn check(repo: &Path, main: &Main, task: &TaskProbe, checked: Option<&Check>) -> Option<SeenTask> {
     git(&task.folder, &["branch", "--show-current"]).ok().filter(|b| !b.is_empty())?;

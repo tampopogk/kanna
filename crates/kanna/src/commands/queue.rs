@@ -8,19 +8,20 @@ pub const COMMAND: Command = Command {
     name: "queue",
     group: "Information",
     summary: "The repo's merge queue: its entries, its batch, and all the output of an entry's stages.",
-    usage: "kanna queue list [--recent N]\n       kanna queue log [QUEUE|TASK] [--stage STAGE] [--sections]\n       kanna queue batch\n       kanna queue putback TASK WHY\n       kanna queue pick TASK...",
+    usage: "kanna queue list [--recent N]\n       kanna queue log [QUEUE|TASK] [--stage STAGE] [--sections]\n       kanna queue batch\n       kanna queue putback TASK WHY\n       kanna queue pick TASK...\n       kanna queue retry",
     options: &[
         ("--recent N", "list: also the last N entries that landed or failed. Default: 8."),
         ("--stage STAGE", "log: only that stage's output (its name, as test, or its label, as testing), every visit of it."),
         ("--sections", "log: the entry's sections, one a line (label, verdict, bytes), instead of their text."),
     ],
-    notes: "batch prints the batch the queue is testing: its entries in order with their states, every candidate tested with its verdict, and for a candidate that failed its failure lines, those failing on main too and the new ones. putback and pick are for the batch's judge, an agent stage of the batch's run, before it reports fail: putback TASK WHY has the queue test the candidate again without that entry (WHY is what its task is told if it is handed back, which happens only when the rest pass without it), and pick TASK... has it test only those entries on main. TASK is an entry's task, its branch, or its place in the batch (3). docs/specs/merge-queue-batches.md. log prints an entry's output as the Merge queue tab shows it: the answers of its agent stages first, then each stage that ended, in the order it ran, under its label, whole: a run stage's log, and an agent stage's terminal as it showed it, its scrollback included. A running entry has the stages that ended so far; a paused one has its paused agent's output too. QUEUE is an entry's ID (queue-7f3a1c2e); TASK is any form kanna task list takes, for the task's latest entry; without either, the entry of the task your terminal is in. The output is kept in the repo's git folder (kanna/merge-queue/QUEUE.log) for the queue's last 30 entries. docs/specs/merge-queue-output.md.",
+    notes: "batch prints the batch the queue is testing: its entries in order with their states, every candidate tested with its verdict, and for a candidate that failed its failure lines, those failing on main too and the new ones. putback and pick are for the batch's judge, an agent stage of the batch's run, before it reports fail: putback TASK WHY has the queue test the candidate again without that entry (WHY is what its task is told if it is handed back, which happens only when the rest pass without it), and pick TASK... has it test only those entries on main. TASK is an entry's task, its branch, or its place in the batch (3). docs/specs/merge-queue-batches.md. log prints an entry's output as the Merge queue tab shows it: the answers of its agent stages first, then each stage that ended, in the order it ran, under its label, whole: a run stage's log, and an agent stage's terminal as it showed it, its scrollback included. A running entry has the stages that ended so far; a paused one has its paused agent's output too. QUEUE is an entry's ID (queue-7f3a1c2e); TASK is any form kanna task list takes, for the task's latest entry; without either, the entry of the task your terminal is in. The output is kept in the repo's git folder (kanna/merge-queue/QUEUE.log) for the queue's last 30 entries. docs/specs/merge-queue-output.md. A landing is a push to origin's main. While origin is away the queue keeps landing and pushes when it is back, and list says how many landings origin doesn't have yet; when origin refuses a push, the entry waits and list says why. retry asks origin again now instead of at the queue's next try. docs/specs/merge-queue-origin.md.",
     examples: &[
         ("kanna queue list", "The entries in line and the last 8 that ended."),
         ("kanna queue log task-3f9a", "All the output of task-3f9a's latest entry, from its first line."),
         ("kanna queue log --stage judge", "What the judge of this task's entry did, its whole terminal."),
         ("kanna queue batch", "The batch under test: entries, candidates, and what fails where."),
         ("kanna queue putback 3 \"parse_old fails: the branch removed its fixture\"", "As the batch's judge: test the rest without the 3rd entry."),
+        ("kanna queue retry", "Push again now, after fixing what origin refused."),
     ],
     parse,
     show,
@@ -31,7 +32,7 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
     let stage = args.option("--stage")?;
     let recent = args.option("--recent")?;
     let sections = args.flag("--sections");
-    let action = args.positional().ok_or_else(|| usage("queue", "say what: list, log, batch, putback or pick"))?;
+    let action = args.positional().ok_or_else(|| usage("queue", "say what: list, log, batch, putback, pick or retry"))?;
     let mut out = json!({ "action": action });
     match action.as_str() {
         "list" => {
@@ -57,6 +58,7 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
                 out["sections"] = json!(true);
             }
         }
+        "retry" => out["repo"] = json!(repo_here()?),
         "batch" | "putback" | "pick" => {
             out["repo"] = json!(repo_here()?);
             if let Some(by) = caller() {
@@ -84,7 +86,7 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
                 _ => {}
             }
         }
-        other => return Err(usage("queue", &format!("unknown action \"{other}\" (list, log, batch, putback or pick)"))),
+        other => return Err(usage("queue", &format!("unknown action \"{other}\" (list, log, batch, putback, pick or retry)"))),
     }
     Ok(out)
 }
@@ -118,12 +120,15 @@ fn show(request: &Value, reply: &Value) -> String {
     match request["action"].as_str() {
         Some("list") => {
             let rows = reply["queue"].as_array().cloned().unwrap_or_default();
-            if rows.is_empty() {
+            let origins: Vec<String> = reply["origins"].as_array().into_iter().flatten().map(origin).collect();
+            if rows.is_empty() && origins.is_empty() {
                 return "nothing is in the merge queue, and nothing ended lately".into();
             }
             let batches: Vec<String> = reply["batches"].as_array().into_iter().flatten().filter(|b| b["state"] == "open").map(batch).collect();
-            batches.into_iter().chain(rows.iter().map(line)).collect::<Vec<_>>().join("\n")
+            origins.into_iter().chain(batches).chain(rows.iter().map(line)).collect::<Vec<_>>().join("\n")
         }
+        Some("retry") if reply["trying"] == true => "asking origin again: kanna queue list says how it went".into(),
+        Some("retry") => "the merge queue has nothing waiting on origin".into(),
         Some("batch" | "putback" | "pick") => reply["said"].as_str().unwrap_or("").trim_end().to_string(),
         Some("log") if request["sections"] == true => {
             let sections = reply["sections"].as_array().cloned().unwrap_or_default();
@@ -166,6 +171,11 @@ fn line(row: &Value) -> String {
     format!("{}  {}  {:<24} {:<8} {doing}", row["id"].as_str().unwrap_or("?"), row["task"].as_str().unwrap_or("?").chars().take(9).collect::<String>(), doc["name"].as_str().unwrap_or("?"), state).trim_end().to_string()
 }
 
+fn origin(origin: &Value) -> String {
+    let said = [origin["says"].as_str().map(String::from), origin["away"].as_str().map(|why| format!("origin is away: {why}")), origin["needs"].as_str().map(|why| format!("needs you · {why}")), origin["refused"].as_str().filter(|_| origin["needs"].is_null()).map(|why| format!("origin refuses: {why}"))];
+    format!("origin  {}", said.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+}
+
 fn ordinal(n: usize) -> String {
     let suffix = match (n % 10, n % 100) {
         (_, 11..=13) => "th",
@@ -204,6 +214,13 @@ mod tests {
     fn parsed(line: &str) -> Value {
         let words: Vec<String> = line.split_whitespace().skip(2).map(String::from).collect();
         parse(&mut Argv::new(words)).unwrap()
+    }
+
+    #[test]
+    fn list_says_what_origin_doesn_t_have_yet() {
+        assert_eq!(parsed("kanna queue retry")["action"], "retry");
+        let reply = json!({ "queue": [], "origins": [{ "says": "2 landings aren't on origin yet", "away": "no route to host", "needs": null, "refused": null }] });
+        assert_eq!(show(&json!({ "action": "list" }), &reply), "origin  2 landings aren't on origin yet · origin is away: no route to host");
     }
 
     #[test]

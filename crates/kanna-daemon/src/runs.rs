@@ -2380,11 +2380,13 @@ impl Runs {
 
     fn open_beside(self: &Rc<Self>, id: &str, n: u32, cwd: &str, command: &str, last: Option<(String, bool)>, opened: impl FnOnce(&Rc<Self>, &str, &str) + 'static) {
         let Some(core) = self.core.upgrade() else { return };
-        let task = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| l.doc.home.clone().unwrap_or_else(|| l.row.task.clone())).unwrap_or_default();
+        let (task, owned) = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| (l.doc.home.clone().unwrap_or_else(|| l.row.task.clone()), l.doc.owner.is_some())).unwrap_or_default();
+        let homeless = owned && self.tasks.upgrade().is_some_and(|tasks| !tasks.has_workspace(&task));
         let workspace = self.tasks.upgrade().and_then(|tasks| tasks.entry(&task)).and_then(|entry| entry.workspace);
         let args = match (&last, workspace) {
             (Some((old, true)), Some(workspace)) if old.contains('@') => json!({ "type": "term", "workspace": workspace, "tab": true, "cwd": cwd, "cmd": command, "wait": false }),
             (Some((old, true)), _) => json!({ "type": "term", "from": old, "cwd": cwd, "cmd": command, "wait": false }),
+            _ if homeless => json!({ "type": "term", "queue": true, "claim": tasks::WINDOWLESS, "cwd": cwd, "cmd": command, "wait": false }),
             _ => json!({ "type": "term", "background": true, "workspace": task, "cwd": cwd, "cmd": command, "wait": false }),
         };
         let (this, id) = (Rc::downgrade(self), id.to_string());

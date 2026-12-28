@@ -28,6 +28,7 @@ mod content_ids;
 mod crashes;
 mod layout;
 mod lifeline;
+mod origin;
 mod perf;
 mod phone;
 mod pty;
@@ -489,6 +490,11 @@ fn run() -> Result<(), String> {
     runs.install(&core);
     let queue = Rc::new(queue::Queue::open(db.clone(), Rc::downgrade(&tasks), Rc::downgrade(&runs)));
     queue.install(&core, &runs);
+    *queue.origins.programs.borrow_mut() = Some(agent_programs::Lookup::new(terminals.env()));
+    let landing = events.clone();
+    *queue.origins.wake.borrow_mut() = Some(Box::new(move || {
+        let _ = landing.send(Event::Heads);
+    }));
     let needing = Rc::downgrade(&toasts);
     *queue.on_needs.borrow_mut() = Some(Box::new(move |entry, title, why| {
         let Some(toasts) = needing.upgrade() else { return };
