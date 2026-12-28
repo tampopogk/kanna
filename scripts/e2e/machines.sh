@@ -901,6 +901,7 @@ merge_queue_machines() {
     mkdir -p "$(dirname "$r")" && git clone -q "$bare" "$r" && git -C "$r" config user.email e@e && git -C "$r" config user.name e && git -C "$r" remote set-head origin main || { echo "$me line $LINENO"; return 1; }
   done
   repo="$(cd "$repo" && pwd -P)"; theirs="$(cd "$theirs" && pwd -P)"
+  export KANNA_LINK_PATH=relay
   machine_paired_vm "$me" "$vmhome" || return 1
   (cd "$theirs" && vmk task new "From vm" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
   local task; task="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks order by rowid limit 1")"

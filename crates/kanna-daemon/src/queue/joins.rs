@@ -12,6 +12,10 @@ pub struct Lands {
     pub key: String,
 }
 
+pub fn through_origin(pushed_before: bool, relayed: bool, has_origin: bool) -> bool {
+    relayed && has_origin && !pushed_before
+}
+
 pub fn queue_ref(task: &str) -> String {
     format!("refs/kanna/queue/{task}")
 }
@@ -133,9 +137,9 @@ impl Queue {
                 "queueJoin": join.id, "project": join.doc["project"], "task": join.task, "head": join.head, "branch": join.doc["branch"],
                 "message": join.doc["message"], "by": join.doc["by"], "name": join.doc["name"], "from": me.name, "fromKey": me.key,
             });
-            match join.doc.get("pushedAt").is_some() || origin::main_of(Path::new(&join.repo)).is_none() {
-                true => self.send_bundle(&join, args),
-                false => self.send_pushed(join, args),
+            match through_origin(join.doc.get("pushedAt").is_some(), tasks.relayed(&join.peer), origin::main_of(Path::new(&join.repo)).is_some()) {
+                true => self.send_pushed(join, args),
+                false => self.send_bundle(&join, args),
             }
             self.retry_at(Instant::now() + Duration::from_secs(RESEND as u64));
         }
@@ -421,6 +425,14 @@ mod tests {
         assert!(queue.cancel_entry("queue-0000abcd", "user").is_err(), "a second take out finds nothing to take out");
         assert!(queue.cancel_entry("queue-../x", "user").is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_branch_goes_through_origin_only_over_the_relay_and_once() {
+        assert!(through_origin(false, true, true));
+        assert!(!through_origin(false, false, true), "a direct link takes the bundle");
+        assert!(!through_origin(false, true, false), "no origin, no push");
+        assert!(!through_origin(true, true, true), "a join sent again after a push takes the bundle");
     }
 
     #[test]

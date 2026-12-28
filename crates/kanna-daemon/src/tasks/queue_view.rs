@@ -91,6 +91,10 @@ impl Tasks {
         self.send_payload_then(peer, id, args, out, Box::new(move |_, reply| then(reply)));
     }
 
+    pub fn relayed(&self, peer: &str) -> bool {
+        self.link_path.borrow().as_ref().and_then(|path| path(peer)).as_deref() == Some("relay")
+    }
+
     pub fn send_join_ref(&self, peer: &str, mut args: Value, then: Box<dyn FnOnce(Result<Value, String>)>) {
         args["action"] = json!("queue-join");
         self.ask_peer(peer, args, move |_, reply| then(reply));

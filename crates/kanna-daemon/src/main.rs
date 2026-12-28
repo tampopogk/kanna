@@ -601,6 +601,14 @@ fn run() -> Result<(), String> {
     }
     if let Some(machines) = &machines {
         let (sending, replies) = (Rc::downgrade(machines), events.clone());
+        let looking = Rc::downgrade(machines);
+        *tasks.link_path.borrow_mut() = Some(Box::new(move |peer| {
+            if let Ok(path) = std::env::var("KANNA_LINK_PATH") {
+                return Some(path);
+            }
+            let status = looking.upgrade()?.caller()?.status();
+            status["peers"].as_array()?.iter().find(|p| p["key"] == peer)?["path"].as_str().map(String::from)
+        }));
         *tasks.payload.borrow_mut() = Some(Box::new(move |peer, id, args, path, token| {
             let replies = replies.clone();
             let done: Box<dyn FnOnce(Result<Value, String>) + Send> = Box::new(move |reply| {
