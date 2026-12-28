@@ -17,6 +17,7 @@ fi
 out="$3"
 source_dir="$(kanna_ghostty_source "$repo_root")"
 zig="$(kanna_zig "$repo_root")"
+version="$(kanna_ghostty_version "$source_dir")"
 
 zig_target=()
 if [ "$target" != "$host" ] || [ "$(uname -s)" = Linux ]; then
@@ -42,7 +43,7 @@ mkdir -p "$work"
 optimize="${KANNA_GHOSTTY_OPTIMIZE:-ReleaseSafe}"
 (cd "$source_dir" && "$zig" build --cache-dir "$work/.zig-cache" \
   -Demit-lib-vt=true -Demit-xcframework=false \
-  -Doptimize="$optimize" ${zig_target[@]+"${zig_target[@]}"} -p "$work/stage")
+  -Dversion-string="$version" -Doptimize="$optimize" ${zig_target[@]+"${zig_target[@]}"} -p "$work/stage")
 
 rm -rf "$out"
 mkdir -p "$out/lib"

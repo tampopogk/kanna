@@ -141,6 +141,14 @@ kanna_ghostty_rev() {
   echo "$rev"
 }
 
+kanna_ghostty_version() {
+  number="$(sed -n 's/^ *\.version = "\(.*\)",$/\1/p' "$1/build.zig.zon")"
+  [ -n "$number" ] || { echo "no .version in $1/build.zig.zon" >&2; return 1; }
+  above="$(cd "$1/.." && pwd -P)" || return 1
+  hash="$(GIT_CEILING_DIRECTORIES="$above" git -C "$1" rev-parse --short=7 HEAD 2>/dev/null)" || hash=0000000
+  echo "$number+$hash"
+}
+
 kanna_ghostty_key() {
   kanna_store_key "$KANNA_GHOSTTY_FORK" "$KANNA_GHOSTTY_COMMIT" "$KANNA_ZIG_VERSION" "${KANNA_GHOSTTY_OPTIMIZE:-ReleaseSafe}" "$(kanna_file_hash "$1/scripts/$2")" "${3:-}"
 }

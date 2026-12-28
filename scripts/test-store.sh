@@ -247,5 +247,25 @@ borrower="$(worktree task-borrower)"
 (kanna_borrow_swiftpm "$borrower" other-triple >/dev/null)
 [[ "$(cat "$borrower/target/other-triple/kanna-build/workspace-state.json")" == *"\"$borrower/target/other-triple/kanna-build/artifacts/sparkle/Sparkle.xcframework\""* ]] || fail "borrow: another architecture's state says $(cat "$borrower/target/other-triple/kanna-build/workspace-state.json")"
 
+tagged="$dir/tagged"
+git init -q "$tagged" && git -C "$tagged" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first
+mkdir -p "$tagged/scripts" "$dir/bin" "$tagged/target/tarball"
+cp "$scripts"/{env,store,build-ghosttykit,build-ghostty-vt}.sh "$tagged/scripts/"
+printf '#!/bin/sh\n[ "$1" = version ] && { echo "%s"; exit; }\nprintf "%%s\\n" "$@" >"%s"\nexit 1\n' "$KANNA_ZIG_VERSION" "$dir/zig-args" >"$dir/bin/zig" && chmod +x "$dir/bin/zig"
+git -C "$tagged" tag ios/v9.9.9-staging.1
+tarball="$tagged/target/tarball"
+printf '.{\n    .name = .ghostty,\n    .version = "1.2.3-dev",\n}\n' >"$tarball/build.zig.zon"
+clone="$tagged/target/clone" && command cp -R "$tarball" "$clone"
+git init -q "$clone" && git -C "$clone" -c user.email=e@e -c user.name=e commit -q --allow-empty -m ghostty
+for source in "$tarball" "$clone"; do
+  want=1.2.3-dev+0000000
+  [[ "$source" == "$clone" ]] && want="1.2.3-dev+$(git -C "$clone" rev-parse --short=7 HEAD)"
+  for build in "build-ghosttykit.sh" "build-ghostty-vt.sh $(kanna_host_triple)"; do
+    rm -f "$dir/zig-args"
+    PATH="$dir/bin:$PATH" GHOSTTY_SOURCE_DIR="$source" bash "$tagged/scripts/"$build --into "$tagged/target/ghostty-out" >"$dir/said" 2>&1
+    grep -qxF -- "-Dversion-string=$want" "$dir/zig-args" 2>/dev/null || fail "ghostty version: ${build%% *} from $(basename "$source") didn't give Zig $want: $(cat "$dir/zig-args" "$dir/said" 2>&1)"
+  done
+done
+
 [[ $failed == 0 ]] && echo "store: ok"
 exit "$failed"

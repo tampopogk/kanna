@@ -14,6 +14,7 @@ fi
 out="$2"
 source_dir="$(kanna_ghostty_source "$repo_root")"
 zig="$(kanna_zig "$repo_root")"
+version="$(kanna_ghostty_version "$source_dir")"
 
 optimize="${KANNA_GHOSTTY_OPTIMIZE:-ReleaseSafe}"
 if [[ -n "${GHOSTTY_SOURCE_DIR:-}" ]]; then
@@ -25,7 +26,7 @@ else
 fi
 mkdir -p "$work/macos"
 (cd "$work" && "$zig" build --build-file "$source_dir/build.zig" --cache-dir "$work/.zig-cache" -p "$work/zig-out" \
-  -Demit-xcframework=true -Demit-macos-app=false -Demit-docs=false -Doptimize="$optimize" -Dsentry=false)
+  -Demit-xcframework=true -Demit-macos-app=false -Demit-docs=false -Doptimize="$optimize" -Dsentry=false -Dversion-string="$version")
 
 xcframework="$out/GhosttyKit.xcframework"
 mkdir -p "$out"
@@ -41,8 +42,7 @@ cp -R "$work/zig-out/share/terminfo" "$share/"
 cp -R "$work/zig-out/share/ghostty/shell-integration" "$share/ghostty/"
 for theme in "${themes[@]}"; do cp "$work/zig-out/share/ghostty/themes/$theme" "$share/ghostty/themes/"; done
 [[ -f "$share/terminfo/78/xterm-ghostty" ]] || { echo "Ghostty's build made no terminfo/78/xterm-ghostty" >&2; exit 1; }
-version="$(sed -n 's/^ *\.version = "\(.*\)",$/\1/p' "$source_dir/build.zig.zon")"
-echo "$version+$(git -C "$source_dir" rev-parse --short=7 HEAD 2>/dev/null || echo 0000000)" > "$share/ghostty-version"
+echo "$version" > "$share/ghostty-version"
 
 add_lib_prefix_swiftpm_needs() {
   local plist="$xcframework/Info.plist"
