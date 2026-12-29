@@ -1354,7 +1354,8 @@ mod tests {
         assert!(pipeline.settle().is_some_and(|s| matches!(s.kind, kanna_pipe::Kind::Settle { halves: true })));
         assert_eq!(pipeline.stages.iter().filter(|s| s.each_entry).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["merge", "resolve"]);
         let ours = kanna_pipe::parse(include_str!("../../../.kanna/pipelines/merge-queue.kojo")).unwrap();
-        assert_eq!(ours.check(&context), Ok(()), "this repo's own merge-queue.kojo");
+        let landing = ours.lands.as_ref().map(|l| l.on.clone()).into_iter().collect();
+        assert_eq!(ours.check(&kanna_pipe::Context { machines: landing, ..context }), Ok(()), "this repo's own merge-queue.kojo");
     }
 
     #[test]
