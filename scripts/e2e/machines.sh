@@ -156,7 +156,7 @@ machine_remote_task() {
   local agent; agent="$(desk tasks.0.task)"
   [[ "$agent" == term-*@vm ]] || { echo "machine_remote_task: the task's agent isn't vm's: $agent"; return 1; }
   check test "$(desk places.0)" == "vm · Direct · LAN" || { echo "machine_remote_task: the Shelf's tooltips"; desk places; return 1; }
-  check test "$(vmk task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print(len(r["tasks"]), [t.get("desk") for t in r["otherDesks"]])')" == "0 ['mbp']" || { vmk task list --all --json; return 1; }
+  check test "$(vmk task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print([t.get("machine") for t in r["tasks"]])')" == "['vm']" || { vmk task list --all --json; return 1; }
   raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent"'","window":"d1"}}' >/dev/null
   check wait_for 5 eval '[[ "$(desk window.dock.pane)" == "$agent" ]]' || { echo "machine_remote_task: pulling vm's task didn't dock its agent"; raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}'; return 1; }
   check wait_for 10 eval 'vmk read "${agent%@vm}" | grep -q mock-agent' || { vmk read "${agent%@vm}"; return 1; }
@@ -253,7 +253,7 @@ assert "local network" in rows[1]["tip"], rows' "$(desk machines)" || return 1
   [[ "$opened" == *"kanna project import $clone"* ]] || { echo "machine_remote_task: a clone of vm's project outside repos on this Mac: $opened"; return 1; }
 
   kanna task list --all >/dev/null || return 1
-  check test "$(kanna task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print([t.get("machine") for t in r["tasks"]], len(r.get("shelf") or []), len(r.get("elsewhere") or []))')" == "['vm'] 0 0" || { echo "machine_remote_task: vm's task isn't this Mac's Desk task run on vm, or leaked into this Mac's Shelf"; kanna task list --all --json; return 1; }
+  check test "$(kanna task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print([t.get("machine") for t in r["tasks"]], len(r.get("shelf") or []))')" == "['vm'] 0" || { echo "machine_remote_task: vm's task isn't this Mac's Desk task run on vm, or leaked into this Mac's Shelf"; kanna task list --all --json; return 1; }
 }
 
 scenario machine_task_by_id M4
@@ -841,7 +841,7 @@ print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if n
     agent="$(vpane "Picked $route")"
     worktree="$repo/.kanna-worktrees/$task"
     check wait_for 10 test -f "$worktree/docs/spec.md" || { echo "machine_picked_docs: no worktree ($route)"; return 1; }
-    [[ "$(where "$agent")" == '{"desk": "mac"}' ]] || { echo "machine_picked_docs: $route isn't on vm's own Desk: $(where "$agent")"; return 1; }
+    [[ "$(where "$agent")" == desk ]] || { echo "machine_picked_docs: $route isn't on the Desk: $(where "$agent")"; return 1; }
     pv() { (cd "$worktree" && KANNA_TERMINAL="$agent" vmk "$@"); }
     printf 'changed\n' >"$worktree/notes.txt"
     doc="$(pv open md docs/spec.md --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
