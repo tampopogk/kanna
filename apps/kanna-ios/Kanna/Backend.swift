@@ -66,6 +66,15 @@ struct Hello: Codable {
     var relay_token: String?
     var projects: [Project]
     var machines: [Reach]?
+    var stream: Int?
+
+    static let oneDesk = 2
+
+    func spoken() throws -> Hello {
+        let theirs = stream ?? 1
+        guard theirs < Self.oneDesk else { return self }
+        throw Refused(code: "other_phone_version", message: "\(name) speaks phone stream \(theirs): update Kanna on \(name)")
+    }
 }
 
 struct Paired: Codable {
@@ -186,13 +195,15 @@ struct ShelfTask: Codable, Equatable {
     var name: String
     var status: String
     var since: Double
-    var desk: String?
+    var desk: Bool
     var machine: String?
     var agent: String?
     var branch: String?
     var after: [Named]?
     var message: String?
-    var unreachable: Bool?
+    var awaySince: Double?
+    var starts: Bool?
+    var why: String?
     var queue: QueueSpot?
     var failed: String?
 }
@@ -204,15 +215,10 @@ struct QueueSpot: Codable, Equatable {
     var why: String?
 }
 
-struct Desk: Codable, Equatable, Identifiable {
-    var id: String { machine }
-    var machine: String
-    var open: Bool
-}
-
 struct ShelfPage: Codable, Equatable {
     var tasks: [ShelfTask]
-    var desks: [Desk]
+    var machines: Int?
+    var limit: Int?
     var done: [String]
     var landed: [String]?
 }
@@ -284,7 +290,7 @@ protocol Backend: AnyObject {
     func tell(task: String, id: String, text: String) async throws
     func choose(task: String, id: String, seq: Int, choice: String) async throws
     func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws
-    func pick(task: String, desk: String, room: String?) async throws
+    func pick(task: String, room: String?) async throws
     func quizMap(repo: String) async throws -> MapPage
     func quizRounds(repo: String) async throws -> RoundsPage
     func quizAnswer(round: String, n: Int, pick: Int, again: String?) async throws

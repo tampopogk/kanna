@@ -67,8 +67,6 @@ final class Store {
     var tab = AppTab.chat
     var toLatest = 0
     var shelfPath: [String] = []
-    var pendingPick: String?
-    var pickFull: String?
     var fullFor: String?
     var pickError: String?
     var drafts: [String: DialogDraft] = [:]
@@ -593,7 +591,8 @@ final class Store {
     private func rebuildShelf(_ index: Int) {
         let id = repos[index].id
         let shelf = shelves[id]
-        repos[index].desks = shelf?.desks ?? []
+        repos[index].machines = shelf?.machines ?? 1
+        repos[index].deskLimit = shelf?.limit ?? 3
         repos[index].done = shelf?.done ?? []
         repos[index].landed = shelf?.landed ?? []
         repos[index].tasks = (shelf?.tasks ?? []).map { work($0, repo: id, machine: repos[index].plannerMachine) }
@@ -610,11 +609,13 @@ final class Store {
         let status = Status(wire: task.status)
         var item = WorkItem(id: task.id, name: task.name, status: status, desk: task.desk, machine: task.machine)
         item.agent = task.agent ?? "claude"
-        item.age = Self.age(task.since)
+        item.away = task.awaySince != nil
+        item.age = item.away ? "" : Self.age(task.since)
         item.after = (task.after ?? []).map { $0.name ?? $0.id }.joined(separator: ", ")
         item.branch = task.branch
         item.firstMessage = page?.task.message ?? task.message
-        item.unreachable = task.unreachable == true
+        item.starts = task.starts == true
+        item.why = task.why
         item.queue = task.queue
         item.failed = task.failed
         item.picking = picking.contains(task.id)
@@ -946,37 +947,30 @@ final class Store {
         wake()
     }
 
-    func deskCount(_ machine: String) -> Int { repo.tasks.filter { $0.desk == machine }.count }
+    var onDesk: [WorkItem] { repo.tasks.filter(\.desk) }
 
     func pick(_ id: String) {
         guard live else { return }
-        if repo.desks.count > 1 {
-            pendingPick = id
-        } else if let desk = repo.desks.first {
-            choose(desk: desk.machine, for: id)
-        } else {
-            pickError = "None of your machines is a Mac, so there's no Desk to pick it for."
-        }
-    }
-
-    func choose(desk: String, for id: String) {
-        pendingPick = nil
-        if deskCount(desk) >= 3 {
-            pickFull = desk
-            fullFor = id
-            return
-        }
-        landPick(id, desk: desk, room: nil)
+        if onDesk.count >= repo.deskLimit { return full(for: id) }
+        landPick(id, room: nil)
     }
 
     func shelve(_ moved: String) {
-        guard let id = fullFor, let desk = pickFull else { return }
-        pickFull = nil
+        guard let id = fullFor else { return }
         fullFor = nil
-        landPick(id, desk: desk, room: moved)
+        landPick(id, room: moved)
     }
 
-    private func landPick(_ id: String, desk: String, room: String?) {
+    private func full(for id: String) {
+        let over = onDesk.count - repo.deskLimit
+        guard over <= 0 else {
+            pickError = "The Desk has \(onDesk.count) of \(repo.deskLimit) tasks. Move \(over + 1) to the Shelf on one of your machines first."
+            return
+        }
+        fullFor = id
+    }
+
+    private func landPick(_ id: String, room: String?) {
         let index = repos.firstIndex { $0.id == currentID }
         picking.insert(id)
         if let index { rebuildShelf(index) }
@@ -985,17 +979,18 @@ final class Store {
                 picking.remove(id)
                 if let index, index < repos.count { rebuildShelf(index) }
             }
+            var refused = false
             do {
-                try await backend.pick(task: id, desk: desk, room: room)
+                try await backend.pick(task: id, room: room)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-            } catch let refused as Refused where refused.code == "task_limit" {
-                pickFull = desk
-                fullFor = id
+            } catch let error as Refused where error.code == "task_limit" {
+                refused = true
             } catch {
                 pickError = error.localizedDescription
             }
             await list(currentID)
             await read(id)
+            if refused { full(for: id) }
         }
     }
 
