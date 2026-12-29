@@ -551,7 +551,7 @@ phone_questions_task() {
   dialog_seq() { phone task "$id" | python3 -c 'import json, sys; print([i["seq"] for i in json.load(sys.stdin)["items"] if i["kind"] == "dialog"][-1])' 2>/dev/null; }
   listed() { phone tasks repo | python3 -c 'import json, sys; print(next(t["status"] for t in json.load(sys.stdin)["tasks"] if t["id"].startswith(sys.argv[1])))' "$id"; }
   machine_runners 0
-  id="$(task_of Desked "work 1")" && phone pick "$id" "$(kanna machine list --json | field name)" >/dev/null || { echo "phone_questions_task line $LINENO"; return 1; }
+  id="$(task_of Desked "work 1")" && phone pick "$id" >/dev/null || { echo "phone_questions_task line $LINENO"; return 1; }
   check wait_for 15 shows Desked WORK_DONE && check wait_for 10 is Desked status idle || { echo "phone_questions_task: the Desk task didn't run"; return 1; }
   kanna send Desked "dialog one" >/dev/null
   check wait_for 15 eval '[[ -n "$(dialog_seq)" ]]' || { echo "phone_questions_task: no card on the task's page: $(phone task "$id")"; tail -5 "$out/daemon.log"; return 1; }
