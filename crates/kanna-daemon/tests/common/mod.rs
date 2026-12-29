@@ -359,8 +359,12 @@ pub fn data(message: &Value) -> Vec<u8> {
 }
 
 #[track_caller]
-pub fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+pub fn wait_for(what: &str, ready: impl FnMut() -> bool) {
+    wait_within(Duration::from_secs(10), what, ready);
+}
+
+pub fn wait_within(wait: Duration, what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + wait;
     while !ready() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
