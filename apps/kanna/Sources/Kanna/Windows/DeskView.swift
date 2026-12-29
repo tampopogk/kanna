@@ -1,11 +1,12 @@
 import AppKit
 import KannaPerf
+import KannaStatus
 import KannaWindows
 
 struct DeskTask: Equatable {
     let id: String
     let title: String
-    let leftAt: Double?
+    let idleSince: Double?
     let status: String?
     let detail: String
     var agent: String?
@@ -17,19 +18,16 @@ struct DeskTask: Equatable {
 
     var identity: String { task ?? id }
 
-    @MainActor var meta: String { offline ? "offline" : status == "needs-you" ? "needs you" : Self.since(leftAt) }
+    @MainActor private var rest: AgentRest { AgentRest(status: status, since: idleSince, now: Date().timeIntervalSince1970 + Self.skew) }
+
+    @MainActor var meta: String { offline ? "offline" : rest.short }
 
     @MainActor var sub: String {
-        let status = status.map { $0 == "needs-you" ? "needs you" : $0 }.map { offline ? "last known: \($0)" : $0 }
-        return [status, stack, detail.isEmpty ? nil : detail, offline ? "offline" : Self.since(leftAt)].compactMap { $0 }.joined(separator: " · ")
+        let said = offline ? AgentRest(status: status, since: nil, now: 0).long.map { "last known: \($0)" } : rest.long
+        return [said, stack, detail.isEmpty ? nil : detail, offline ? "offline" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     @MainActor static var skew: Double = 0
-
-    @MainActor static func since(_ at: Double?) -> String {
-        let ago = ago(at)
-        return ago == "now" ? "just now" : ago
-    }
 
     @MainActor static func ago(_ at: Double?) -> String {
         guard let at else { return "now" }
@@ -446,7 +444,7 @@ private final class DeskStripItem: NSView {
     var chrome: CGFloat { 23 + 6 + 8 + (hover ? (key.map { $0.frame.width + 6 } ?? 0) : 0) }
 
     func refresh() {
-        meta.stringValue = "· \(task.meta)"
+        meta.stringValue = task.meta.isEmpty ? "" : "· \(task.meta)"
         meta.sizeToFit()
         metaWidth = meta.frame.width
     }

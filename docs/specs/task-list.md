@@ -21,9 +21,9 @@ Run in the kanna repo, with Codex as one Shelf task's agent and every other task
 ```text
 $ kanna task list
 Desk
-task-ffb6  Fix the flaky keeper take-back restart test  idle     just now
-task-d1dc  Ink 1: threads with marks                    working  2m ago
-task-66b7  Crash capture and restart                    merged   3h ago
+task-ffb6  Fix the flaky keeper take-back restart test  idle     idle <1m
+task-d1dc  Ink 1: threads with marks                    working
+task-66b7  Crash capture and restart                    merged   idle 3h
 
 Shelf
 task-7804  Reload changed images in markdown            stopped
@@ -38,7 +38,7 @@ With `--all`, every repo's tasks, and a row of another repo names it:
 ```text
 $ kanna task list --all
 Desk
-task-ffb6  Fix the flaky keeper take-back restart test  idle     just now
+task-ffb6  Fix the flaky keeper take-back restart test  idle     idle <1m
 
 Shelf
 task-7804  Reload changed images in markdown            stopped
@@ -73,14 +73,14 @@ task-0b5e  Crash capture and restart                             done 5d ago
 
 ### Desks across machines
 
-The Desk lists every task this machine's app has on its Desk, also one running on another machine; such a row ends `on MACHINE`, as Other machines rows do, and its STATE is the one that machine published (`started`). Run on mbp, whose Desk has a task the Studio runs:
+The Desk lists every task this machine's app has on its Desk, also one running on another machine; such a row ends `on MACHINE`, as Other machines rows do, and its STATE and time are what that machine answers when asked; with no answer, STATE is the one it published (`started`), with no time. Run on mbp, whose Desk has a task the Studio runs:
 
 ```text
 $ kanna task list
 Desk
-task-ffb6  Fix the flaky keeper take-back restart test  idle     just now
-task-ac2b  Port the stats page                          started  4m ago   on jeremys-mac-studio
-task-d1dc  Ink 1: threads with marks                    working  2h ago
+task-ffb6  Fix the flaky keeper take-back restart test  idle     idle <1m
+task-ac2b  Port the stats page                          idle     idle 4m  on jeremys-mac-studio
+task-d1dc  Ink 1: threads with marks                    working
 ```
 
 On the machine that runs it, the task is on another app's Desk, not that machine's: it lists under **Other Desks**, saying whose Desk it's on:
@@ -103,14 +103,14 @@ An empty Desk says so under its heading (`(empty)`); with a QUERY, a heading wit
 
 ## 2. Rows
 
-- **Columns:** the task's ID (shortened, [task IDs](task-ids.md)), its name, its STATE, then a tail of what else matters, in this order: its agent, its repo, what it waits for or when it was last active.
+- **Columns:** the task's ID (shortened, [task IDs](task-ids.md)), its name, its STATE, then a tail of what else matters, in this order: its agent, its repo, what it waits for or how long its agent has been idle.
 - **No column headings, no WHERE column:** the Desk and Shelf headings say where.
 - **Agent only when it isn't the default:** a row whose agent isn't `tasks.agent` ([choosing the agent](tasks.md#6-choosing-the-agent)) names it (`codex`); a row on the default says nothing.
 - **Repo only when it isn't the caller's:** never on the default list; with `--all`, a row of another repo shows its folder (`~/work/kmux`).
 - **What it waits for, by name:** a blocked row says `waits for "NAME"`, several separated by commas, each by its ID instead when it has no name.
-- **When it was last active:** Desk rows only (`2m ago`). A Shelf row doesn't say when it was made.
+- **How long its agent has been idle:** Desk rows only (`idle 2h`, or `waiting 5m` when it asks you something), nothing while it works ([Desk view §6](desk-view.md#6-how-long-the-agent-has-been-idle)). A Shelf row doesn't say when it was made.
 - **Order:** the Desk's tasks in the Desk's order, last claimed first, as the app adds them to its strip, wherever they run; the Shelf's in its own order. Making a task active reorders the app's strip but never reaches a daemon ([app Desk §2](app-desk.md#2-rules)), so the list doesn't follow it.
-- **On another machine:** a Desk row of a task another machine runs ends `on MACHINE`, and its last active is when it was claimed. A task on another app's Desk ends `on NAME's Desk`, the app named by its machine ([machine links §4](machine-links.md#4-projects-desks-and-claims)).
+- **On another machine:** a Desk row of a task another machine runs ends `on MACHINE`, and its time is that machine's own. A task on another app's Desk ends `on NAME's Desk`, the app named by its machine ([machine links §4](machine-links.md#4-projects-desks-and-claims)).
 
 ## 3. STATE
 
@@ -147,6 +147,8 @@ The same object as before, filtered the same way (the caller's repo unless `--al
 | `replied` | each Shelf task and Desk task | `true` when a message to the planner waits |
 | `agent` | the reply | the default agent (`tasks.agent`) of the caller's repo |
 | `repo` | each Desk task | its repo, as Shelf tasks have |
+| `idleSince` | each Desk task | when its agent stopped working or began to wait for you, in seconds since 1970 by the clock of the machine that runs it; null while it works or when it never ran a turn |
+| `status` | a Desk task another machine runs | its agent's status there, when that machine answered |
 | `machine`, `state` | a Desk task another machine runs | the machine, and the state it published, as in `elsewhere` |
 | `otherDesks` | the reply | the tasks running here on another app's Desk, each with `desk`: whose (`mbp`) |
 
@@ -162,14 +164,15 @@ sequenceDiagram
     CLI->>App: task list
     App-->>CLI: claimed panes (name, status, leftAt, whose claim)
     CLI->>D: tasks list {repo, merged: true}
+    D->>D: ask the machines running claimed tasks (status, idleSince)
     D->>D: git per worktree, on a thread
-    D-->>CLI: shelf, desk (repo, merged, replied), claimed (other machines'), agent
+    D-->>CLI: shelf, desk (repo, merged, replied, idleSince), claimed (other machines'), agent
     CLI->>CLI: name Desk panes, split this app's from other apps', merge in claimed, print
 ```
 
 - **The daemon works out `merged`,** since it knows each task's worktree and runs where the repo is, also for a task on another machine. It does it only when asked (`merged: true`: the CLI's other `tasks list` calls, for IDs, don't), on a thread of its own, one thread per worktree, so the list isn't held up by git.
 - **`replied`** is read from the messages not yet delivered whose recipient is `planner`.
-- **This app's Desk, wherever it runs:** a claim on this machine's layout is this app's when it's `mac`; any other is a remote app's, named by its machine ([machine links §4](machine-links.md#4-projects-desks-and-claims)), and goes to `otherDesks`. A task another machine runs is on this app's Desk when its replicated record's `claim` is this machine's name: the daemon lists those as `claimed`, with `leftAt` the time of the claim's op, instead of in `elsewhere`, and the CLI places each among the local Desk rows by `leftAt`.
+- **This app's Desk, wherever it runs:** a claim on this machine's layout is this app's when it's `mac`; any other is a remote app's, named by its machine ([machine links §4](machine-links.md#4-projects-desks-and-claims)), and goes to `otherDesks`. A task another machine runs is on this app's Desk when its replicated record's `claim` is this machine's name: the daemon lists those as `claimed`, with `leftAt` the time of the claim's op, instead of in `elsewhere`, asks the machine for each one's `status` and `idleSince` (3 s at most, and not a machine known to be away), and the CLI places each among the local Desk rows by `leftAt`.
 
 **Tested** by `commands/task.rs`'s `list_tests` (the layout, the agent and repo only where they differ, waits by name), `task_scripts.rs`'s `a_worktree_is_merged_once_its_own_commits_are_in_main`, `tests/cli.rs` (the caller's repo, `--all`, QUERY), `machines_shelf.rs`'s `a_task_on_this_app_s_desk_lists_under_its_desk_wherever_it_runs_and_the_machine_running_it_says_whose_desk` (two daemons: a task the Studio runs for mbp's Desk lists under mbp's Desk `on studio`, and under the Studio's Other Desks `on mbp's Desk`, text and `--json`), e2e `machine_remote_task` (with an app: vm's task on mbp's Desk is in vm's `otherDesks` with `desk` `mbp`, and in mbp's `tasks` with `machine` `vm`), and e2e `task_shelf` (a Desk task reads `replied` while its message to the planner waits, stays so after an unmerged commit, then `merged` once main merges it, and `--json` says `merged`).
 

@@ -42,6 +42,8 @@ use holding::{Contended, Holding, YIELDED};
 pub use instance::MoveHooks;
 pub use phone::{Note, ProjectRecord};
 
+const LIST_WAIT: Duration = Duration::from_secs(3);
+
 pub const WORKTREES: &str = ".kanna-worktrees";
 
 const SCRATCH: &str = ".kanna/tmp";
@@ -1183,7 +1185,6 @@ pub struct Tasks {
     pub on_change: RefCell<Option<Box<dyn Fn(Value)>>>,
     pub claimant: RefCell<String>,
     revision: Cell<u64>,
-    statuses: RefCell<HashMap<String, (String, f64)>>,
     spoke: RefCell<HashSet<String>>,
     replica: RefCell<Replica>,
     pub roster: RefCell<Option<Box<dyn Fn() -> Roster>>>,
@@ -1360,7 +1361,6 @@ impl Tasks {
             next: Cell::new(0),
             claimant: RefCell::new(MAC_APP.into()),
             revision: Cell::new(0),
-            statuses: RefCell::default(),
             spoke: RefCell::default(),
             turns: RefCell::default(),
             quitting: RefCell::default(),
@@ -1462,7 +1462,8 @@ impl Tasks {
         let desk = running
             .into_iter()
             .map(|(_, entry, pane)| {
-                let mut value = json!({ "id": entry.id, "pane": pane, "madeAt": num(entry.made_at) });
+                let shown = self.core.upgrade().and_then(|core| core.pane(&pane)).and_then(|p| p.status().map(String::from));
+                let mut value = json!({ "id": entry.id, "pane": pane, "madeAt": num(entry.made_at), "idleSince": self.idle_since(&entry.id, shown.as_deref()).map_or(Value::Null, num) });
                 self.stack_fields(&entry, &mut value);
                 value
             })
@@ -2411,9 +2412,25 @@ impl Tasks {
         let Some(id) = self.task_of(pane) else { return };
         match self.db.last_status(&id) {
             Ok(last) if last.as_deref() == Some(status) => {}
-            Ok(_) => self.note(pane, Change::new("status").by(Some("daemon")).with("status", json!(status))),
+            Ok(_) => {
+                self.note(pane, Change::new("status").by(Some("daemon")).with("status", json!(status)));
+                self.changed();
+            }
             Err(error) => log!("kanna-daemon: couldn't read {id}'s last status in {}: {error}", db::FILE),
         }
+    }
+
+    fn agent_since(&self, id: &str, shown: Option<&str>) -> Option<(Status, f64)> {
+        let since = self.db.agent_since(id).unwrap_or_else(|error| {
+            log!("kanna-daemon: couldn't read {id}'s statuses in {}: {error}", db::FILE);
+            None
+        });
+        let shown = shown.and_then(Status::parse);
+        since.filter(|(status, _)| shown.is_none_or(|shown| shown == *status))
+    }
+
+    fn idle_since(&self, id: &str, shown: Option<&str>) -> Option<f64> {
+        self.agent_since(id, shown).filter(|(status, _)| *status != Status::Working).map(|(_, at)| at)
     }
 
     pub fn settle_statuses(&self) {
@@ -2474,7 +2491,6 @@ impl Tasks {
             self.answered(pane, status);
         }
         self.find_session(pane);
-        self.saw_status(pane, status);
         if turn_over || status == Some(Status::NeedsYou) {
             self.keep_last_words(pane);
         }
@@ -4435,8 +4451,8 @@ impl Tasks {
         Ok(Map::from_iter([("task".to_string(), value)]))
     }
 
-    fn listed(&self, args: &Value, responder: Responder) {
-        let mut listed = self.list(args);
+    fn listed(self: &Rc<Self>, args: &Value, responder: Responder) {
+        let listed = self.list(args);
         if args.get("merged") != Some(&Value::Bool(true)) {
             return responder.reply(Ok(listed));
         }
@@ -4449,6 +4465,49 @@ impl Tasks {
             .filter(|e| repo.is_none_or(|r| e.repo == r))
             .map(|e| (e.id.clone(), PathBuf::from(&e.repo), e.folder.as_ref().map_or_else(|| Path::new(&e.repo).join(WORKTREES).join(&e.id), PathBuf::from)))
             .collect();
+        let asked = self.ask_claimed(&listed);
+        crate::runtime::spawn("listing tasks", async move {
+            let mut listed = listed;
+            let theirs = asked.await;
+            for task in listed.get_mut("claimed").and_then(Value::as_array_mut).into_iter().flatten() {
+                let Some(told) = theirs.iter().find(|t| t["id"] == task["id"]) else { continue };
+                task["status"] = told["status"].clone();
+                task["idleSince"] = told["idleSince"].clone();
+                task["running"] = json!(told["status"] != "exited");
+            }
+            Self::reply_merged(listed, worktrees, responder);
+        });
+    }
+
+    fn ask_claimed(&self, listed: &Map) -> impl std::future::Future<Output = Vec<Value>> + 'static {
+        let now = Instant::now();
+        let claimed = listed.get("claimed").and_then(Value::as_array).into_iter().flatten();
+        let machines: HashSet<&str> = claimed.filter(|t| !self.is_away(t["owner"].as_str().unwrap_or_default(), now)).filter_map(|t| t["machine"].as_str()).collect();
+        let answers: Vec<_> = self.core.upgrade().map_or(vec![], |core| {
+            machines
+                .into_iter()
+                .map(|machine| {
+                    let (sender, answer) = tokio::sync::oneshot::channel();
+                    core.handle(json!({ "cmd": "machine", "args": { "action": "call", "host": machine, "cmd": "tasks", "args": { "action": "list" } } }), move |reply| {
+                        let _ = sender.send(reply);
+                    });
+                    answer
+                })
+                .collect()
+        });
+        async move {
+            let until = tokio::time::Instant::now() + LIST_WAIT;
+            let mut told = vec![];
+            for answer in answers {
+                if let Ok(Ok(reply)) = tokio::time::timeout_at(until, answer).await {
+                    told.extend(reply["desk"].as_array().cloned().unwrap_or_default());
+                }
+            }
+            told
+        }
+    }
+
+    fn reply_merged(mut listed: Map, worktrees: Vec<(String, PathBuf, PathBuf)>, responder: Responder) {
         std::thread::spawn(move || {
             let merged: HashSet<String> = std::thread::scope(|scope| {
                 let checks: Vec<_> = worktrees.iter().map(|(id, repo, worktree)| scope.spawn(move || task_scripts::merged(repo, worktree).then(|| id.clone()))).collect();
@@ -4499,6 +4558,9 @@ impl Tasks {
             .map(|r| {
                 let mut value = json!({ "id": r.entry.id, "short": self.short(&r.entry.id), "pane": r.pane, "repo": r.entry.repo, "replied": replied.contains(&r.entry.id), "branch": opt(r.entry.folder.as_deref().and_then(branch_of).as_deref()) });
                 self.stack_fields(&r.entry, &mut value);
+                let shown = core.as_ref().and_then(|core| core.pane(&r.pane)).and_then(|p| p.status().map(String::from));
+                value["idleSince"] = self.idle_since(&r.entry.id, shown.as_deref()).map_or(Value::Null, num);
+                value["status"] = opt(shown.as_deref());
                 value["run"] = opt(self.run_stage(&r.entry.id).as_deref());
                 value
             })
@@ -7631,10 +7693,15 @@ esac"#, protocol.display()));
         tasks.status("term-7", None, false);
         tasks.status("term-7", Some("working"), false);
         assert_eq!(rows(), ["working"], "the stored status carries the turn across a restart");
+        assert_eq!(tasks.idle_since("task-1dfb12c2", Some("working")), None, "a working agent isn't idle");
         tasks.status("term-7", Some("needs-you"), false);
         tasks.stopping.borrow_mut().insert("term-7".into());
         tasks.status("term-7", Some("idle"), false);
         assert_eq!(rows(), ["working", "needs-you"], "what an agent says on its way out isn't an answer");
+        let asked = db.events("task-1dfb12c2").unwrap().last().unwrap().at;
+        assert_eq!(tasks.idle_since("task-1dfb12c2", Some("needs-you")), Some(asked));
+        assert_eq!(open().idle_since("task-1dfb12c2", Some("needs-you")), Some(asked), "a restart keeps when it began to wait");
+        assert_eq!(tasks.idle_since("task-1dfb12c2", Some("idle")), None, "the time of another status isn't this one's");
         tasks.stopping.borrow_mut().remove("term-7");
         tasks.status("term-7", Some("idle"), true);
         db.log("task-1dfb12c2", &Change::new("stopped")).unwrap();
@@ -8570,6 +8637,11 @@ esac"#, protocol.display()));
         }
         let shown = |id: &str| tasks.shelf_here(&project).into_iter().find(|t| t["id"] == id).unwrap();
         assert_eq!((shown(&a)["status"].as_str(), &shown(&a)["queue"]), (Some("stopped"), &Value::Null), "not queued yet");
+
+        for (what, status, at) in [("status", "working", 40.0), ("status", "idle", 50.0), ("looked", "", 90.0)] {
+            db.log(&a, &Change { at: Some(at), ..Change::new(what).with("status", json!(status)) }).unwrap();
+        }
+        assert_eq!(shown(&a)["since"], json!(50), "since its turn ended, not since you looked at it");
 
         let first = queue.add(&json!({ "task": a, "by": "user" })).unwrap();
         let second = queue.add(&json!({ "task": b, "by": "user" })).unwrap();

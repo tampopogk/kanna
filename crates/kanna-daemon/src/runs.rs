@@ -1699,14 +1699,19 @@ impl Runs {
         let asking: Vec<String> = self.live.borrow().iter().filter(|l| l.row.state == "waiting" && l.visits.iter().any(|v| matches!(v.work, Work::Ask { .. }) && !v.ending)).map(|l| l.row.task.clone()).collect();
         let want: HashSet<String> = asking.iter().filter_map(|task| tasks.agent_pane(task)).collect();
         let had = self.flagged.replace(want.clone());
+        let mut flipped = false;
         for pane in had.union(&want) {
             let waits = want.contains(pane);
             if core.pane(pane).is_some_and(|p| p.waits_on_you != waits) {
                 core.with_pane_mut(pane, |p| p.waits_on_you = waits);
+                flipped = true;
                 if let Some(on_status) = self.on_status.borrow().as_ref() {
                     on_status(pane);
                 }
             }
+        }
+        if flipped {
+            tasks.changed();
         }
     }
 
