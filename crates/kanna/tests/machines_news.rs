@@ -192,3 +192,28 @@ fn a_merge_reaches_the_other_machines_planner_as_queued_then_landed() {
     let landed = told_line(mbp, before + 1);
     assert_eq!(landed, "\"Fix\" (on vm) merged into main and left the merge queue");
 }
+
+#[test]
+fn a_planner_that_moves_takes_what_it_was_told_along_and_hears_the_rest_where_it_is() {
+    let (mut mbp, vm) = (machine("mbp"), machine("vm"));
+    pair(&mbp.daemon, &vm.daemon);
+    let tasks = ["One", "Two"].map(|name| new_task(&mbp.daemon, &mbp.repo, &[name, "go", "--agent", CAT]));
+    within(30, "vm to know the tasks", || tasks.iter().all(|task| record(&vm.daemon, task)["state"].is_string()));
+    plan(&mut mbp);
+    let screen = ask(&mbp.daemon, "read", json!({ "pane": mbp.planner }))["text"].as_str().unwrap().to_string();
+    let session = screen.lines().find_map(|l| l.trim().strip_prefix("session ")).unwrap().to_string();
+    let slug: String = mbp.repo.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let transcripts = mbp.daemon.dir.join("home/.claude/projects").join(slug);
+    std::fs::create_dir_all(&transcripts).unwrap();
+    std::fs::write(transcripts.join(format!("{session}.jsonl")), "{\"type\":\"user\",\"text\":\"what we decided\"}\n").unwrap();
+    as_planner(&mbp, &["task", "pick", &tasks[0]]).ok();
+
+    as_planner(&mbp, &["planner", "move", "vm"]).ok();
+    within(60, "the planner to be gone from mbp", || mbp.daemon.kanna_in(&mbp.repo, &["planner", "list", "--json"]).json()["gone"].is_object());
+    settle();
+    assert_eq!((told(&mbp).len(), told(&vm).len()), (0, 0), "it isn't told what it did before it moved: {:?}", told(&vm));
+    mbp.daemon.kanna_in(&mbp.repo, &["task", "shelve", &tasks[0]]).ok();
+    hears(&vm, "vm", 0, &["\"One\" (on mbp) moved to the Shelf"]);
+    settle();
+    assert_eq!((told(&mbp).len(), told(&vm).len()), (0, 1), "mbp's daemon tells it nothing more");
+}
