@@ -78,6 +78,7 @@ pub struct Entry {
     pub merge_failed: Option<Value>,
     /// What its agent asked when Kanna hung it up without an answer, kept until it next starts.
     pub asked: Option<Ask>,
+    pub fetching: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -170,6 +171,7 @@ impl Entry {
                 "queued": opt(self.queued.as_deref()),
                 "mergeFailed": self.merge_failed.clone().unwrap_or(Value::Null),
                 "asked": self.asked.as_ref().map_or(Value::Null, Ask::to_value),
+                "fetching": self.fetching,
             }),
         }
     }
@@ -203,6 +205,7 @@ impl Entry {
             queued: text("queued"),
             merge_failed: row.doc.get("mergeFailed").filter(|v| v.is_object()).cloned(),
             asked: Ask::from_value(row.doc.get("asked")),
+            fetching: row.doc.get("fetching") == Some(&Value::Bool(true)),
         }
     }
 
@@ -211,9 +214,13 @@ impl Entry {
     }
 
     fn command_with(&self, session: Option<&str>, prompts: Prompts) -> String {
+        self.command_opening(session, prompts, None)
+    }
+
+    fn command_opening(&self, session: Option<&str>, prompts: Prompts, opening: Option<&str>) -> String {
         let command = in_its_terminal(&asking(&self.agent, prompts));
         let agent = agent(&self.agent);
-        let told = told_task(self.brief().as_deref());
+        let told = told_task(opening, self.brief().as_deref());
         let first = |command: String| match agent.and_then(|a| a.prompt) {
             Some(flag) => format!("{command} {flag} {told}"),
             None => format!("{command} {told}"),
@@ -449,10 +456,11 @@ fn setting_agent(folder: &Path) -> Option<String> {
 pub const PLANNER_ROLE: &str = "You are the Kanna planning agent.";
 
 /// A task's agent's first message, as a shell word: who it is (its terminal from `$KANNA_TERMINAL` as it starts), then its task.
-fn told_task(message: Option<&str>) -> String {
+fn told_task(opening: Option<&str>, message: Option<&str>) -> String {
+    let opening = opening.map_or(String::new(), |opening| format!(" {opening}"));
     let after = match message {
-        Some(message) => format!("), in your task's worktree. Your task: {message}"),
-        None => "), in your task's worktree.".to_string(),
+        Some(message) => format!("), in your task's worktree.{opening} Your task: {message}"),
+        None => format!("), in your task's worktree.{opening}"),
     };
     format!("{}\"$KANNA_TERMINAL\"{}", quote("You're a task's agent in Kanna (terminal "), quote(&after))
 }
@@ -997,7 +1005,16 @@ struct Starting {
     app: Option<String>,
     by: Option<String>,
     responder: Answer,
+    opening: Option<String>,
 }
+
+#[derive(Default)]
+struct Hearing {
+    launched: bool,
+    ended: Option<Result<(), String>>,
+}
+
+type HearMain = Rc<dyn Fn(String, Option<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>>;
 
 type Then = Box<dyn FnOnce(Option<String>)>;
 
@@ -1166,6 +1183,10 @@ pub struct Tasks {
     pub cloud: RefCell<Option<Rc<crate::cloud::Link>>>,
     asked: RefCell<HashMap<u64, Asked>>,
     pub queue_hook: RefCell<Option<Rc<dyn Fn(&str, &Value) -> Result<Map, KmuxError>>>>,
+    pub hear_main: RefCell<Option<HearMain>>,
+    hearing: RefCell<HashMap<String, Hearing>>,
+    told_main: RefCell<HashMap<String, String>>,
+    landed_there: RefCell<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
     cancels: RefCell<HashMap<String, String>>,
     away: RefCell<HashMap<String, Away>>,
     refused: RefCell<HashMap<String, Instant>>,
@@ -1381,6 +1402,10 @@ impl Tasks {
             cloud: RefCell::default(),
             asked: RefCell::default(),
             queue_hook: RefCell::default(),
+            hear_main: RefCell::default(),
+            hearing: RefCell::default(),
+            told_main: RefCell::default(),
+            landed_there: RefCell::default(),
             cancels: RefCell::default(),
             away: RefCell::default(),
             refused: RefCell::default(),
@@ -2562,6 +2587,7 @@ impl Tasks {
     pub fn tick(self: &Rc<Self>) -> Option<Instant> {
         let now = Instant::now();
         let core = self.core.upgrade()?;
+        self.hear_again(&core);
         let running = self.running_on_shelf(&core);
         self.waiting_on_you.borrow_mut().retain(|pane, _| running.iter().any(|(p, _)| p == pane));
         {
@@ -5128,7 +5154,13 @@ impl Tasks {
                 }
                 tasks.refill();
                 let out = Map::from_iter([("task".to_string(), json!(task)), ("pane".to_string(), json!(pane)), ("place".to_string(), json!(place))]);
-                core.hang_up(&pane.clone(), move |hung_up| responder.reply(hung_up.map(|_| out)));
+                let halted = tasks.task_of(&pane).filter(|_| !yielded).map(|id| (Rc::downgrade(&tasks), id));
+                core.hang_up(&pane, move |hung_up| {
+                    if let Some((tasks, id)) = halted.and_then(|(tasks, id)| Some((tasks.upgrade()?, id))) {
+                        tasks.hearing.borrow_mut().remove(&id);
+                    }
+                    responder.reply(hung_up.map(|_| out))
+                });
             };
             if own {
                 this.end_agent_after_turn(&ending, &agent, then)
@@ -5267,6 +5299,7 @@ impl Tasks {
 
     fn finish(self: &Rc<Self>, entry: &Entry) {
         let keep = self.keeping.borrow_mut().remove(&entry.id);
+        let heard = self.landed_there.borrow_mut().remove(&entry.id);
         let Some(folder) = entry.folder.clone().map(PathBuf::from).filter(|f| f.is_dir()) else { return self.merged(&entry.id, Merge::Unknown) };
         if !task_scripts::is_linked(&folder) {
             return self.merged(&entry.id, Merge::Unknown);
@@ -5299,6 +5332,9 @@ impl Tasks {
         let task = Self::script_task(entry, &folder);
         let this = Rc::downgrade(self);
         crate::runtime::spawn("a done task's worktree", async move {
+            if let Some(heard) = heard {
+                let _ = heard.await;
+            }
             let cleaned = crate::runtime::off_loop(move || Self::clean_up_done(task, folder, teardown, scripts.timeout, judge)).await;
             if let (Some(this), Some((id, changes))) = (this.upgrade(), cleaned) {
                 this.finished(&id, changes);
@@ -5573,9 +5609,9 @@ impl Tasks {
         }
         if let Some(folder) = entry.folder.clone() {
             if Path::new(&folder).is_dir() {
-                return self.resumed(entry, move |this, entry| this.launch(Starting { entry, app, by, responder }, folder, None));
+                return self.resumed(entry, move |this, entry| this.launch(Starting { entry, app, by, responder, opening: None }, folder, None));
             }
-            (entry.folder, entry.session) = (None, None);
+            (entry.folder, entry.session, entry.fetching) = (None, None, false);
         }
         if let Some(birth) = entry.birth.clone() {
             let me = self.machines().me.name;
@@ -5601,13 +5637,121 @@ impl Tasks {
             false => entry.id.clone(),
         };
         let (repo, this, bases) = (PathBuf::from(&entry.repo), Rc::downgrade(self), self.stack_of(&entry));
-        self.pending.borrow_mut().insert(token, Starting { entry, app, by, responder });
+        let (deciding, decided) = tokio::sync::oneshot::channel();
+        let (id, hearing) = (entry.id.clone(), entry.repo.clone());
+        let (task, main) = (id.clone(), repo.clone());
+        self.pending.borrow_mut().insert(token, Starting { entry, app, by, responder, opening: None });
         crate::runtime::spawn("a task's worktree", async move {
-            let result = crate::runtime::off_loop(move || stacks::make(&repo, &name, bases)).await.unwrap_or_else(|| Err("making it stopped before it was done".to_string()));
+            let made = move || stacks::make_saying(&repo, &name, bases, |on_main| {
+                let _ = deciding.send(on_main);
+            });
+            let result = crate::runtime::off_loop(made).await.unwrap_or_else(|| Err("making it stopped before it was done".to_string()));
+            let ended = match &result {
+                Ok(Made::Worktree { folder, on_main: true, .. }) => this.upgrade().and_then(|this| this.ended_early(&task)).map(|ended| (ended, PathBuf::from(folder))),
+                _ => None,
+            };
+            let heard = match ended {
+                Some((ended, folder)) => crate::runtime::off_loop(move || task_events::main_heard(&main, &folder, ended.err().as_deref())).await,
+                None => None,
+            };
             if let Some(this) = this.upgrade() {
-                this.worktree_made(token, result);
+                this.worktree_made(token, result, heard);
             }
         });
+        self.hear_for(id, hearing, async move { decided.await == Ok(true) });
+    }
+
+    fn hear_for(self: &Rc<Self>, id: String, repo: String, wanted: impl std::future::Future<Output = bool> + 'static) {
+        let Some(hear) = self.hear_main.borrow().clone() else { return };
+        let this = Rc::downgrade(self);
+        crate::runtime::spawn("origin's main for a task", async move {
+            if !wanted.await {
+                return;
+            }
+            if let Some(this) = this.upgrade() {
+                this.hearing.borrow_mut().entry(id.clone()).or_default();
+            }
+            let ended = hear(repo, None).await;
+            let Some(this) = this.upgrade() else { return };
+            if let Err(why) = &ended {
+                log!("kanna-daemon: {id} starts from main as last heard: {why}");
+            }
+            let launched = match this.hearing.borrow_mut().get_mut(&id) {
+                Some(hearing) => {
+                    hearing.ended = Some(ended);
+                    hearing.launched
+                }
+                None => false,
+            };
+            if launched {
+                this.say_main(&id);
+            }
+        });
+    }
+
+    fn ended_early(&self, id: &str) -> Option<Result<(), String>> {
+        let ended = self.hearing.borrow_mut().get_mut(id)?.ended.take()?;
+        self.hearing.borrow_mut().remove(id);
+        Some(ended)
+    }
+
+    fn opening(&self, entry: &Entry, folder: &str, heard: Option<task_events::MainHeard>) -> Option<String> {
+        if let Some(heard) = heard {
+            self.told_main.borrow_mut().extend(heard.head.map(|head| (entry.id.clone(), head)));
+            return Some(heard.text);
+        }
+        let at = task_scripts::base(Path::new(folder)).filter(|at| !at.is_empty());
+        if at.is_none() || !messages::AGENTS.contains(&program(&entry.agent)) {
+            self.hearing.borrow_mut().remove(&entry.id);
+            return None;
+        }
+        self.hearing.borrow_mut().entry(entry.id.clone()).or_default();
+        at.map(|at| task_events::fetching_text(&at))
+    }
+
+    fn launched(self: &Rc<Self>, id: &str) {
+        let ended = self.hearing.borrow_mut().get_mut(id).is_some_and(|hearing| {
+            hearing.launched = true;
+            hearing.ended.is_some()
+        });
+        if ended {
+            self.say_main(id);
+        }
+    }
+
+    fn say_main(self: &Rc<Self>, id: &str) {
+        let Some(ended) = self.hearing.borrow_mut().get_mut(id).and_then(|hearing| hearing.ended.take()) else { return };
+        let Some((repo, folder)) = self.known(id).and_then(|e| Some((PathBuf::from(e.repo), PathBuf::from(e.folder?)))) else {
+            self.hearing.borrow_mut().remove(id);
+            return;
+        };
+        let (this, id) = (Rc::downgrade(self), id.to_string());
+        crate::runtime::spawn("what origin's main came to", async move {
+            let heard = crate::runtime::off_loop(move || task_events::main_heard(&repo, &folder, ended.err().as_deref())).await;
+            let Some(this) = this.upgrade() else { return };
+            if this.hearing.borrow_mut().remove(&id).is_none() {
+                return;
+            }
+            let heard = heard.unwrap_or_else(task_events::MainHeard::cut_short);
+            let message = this.tell(&id, heard.text);
+            this.told_main.borrow_mut().extend(heard.head.map(|head| (id.clone(), head)));
+            this.alter(&id, Change::new("heard main").by(Some("daemon")).with("message", json!(message)), |e| e.fetching = false);
+        });
+    }
+
+    fn hear_again(self: &Rc<Self>, core: &CoreHandle) {
+        if self.hear_main.borrow().is_none() {
+            return;
+        }
+        let shelf = self.entries.borrow().iter().filter(|e| e.fetching).filter_map(|e| Some((e.held.clone()?, e.clone()))).collect::<Vec<_>>();
+        let desk = self.running.borrow().iter().filter(|r| r.entry.fetching).map(|r| (r.pane.clone(), r.entry.clone())).collect::<Vec<_>>();
+        for (pane, entry) in shelf.into_iter().chain(desk) {
+            if self.hearing.borrow().contains_key(&entry.id) || !alive(core, &pane) {
+                continue;
+            }
+            self.hearing.borrow_mut().insert(entry.id.clone(), Hearing { launched: true, ended: None });
+            self.hear_for(entry.id, entry.repo, std::future::ready(true));
+        }
     }
 
     fn taken_from(&self, entry: &Entry) -> bool {
@@ -5616,12 +5760,15 @@ impl Tasks {
         entry.birth.as_deref().and_then(|birth| replica.record(&entry.id, birth)).is_some_and(|r| r.get(&field)["from"].is_string())
     }
 
-    pub fn worktree_made(self: &Rc<Self>, token: u64, result: Result<Made, String>) {
+    pub fn worktree_made(self: &Rc<Self>, token: u64, result: Result<Made, String>, heard: Option<task_events::MainHeard>) {
         let Some(mut starting) = self.pending.borrow_mut().remove(&token) else { return };
         self.settled(&starting.entry.id);
         match result {
-            Ok(Made::Worktree { folder, branch, bases }) => {
+            Ok(Made::Worktree { folder, branch, bases, on_main }) => {
                 (starting.entry.bases, starting.entry.conflict) = (bases, None);
+                if on_main && self.hear_main.borrow().is_some() {
+                    starting.opening = self.opening(&starting.entry, &folder, heard);
+                }
                 self.launch(starting, folder, Some(branch))
             }
             Ok(Made::Conflict(why)) => {
@@ -5633,7 +5780,10 @@ impl Tasks {
                 log!("kanna-daemon: {id} stays blocked: {why}");
                 starting.responder.reply(Err(KmuxError::new("conflict", format!("{} stays blocked: {why}", self.short(&id)))))
             }
-            Err(error) => starting.responder.reply(Err(KmuxError::new("failed", format!("couldn't make {}'s worktree: {error}", starting.entry.id)))),
+            Err(error) => {
+                self.hearing.borrow_mut().remove(&starting.entry.id);
+                starting.responder.reply(Err(KmuxError::new("failed", format!("couldn't make {}'s worktree: {error}", starting.entry.id))))
+            }
         }
     }
 
@@ -5686,12 +5836,12 @@ impl Tasks {
 
     fn launch(self: &Rc<Self>, starting: Starting, folder: String, branch: Option<String>) {
         let Some(core) = self.core.upgrade() else { return starting.responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))) };
-        let Starting { entry, app, by, responder } = starting;
+        let Starting { entry, app, by, responder, opening } = starting;
         self.launching.borrow_mut().insert(entry.id.clone());
         let name = entry.name.clone().filter(|n| core.pane(n).is_none());
         let session = (agent(&entry.agent).is_some_and(|a| a.named.is_some()) && entry.session.is_none()).then(uuid).and_then(Result::ok);
         let turn = if entry.session.is_none() && entry.brief().is_some() { Turn::told() } else { Turn::default() };
-        let first = entry.command(session.as_deref());
+        let first = entry.command_opening(session.as_deref(), prompts(&config_files(Path::new(&entry.repo))), opening.as_deref());
         let setup = self.setup_first(&entry, Path::new(&folder), &first);
         let mut args = json!({ "type": "term", "dock": "left", "frozen": true, "task": entry.id, "cwd": folder, "cmd": setup.as_ref().map_or(first, |(command, _)| command.clone()), "wait": false });
         if let Some(name) = &name {
@@ -5708,6 +5858,7 @@ impl Tasks {
             this.launching.borrow_mut().remove(&entry.id);
             this.settled(&entry.id);
             if let Some(error) = failed(&reply) {
+                this.hearing.borrow_mut().remove(&entry.id);
                 return responder.reply(Err(error));
             }
             let pane = reply.get("pane").and_then(|p| string(p, "id")).unwrap_or("").to_string();
@@ -5717,6 +5868,7 @@ impl Tasks {
             let mut ran = entry.clone();
             ran.workspace = reply.get("workspace").and_then(|w| string(w, "id")).map(String::from).or(ran.workspace);
             ran.folder = Some(folder.clone());
+            ran.fetching |= this.hearing.borrow().contains_key(&entry.id);
             ran.session = ran.session.or(session);
             let renamed = this.entries.borrow().iter().find(|e| e.id == ran.id).map(|e| e.name.clone()).filter(|now| *now != ran.name);
             if let Some(core) = weak.upgrade() {
@@ -5733,6 +5885,7 @@ impl Tasks {
                 Some(app) => this.started(&pane, ran, app, by.as_deref()),
                 None => this.running_here(&pane, ran, turn, by.as_deref()),
             };
+            this.launched(&entry.id);
             this.with_branch(published.map(|_| out), &folder, branch, responder);
         });
     }
@@ -6107,6 +6260,7 @@ impl Tasks {
         }
         let open: HashSet<String> = self.open_tasks().into_iter().map(|e| e.id).collect();
         self.merges.borrow_mut().retain(|id, _| open.contains(id));
+        self.told_main.borrow_mut().retain(|id, _| open.contains(id) || self.is_starting(id));
         let relabelled = self.open_tasks().iter().any(|e| before.iter().find(|(id, _)| *id == e.id).is_none_or(|(_, was)| *was != self.merge_label(e)));
         let moved = relabelled || seen.iter().any(|repo| !repo.tasks.is_empty());
         for repo in seen {
@@ -6117,7 +6271,7 @@ impl Tasks {
                 }
             }
             for task in &repo.tasks {
-                self.heard_main(task, &repo.name);
+                self.heard_main(task, &repo.name, &repo.main.head);
             }
         }
         if moved {
@@ -6125,8 +6279,11 @@ impl Tasks {
         }
     }
 
-    fn heard_main(&self, task: &task_events::SeenTask, main: &str) {
+    fn heard_main(&self, task: &task_events::SeenTask, main: &str, head: &str) {
         let Some(entry) = self.open_tasks().into_iter().find(|e| e.id == task.id) else { return };
+        if entry.fetching || self.told_main.borrow().get(&entry.id).is_some_and(|told| told == head) {
+            return;
+        }
         let waiting = |event| Sent::of(&entry.sent, event).is_some_and(|sent| self.waiting(sent.message));
         if hears_conflicts(&entry) {
             let event = TaskEvent::MainConflicts;
@@ -6293,12 +6450,12 @@ mod tests {
         let mut entry = Entry { id: "task-1dfb12c2".into(), name: None, message: Some("go".into()), repo: "/r".into(), by: None, made_at: 0.0, agent: "/bin/claude".into(), folder: None, session: None, held: None, ..Default::default() };
         let id = uuid().unwrap();
         assert!(id.len() == 36 && id.chars().nth(14) == Some('4'), "{id}");
-        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(None, Some("go"))));
         entry.folder = Some("/r/.kanna-worktrees/task-0000c0de".into());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage {}", told_task(Some("go"))), "a task with no session of its own starts fresh");
-        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(Some("go"))), "and names the session it starts");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage {}", told_task(None, Some("go"))), "a task with no session of its own starts fresh");
+        assert_eq!(entry.command_with(Some(&id), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id {id} {}", told_task(None, Some("go"))), "and names the session it starts");
         entry.session = Some(id.clone());
-        let told = told_task(entry.message.as_deref());
+        let told = told_task(None, entry.message.as_deref());
         assert_eq!(entry.command_with(None, Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --resume '{id}' || /bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id '{id}' {told}"), "claude refuses the second if the first found a conversation");
     }
 
@@ -6309,9 +6466,9 @@ mod tests {
     #[test]
     fn a_codex_task_resumes_only_its_own_session() {
         let mut entry = started("codex");
-        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("codex --yolo --no-daemon {}", told_task(Some("go"))), "codex can't be given a session ID");
+        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("codex --yolo --no-daemon {}", told_task(None, Some("go"))), "codex can't be given a session ID");
         entry.folder = Some("/r/.kanna-worktrees/task-0000c0de".into());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("codex --yolo --no-daemon {}", told_task(Some("go"))), "until its session is known, it starts fresh");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("codex --yolo --no-daemon {}", told_task(None, Some("go"))), "until its session is known, it starts fresh");
         entry.session = Some("01a13ca7-c348-70f2-82e8-f27af07b17f5".into());
         assert_eq!(entry.command_with(None, Prompts::Skip), "codex --yolo --no-daemon resume '01a13ca7-c348-70f2-82e8-f27af07b17f5'");
     }
@@ -6330,7 +6487,7 @@ mod tests {
         entry.folder = Some(worktree.to_string_lossy().into_owned());
         entry.session = latest_codex_session(&sessions, &worktree, made);
         assert_eq!(entry.session, None, "the agent's newer session elsewhere isn't the task's");
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("codex --yolo --no-daemon {}", told_task(Some("go"))), "so it starts fresh from its first message");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("codex --yolo --no-daemon {}", told_task(None, Some("go"))), "so it starts fresh from its first message");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -6356,9 +6513,9 @@ mod tests {
     #[test]
     fn an_opencode_task_resumes_the_session_found_for_its_worktree() {
         let mut entry = started("opencode");
-        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("opencode --prompt {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("opencode --prompt {}", told_task(None, Some("go"))));
         entry.folder = Some("/r/.kanna-worktrees/task-0000c0de".into());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("opencode --prompt {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("opencode --prompt {}", told_task(None, Some("go"))));
         entry.session = Some("ses_1".into());
         assert_eq!(entry.command_with(None, Prompts::Skip), "opencode --session 'ses_1'");
     }
@@ -6366,9 +6523,9 @@ mod tests {
     #[test]
     fn an_antigravity_task_resumes_only_the_conversation_it_said() {
         let mut entry = started("/usr/local/bin/agy");
-        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/usr/local/bin/agy --dangerously-skip-permissions -i {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/usr/local/bin/agy --dangerously-skip-permissions -i {}", told_task(None, Some("go"))));
         entry.folder = Some("/r/.kanna-worktrees/task-0000c0de".into());
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/usr/local/bin/agy --dangerously-skip-permissions -i {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("/usr/local/bin/agy --dangerously-skip-permissions -i {}", told_task(None, Some("go"))));
         entry.session = Some("c1".into());
         assert_eq!(entry.command_with(None, Prompts::Skip), "/usr/local/bin/agy --dangerously-skip-permissions --conversation 'c1'");
     }
@@ -6377,18 +6534,18 @@ mod tests {
     fn an_agent_kanna_doesn_t_know_starts_again_with_its_first_message() {
         let mut entry = started("aider");
         entry.folder = Some("/r/.kanna-worktrees/task-0000c0de".into());
-        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("aider {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("aider {}", told_task(None, Some("go"))));
     }
 
     #[test]
     fn a_task_s_agent_asks_permission_unless_you_said_to_skip_it() {
         let mut entry = started("/bin/claude");
-        assert_eq!(entry.command_with(Some("u"), Prompts::Ask), format!("/bin/claude --disallowedTools=SendMessage --session-id u {}", told_task(Some("go"))));
-        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id u {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Ask), format!("/bin/claude --disallowedTools=SendMessage --session-id u {}", told_task(None, Some("go"))));
+        assert_eq!(entry.command_with(Some("u"), Prompts::Skip), format!("/bin/claude --dangerously-skip-permissions --disallowedTools=SendMessage --session-id u {}", told_task(None, Some("go"))));
         entry.agent = "codex".into();
-        assert_eq!(entry.command_with(None, Prompts::Ask), format!("codex --no-daemon {}", told_task(Some("go"))));
+        assert_eq!(entry.command_with(None, Prompts::Ask), format!("codex --no-daemon {}", told_task(None, Some("go"))));
         entry.agent = "claude --permission-mode plan".into();
-        assert_eq!(entry.command_with(None, Prompts::Skip), format!("claude --permission-mode plan --disallowedTools=SendMessage {}", told_task(Some("go"))), "a command that picks its own mode keeps it");
+        assert_eq!(entry.command_with(None, Prompts::Skip), format!("claude --permission-mode plan --disallowedTools=SendMessage {}", told_task(None, Some("go"))), "a command that picks its own mode keeps it");
     }
 
 
@@ -7142,7 +7299,7 @@ esac"#, protocol.display()));
 
     #[test]
     fn entries_round_trip_through_the_db() {
-        let entry = Entry { asked: Some(Ask { kind: "question".into(), what: Some("Which?".into()) }), notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
+        let entry = Entry { asked: Some(Ask { kind: "question".into(), what: Some("Which?".into()) }), notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })), fetching: true };
         assert_eq!(Entry::from_row(&entry.row(Place::Shelf, Some("p3"))), entry);
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).held, None, "a task on the Shelf isn't held");
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).stopped, None, "nor stopped by the Shelf");
@@ -8692,9 +8849,9 @@ esac"#, protocol.display()));
         assert!(tasks.startable(&entry(&z)).is_ok(), "both blockers are ready");
         let result = Rc::new(RefCell::new(None));
         let seen = result.clone();
-        tasks.pending.borrow_mut().insert(1, Starting { entry: entry(&z), app: None, by: None, responder: Answer::Then(Box::new(move |r| *seen.borrow_mut() = Some(r))) });
+        tasks.pending.borrow_mut().insert(1, Starting { entry: entry(&z), app: None, by: None, responder: Answer::Then(Box::new(move |r| *seen.borrow_mut() = Some(r))), opening: None });
         let bases = tasks.stack_of(&entry(&z));
-        tasks.worktree_made(1, stacks::make(&state, &z, bases));
+        tasks.worktree_made(1, stacks::make(&state, &z, bases), None);
         assert_eq!(result.borrow_mut().take().unwrap().unwrap_err().code, "conflict");
         assert!(!state.join(WORKTREES).join(&z).exists());
         let refused = tasks.startable(&entry(&z)).unwrap_err();
@@ -8736,6 +8893,7 @@ esac"#, protocol.display()));
         draft: Cell<bool>,
         slow: Cell<bool>,
         starting: RefCell<Vec<String>>,
+        began: RefCell<Vec<String>>,
         typed: RefCell<Vec<String>>,
         hung_up: RefCell<Vec<String>>,
         screens: RefCell<HashMap<String, String>>,
@@ -8759,6 +8917,7 @@ esac"#, protocol.display()));
     impl kanna_mux::PaneHost for Agents {
         fn start(&self, pane: &Pane) {
             let Some(core) = self.core.borrow().as_ref().and_then(WeakCore::upgrade) else { return };
+            self.began.borrow_mut().push(pane.command.clone().unwrap_or_default());
             let (id, reporter) = (pane.id.clone(), core.clone());
             if self.slow.get() {
                 return self.starting.borrow_mut().push(id);
@@ -8919,6 +9078,191 @@ esac"#, protocol.display()));
         assert!(t.agents.hung_up.borrow().is_empty(), "claude quit, so it isn't hung up");
         assert_eq!(t.tasks.pane_entry(&pane).and_then(|e| e.stopped).as_deref(), Some("needs-you"));
         assert_eq!(t.session(&pane).as_deref(), Some("given"), "the session Kanna gave claude stays its own");
+    }
+
+    struct Fetching {
+        t: Stopping,
+        runtime: tokio::runtime::Runtime,
+        local: tokio::task::LocalSet,
+        repo: String,
+        ends: Rc<RefCell<Vec<tokio::sync::oneshot::Sender<Result<(), String>>>>>,
+    }
+
+    impl Fetching {
+        fn new(name: &str) -> Fetching {
+            let t = Stopping::new(&format!("fetch-{name}"));
+            let state = fs::canonicalize(&t.state).unwrap();
+            rig_sh(&state, "git init -q --bare -b main origin.git && git clone -q origin.git repo 2>/dev/null && cd repo && git checkout -q -b main && echo base >f && git add f && git commit -q -m first && git push -q -u origin main && git remote set-head origin main && mkdir ../bin && for a in codex other; do printf '#!/bin/sh\nexec sleep 60\n' >../bin/$a && chmod +x ../bin/$a; done");
+            let ends: Rc<RefCell<Vec<_>>> = Rc::default();
+            let asked = ends.clone();
+            *t.tasks.hear_main.borrow_mut() = Some(Rc::new(move |_, _| {
+                let (end, ended) = tokio::sync::oneshot::channel();
+                asked.borrow_mut().push(end);
+                Box::pin(async move { ended.await.unwrap() })
+            }));
+            Fetching { runtime: crate::runtime::build(), local: tokio::task::LocalSet::new(), repo: state.join("repo").to_string_lossy().into_owned(), t, ends }
+        }
+
+        fn run(&self, test: impl FnOnce()) {
+            let _runtime = self.runtime.enter();
+            let _local = self.local.enter();
+            test();
+        }
+
+        fn until(&self, what: &str, done: impl Fn() -> bool) {
+            let by = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < by, "it didn't happen: {what}");
+                self.t.pump();
+                self.local.block_on(&self.runtime, tokio::time::sleep(Duration::from_millis(5)));
+            }
+        }
+
+        fn rest(&self) {
+            let by = Instant::now() + Duration::from_millis(200);
+            self.until("resting", || Instant::now() >= by);
+        }
+
+        fn task(&self, agent: &str) -> String {
+            let agent = self.t.state.join("bin").join(agent).to_string_lossy().into_owned();
+            let id = self.t.tasks.add(&json!({ "repo": self.repo, "name": "Fix", "message": "go", "agent": agent })).map(|m| string(&m["task"], "id").unwrap().to_string()).unwrap();
+            self.t.tasks.entries.borrow_mut().iter_mut().filter(|e| e.id == id).for_each(|e| e.birth = None);
+            id
+        }
+
+        fn start(&self, id: &str) -> String {
+            let done = Rc::new(RefCell::new(None));
+            let seen = done.clone();
+            self.t.tasks.prepare(self.t.tasks.known(id).unwrap(), None, None, Answer::Then(Box::new(move |r| *seen.borrow_mut() = Some(r))));
+            self.until("the start", || done.borrow().is_some());
+            done.borrow_mut().take().unwrap().unwrap();
+            self.t.agents.began.borrow().last().cloned().unwrap()
+        }
+
+        fn moves(&self) -> String {
+            rig_sh(&self.t.state, "rm -rf other && git clone -q origin.git other && cd other && echo theirs >f && git commit -q -am theirs && git push -q origin main && git -C ../repo fetch -q");
+            git(Path::new(&self.repo), &["rev-parse", "origin/main"]).unwrap()
+        }
+
+        fn end(&self, result: Result<(), String>) {
+            self.ends.borrow_mut().remove(0).send(result).unwrap();
+        }
+
+        fn told(&self, id: &str) -> Vec<String> {
+            told(&self.t.tasks, id)
+        }
+
+        fn fetching(&self, id: &str) -> bool {
+            self.t.tasks.known(id).unwrap().fetching
+        }
+    }
+
+    #[test]
+    fn a_start_doesn_t_wait_for_origin_and_its_agent_hears_of_the_fetch_and_then_of_its_end_once() {
+        let f = Fetching::new("moved");
+        f.run(|| {
+            let id = f.task("codex");
+            let first = f.start(&id);
+            assert!(first.contains("s main is being fetched: your worktree is at ") && first.contains("Your task: go"), "{first}");
+            assert_eq!(f.ends.borrow().len(), 1, "the fetch is still running");
+            assert!(f.told(&id).is_empty() && f.fetching(&id));
+            let folder = PathBuf::from(f.t.tasks.known(&id).unwrap().folder.unwrap());
+            rig_sh(&folder, "echo ours >f && git commit -q -am ours");
+            listen(&f.t.tasks);
+            let head = f.moves();
+            listen(&f.t.tasks);
+            assert!(f.told(&id).is_empty(), "the fetch's end says it");
+            f.end(Ok(()));
+            f.until("its end", || !f.told(&id).is_empty());
+            assert!(f.told(&id)[0].contains(&format!("origin/main moved to {}, 1 commit", &head[..8])), "{:?}", f.told(&id));
+            listen(&f.t.tasks);
+            f.rest();
+            assert_eq!(f.told(&id).len(), 1, "main-conflicts doesn't repeat the move: {:?}", f.told(&id));
+            assert!(!f.fetching(&id) && f.ends.borrow().is_empty());
+            assert_eq!(git(&folder, &["log", "-1", "--format=%s"]).unwrap(), "ours", "its worktree isn't moved for it");
+            deliver_all(&f.t.tasks);
+            f.moves_again();
+            listen(&f.t.tasks);
+            assert_eq!(f.told(&id).len(), 1, "the next move is told as ever");
+        });
+    }
+
+    impl Fetching {
+        fn moves_again(&self) {
+            rig_sh(&self.t.state, "cd other && echo more >f && git commit -q -am more && git push -q origin main && git -C ../repo fetch -q");
+        }
+    }
+
+    #[test]
+    fn the_end_is_told_when_main_hasn_t_moved_and_when_origin_is_away() {
+        let f = Fetching::new("same");
+        f.run(|| {
+            for (ended, said) in [(Ok(()), "hasn't moved"), (Err("no route to host".to_string()), "couldn't be fetched (no route to host)")] {
+                let id = f.task("codex");
+                f.start(&id);
+                f.end(ended);
+                f.until("its end", || !f.told(&id).is_empty());
+                f.rest();
+                assert!(f.told(&id).len() == 1 && f.told(&id)[0].contains(said), "{:?}", f.told(&id));
+            }
+        });
+    }
+
+    #[test]
+    fn a_fetch_that_ended_first_is_in_the_opening_words_and_an_agent_without_messages_expects_none() {
+        let f = Fetching::new("opening");
+        f.run(|| {
+            *f.t.tasks.hear_main.borrow_mut() = Some(Rc::new(|_, _| Box::pin(async { Err("no route to host".to_string()) })));
+            let id = f.task("codex");
+            let first = f.start(&id);
+            assert!(first.contains("couldn") && first.contains("(no route to host)") && !first.contains("being fetched"), "{first}");
+            f.rest();
+            assert!(f.told(&id).is_empty() && !f.fetching(&id));
+            let held = Rc::new(RefCell::new(vec![]));
+            let asked = held.clone();
+            *f.t.tasks.hear_main.borrow_mut() = Some(Rc::new(move |_, _| {
+                let (end, ended) = tokio::sync::oneshot::channel::<Result<(), String>>();
+                asked.borrow_mut().push(end);
+                Box::pin(async move { ended.await.unwrap() })
+            }));
+            let id = f.task("other");
+            let first = f.start(&id);
+            assert!(!first.contains("fetched"), "{first}");
+            held.borrow_mut().remove(0).send(Ok(())).unwrap();
+            f.rest();
+            assert!(f.told(&id).is_empty() && !f.fetching(&id));
+        });
+    }
+
+    #[test]
+    fn a_fetch_cut_short_by_a_restart_is_heard_again_and_a_task_stopped_or_done_meanwhile_is_left_alone() {
+        let f = Fetching::new("again");
+        f.run(|| {
+            let id = f.task("codex");
+            f.start(&id);
+            f.t.tasks.hearing.borrow_mut().clear();
+            f.until("a second fetch", || f.ends.borrow().len() == 2);
+            f.ends.borrow_mut().remove(0).send(Ok(())).unwrap();
+            f.end(Ok(()));
+            f.until("its end", || !f.told(&id).is_empty());
+            f.rest();
+            assert_eq!(f.told(&id).len(), 1);
+
+            let stopped = f.task("codex");
+            f.start(&stopped);
+            f.t.answer(|tasks, responder| tasks.stop(&json!({ "task": stopped }), responder)).unwrap();
+            f.end(Ok(()));
+            f.rest();
+            assert!(f.told(&stopped).is_empty(), "a message would start it again: {:?}", f.told(&stopped));
+            assert!(f.fetching(&stopped), "it hears when it's started again");
+
+            let done = f.task("codex");
+            f.start(&done);
+            f.t.answer(|tasks, responder| tasks.done(&json!({ "task": done }), responder)).unwrap();
+            f.end(Ok(()));
+            f.rest();
+            assert!(f.told(&done).is_empty());
+        });
     }
 
     #[derive(Default)]

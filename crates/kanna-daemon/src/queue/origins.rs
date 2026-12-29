@@ -45,6 +45,10 @@ impl State {
         self.again = Some(Instant::now() + wait);
     }
 
+    fn unheard(&self) -> Option<String> {
+        self.away.clone().or_else(|| self.refused.as_ref().filter(|(tip, _)| tip.is_empty()).map(|(_, why)| why.clone()))
+    }
+
     fn waits(&self) -> bool {
         self.again.is_some_and(|at| at > Instant::now())
     }
@@ -55,6 +59,7 @@ pub struct Origins {
     states: RefCell<BTreeMap<String, State>>,
     pub programs: RefCell<Option<Lookup>>,
     pub wake: RefCell<Option<Box<dyn Fn()>>>,
+    answered: tokio::sync::Notify,
 }
 
 impl Origins {
@@ -152,6 +157,42 @@ impl Queue {
         }
     }
 
+    pub(crate) async fn hear(self: Rc<Self>, repo: String, landed: Option<String>) -> Result<(), String> {
+        let path = PathBuf::from(&repo);
+        let asking = path.clone();
+        if crate::runtime::off_loop(move || origin::has_origin(&asking)).await != Some(true) {
+            return Ok(());
+        }
+        let (mut since, mut asked) = (Instant::now(), false);
+        loop {
+            let answered = self.origins.answered.notified();
+            if let Some(landed) = landed.clone() {
+                let path = path.clone();
+                if crate::runtime::off_loop(move || origin::heard(&path).is_some_and(|main| origin::contains(&path, &landed, &main.head))).await == Some(true) {
+                    return Ok(());
+                }
+            }
+            let state = self.origins.of(&repo);
+            let unheard = state.unheard();
+            let enough = match landed {
+                None => state.fetched.is_some_and(|at| at.elapsed() <= FRESH),
+                Some(_) => unheard.is_some() && state.fetched.is_some_and(|at| at >= since),
+            };
+            if enough || (asked && !state.busy) {
+                return unheard.map_or(Ok(()), Err);
+            }
+            if !state.busy {
+                (since, asked) = (Instant::now(), true);
+                self.fetch(&repo);
+            }
+            answered.await;
+        }
+    }
+
+    fn merges(&self, repo: &str) -> bool {
+        self.live.borrow().iter().any(|q| q.repo == repo)
+    }
+
     fn fetch(self: &Rc<Self>, repo: &str) {
         let (remote, path) = (self.origins.remote(), PathBuf::from(repo));
         self.ask(repo, "fetch", move || remote.fetch(&path), |this, repo, fetched| {
@@ -179,7 +220,7 @@ impl Queue {
                 Fetched::Away(why) => log!("kanna-daemon: {repo}'s origin is away: {why}"),
                 Fetched::Refused(why) => {
                     log!("kanna-daemon: {repo}'s origin refuses a fetch: {why}");
-                    if origin::heard(Path::new(repo)).is_none() {
+                    if this.merges(repo) && origin::heard(Path::new(repo)).is_none() {
                         this.needs_you(repo, "Origin refuses the merge queue's fetch", &format!("The merge queue can't fetch origin's main, so it can't start: {why}"));
                     }
                 }
@@ -239,6 +280,7 @@ impl Queue {
                     this.origins.change(&repo, |state| state.put_off());
                 }
             }
+            this.origins.answered.notify_waiters();
             this.soon.set(true);
             if let Some(tasks) = this.tasks.upgrade() {
                 tasks.queue_moved();
@@ -454,7 +496,7 @@ impl Queue {
         states
             .iter()
             .filter(|(key, _)| repo.is_none_or(|repo| same_folder(key) == *repo))
-            .filter(|(_, state)| state.owed.is_some() || state.away.is_some() || state.needs.is_some() || state.refused.is_some())
+            .filter(|(key, state)| state.owed.is_some() || state.needs.is_some() || (self.merges(key) && (state.away.is_some() || state.refused.is_some())))
             .map(|(key, state)| {
                 let owed = state.owed.as_ref().map_or(0, |owed| owed.landings.len());
                 let told = told(state, origin::heard(Path::new(key)).is_some());
@@ -777,5 +819,63 @@ mod tests {
         let apart = owed(Standing::Apart { theirs: theirs.clone(), conflicts: vec![] });
         assert_eq!(said(&apart, true), line("Origin's main moved while it was away.", false, false));
         assert_eq!(said(&State { unjoined: Some(("b".repeat(40), theirs)), ..apart }, true), line("Needs you: origin's main and what landed don't work together.", true, true));
+    }
+
+    fn heard<T>(work: impl std::future::Future<Output = T>) -> T {
+        tokio::task::LocalSet::new().block_on(&crate::runtime::build(), work)
+    }
+
+    fn counted(rig: &Rig, first: &str) -> impl Fn() -> usize {
+        let fetches = rig.lab.dir.join("fetches");
+        rig.git(&format!("git config remote.origin.uploadpack \"echo one >>'{}'; {first} git-upload-pack\"", fetches.display()));
+        move || fs::read_to_string(&fetches).map_or(0, |lines| lines.lines().count())
+    }
+
+    #[test]
+    fn starts_at_once_share_one_fetch_and_a_fresh_one_is_enough() {
+        let rig = rig("hear-shared");
+        let fetches = counted(&rig, "sleep 0.3;");
+        let theirs = rig.theirs("touch a && git add a && git commit -qm a");
+        let hear = || rig.queue.clone().hear(rig.repo.clone(), None);
+        assert_eq!(heard(async { tokio::join!(hear(), hear(), hear()) }), (Ok(()), Ok(()), Ok(())));
+        assert_eq!(rig.git("git rev-parse origin/main"), theirs);
+        assert_eq!(fetches(), 1, "three starts, one fetch");
+        assert_eq!(heard(hear()), Ok(()));
+        assert_eq!(fetches(), 1, "still fresh");
+    }
+
+    #[test]
+    fn a_start_is_told_why_origin_wasn_t_heard_and_the_queue_s_tab_and_the_user_aren_t() {
+        let rig = rig("hear-away");
+        let hear = || heard(rig.queue.clone().hear(rig.repo.clone(), None));
+        rig.away();
+        assert!(hear().is_err());
+        assert!(rig.queue.origins_value(None).is_empty(), "nothing is merging, so the tab has nothing to say");
+        rig.back();
+        rig.queue.origins.change(&rig.repo, |state| *state = State::default());
+        rig.git("git update-ref -d refs/remotes/origin/main; git symbolic-ref -d refs/remotes/origin/HEAD || true; git config remote.origin.uploadpack 'echo denied >&2; false'");
+        assert!(hear().is_err());
+        assert!(rig.told.borrow().is_empty(), "no queue to need the user: {:?}", rig.told.borrow());
+        rig.git("git config --unset remote.origin.uploadpack");
+        rig.queue.origins.change(&rig.repo, |state| *state = State::default());
+        assert_eq!(hear(), Ok(()));
+        rig.git("git remote remove origin");
+        rig.queue.origins.change(&rig.repo, |state| *state = State::default());
+        assert_eq!(hear(), Ok(()), "a repo with no origin has nothing to fetch");
+    }
+
+    #[test]
+    fn a_landing_elsewhere_is_fetched_unless_main_has_it_however_fresh_the_last_fetch_is() {
+        let rig = rig("hear-landed");
+        let fetches = counted(&rig, "");
+        let hear = |landed: &str| heard(rig.queue.clone().hear(rig.repo.clone(), Some(landed.to_string())));
+        assert_eq!(heard(rig.queue.clone().hear(rig.repo.clone(), None)), Ok(()));
+        let landed = rig.theirs("touch b && git add b && git commit -qm b");
+        assert_eq!((hear(&landed), fetches()), (Ok(()), 2));
+        assert_eq!(rig.git("git rev-parse origin/main"), landed);
+        assert_eq!((hear(&landed), fetches()), (Ok(()), 2), "main has it");
+        let other = rig.theirs("touch c && git add c && git commit -qm c");
+        rig.away();
+        assert!(hear(&other).is_err());
     }
 }

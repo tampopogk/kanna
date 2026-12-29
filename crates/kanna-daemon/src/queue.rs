@@ -264,6 +264,18 @@ impl Queue {
                 }
             }));
         }
+        if let Some(tasks) = self.tasks.upgrade() {
+            let hearing = Rc::downgrade(self);
+            *tasks.hear_main.borrow_mut() = Some(Rc::new(move |repo, landed| {
+                let queue = hearing.upgrade();
+                Box::pin(async move {
+                    match queue {
+                        Some(queue) => queue.hear(repo, landed).await,
+                        None => Err("the daemon is stopping".into()),
+                    }
+                })
+            }));
+        }
         let this = Rc::downgrade(self);
         core.add_command(
             "queue",
