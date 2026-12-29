@@ -1,6 +1,6 @@
 # One Desk
 
-**Status:** approved by the user (29 Dec 2026), not built yet · **Mockup:** [`references/mockups/one-desk.html`](../../references/mockups/one-desk.html) (two Macs that work: move tasks on either, cut the link, join it again) · **Builds on:** [tasks across machines](machine-tasks.md), [one link per machine](machine-links.md), [remote workspaces](remote-workspaces.md), [pane sizes](pane-sizes.md), [planner move](planner-move.md) · **Changes:** [each app's Desks](app-desk.md), [Desk](desk.md), [Desk view](desk-view.md), [Desks across machines](machines-app.md), [Desk news](desk-news.md), [phone Shelf](mobile-shelf.md) · **Beside:** [one merge queue](merge-queue-machines.md)
+**Status:** built (approved by the user, 29 Dec 2026); the check by hand on two Macs ([10](#10-tests)) is the user's, still to do · **Code:** `crates/kanna-daemon/src/desk.rs` (the reader), `crates/kanna-daemon/src/tasks/desking.rs` (pick, shelve, acting on them) · **Tests:** `crates/kanna/tests/machines_desk.rs`, `crates/kanna/tests/machines_news.rs`, `scripts/e2e/machines.sh` (`one_desk_*`) · **Mockup:** [`references/mockups/one-desk.html`](../../references/mockups/one-desk.html) (two Macs that work: move tasks on either, cut the link, join it again) · **Builds on:** [tasks across machines](machine-tasks.md), [one link per machine](machine-links.md), [remote workspaces](remote-workspaces.md), [pane sizes](pane-sizes.md), [planner move](planner-move.md) · **Changes:** [each app's Desks](app-desk.md), [Desk](desk.md), [Desk view](desk-view.md), [Desks across machines](machines-app.md), [Desk news](desk-news.md), [phone Shelf](mobile-shelf.md) · **Beside:** [one merge queue](merge-queue-machines.md)
 
 A project has **one Desk**, shared by all your machines: those signed in to your Kanna Cloud account and those you paired. It is one list, the same on every machine, and each row says which machine runs the task. Any machine can open any row.
 
@@ -37,7 +37,8 @@ A project has **one Desk**, shared by all your machines: those signed in to your
 | Which tasks are on the Desk, and their order (oldest first) | the project's | the same list everywhere |
 | A task's tabs, the shown tab, focused pane and zoom | the task's, as today | you find it on the Studio as you left it on the MacBook Pro |
 | The active task, and whether the window shows it or the Desk view | each Mac's | making a task active here changes nothing there |
-| ⌘1, ⌘2 and "12m ago" | each Mac's | they follow what you did on that Mac; a task never active there shows no time |
+| ⌘1, ⌘2 | each Mac's | they follow what you did on that Mac |
+| How long a task's agent has been idle ("idle 12m") | the task's | the same on every machine, by the clock of the one that runs it ([Desk view §6](desk-view.md#6-how-long-the-agent-has-been-idle)) |
 | Windows, their places and sizes, keyboard focus | each Mac's | as today |
 
 ![The MacBook Pro has Ink 2 active, which runs on the Studio; the Studio has another task active](one-desk-active.png)

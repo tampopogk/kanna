@@ -1,6 +1,6 @@
 # Window Titles
 
-**Status:** built · **Tested:** e2e `window_titles`, `swift test` (`WindowTitlesTests`) · **Builds on:** [Desk](desk.md), [each app's Desks](app-desk.md), [tab names](tab-names.md), [workspaces](workspaces.md)
+**Status:** built · **Tested:** e2e `window_titles`, `swift test` (`WindowTitlesTests`) · **Builds on:** [Desk](desk.md), [the app and the Desk](app-desk.md), [tab names](tab-names.md), [workspaces](workspaces.md)
 
 A Desk window's title starts with its project's name, so with several projects open the windows can be told apart in the title bar, the Window menu, Mission Control and ⌘\`.
 

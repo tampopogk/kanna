@@ -1,6 +1,6 @@
 # Desk windows
 
-**Status:** built · **Changes:** [each app's Desks](app-desk.md), [presentation layers](presentation-layers.md), [planning terminal](planning-agent.md), [workspace list](workspace-list.md), [menus](menus.md) · **Related:** [windows](windows.md), [the CLI acts on its caller](cli-caller.md)
+**Status:** built · **Changes:** [the app and the Desk](app-desk.md), [presentation layers](presentation-layers.md), [planning terminal](planning-agent.md), [workspace list](workspace-list.md), [menus](menus.md) · **Related:** [windows](windows.md), [the CLI acts on its caller](cli-caller.md)
 
 A Desk is a window like any other, to the keyboard and to the CLI. ⌘\` and ⇧⌘\` go round every Desk and free window, and the CLI names a Desk's window by its Desk's ID (`d1`) wherever it takes a window: `workspace list --all` lists it, and `open --window d1`, `move-tab --window d1` and `focus --window d1` reach it. A planner's `kanna open … --tab` opens beside it, in its own Desk.
 
@@ -37,7 +37,7 @@ flowchart LR
 
 ## 3. The app tells the daemon its Desks
 
-The app owns its Desks ([each app's Desks](app-desk.md)); the daemon only learns what each one shows, so it can resolve `d1` and list it.
+The app owns its Desk windows ([the app and the Desk](app-desk.md)); the daemon only learns what each one shows, so it can resolve `d1` and list it.
 
 ```mermaid
 sequenceDiagram

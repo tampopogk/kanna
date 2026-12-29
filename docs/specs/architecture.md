@@ -105,8 +105,8 @@ flowchart LR
 | | What it is | Kept by | After an app restarts |
 |---|---|---|---|
 | **Work** | tasks; content: terminals (pty, screen, scrollback, cwd, exit code), diffs, files, pages, iOS devices | the daemon | exactly as it was, still running |
-| **Logical presentation** | workspaces, their logical windows, tabs and arrangement, what each tab shows, the shown tab, focus and zoom, which app's Desk each task is on, or whether it's on the Shelf | the daemon | as it was, changed meanwhile by tasks and the CLI |
-| **Physical presentation** | window frames, the app's Desks (d1, d2, …) and their tasks, sizes, magnification, font, the dock's width | each app | reopened from the app's own file |
+| **Logical presentation** | workspaces, their logical windows, tabs and arrangement, what each tab shows, the shown tab, focus and zoom, whether each task is on the Desk or the Shelf | the daemon | as it was, changed meanwhile by tasks and the CLI |
+| **Physical presentation** | window frames, the app's Desk windows (d1, d2, …) and each one's active task, sizes, magnification, font, the dock's width | each app | reopened from the app's own file |
 | **History** | the recent projects, newest first (File → Open Recent, a new Desk's where prompt) | the daemon, in `kanna.db` | as it was, shared by every app |
 
 **Recent projects are the daemon's, though only an app knows a Desk's project** ([recent projects](recent-projects.md)). A Desk is physical, so the app that has it says when a Desk opens on a project or moves to one (`projects touch FOLDER`); the daemon keeps the list in `kanna.db`, makes each folder its project (the main repo for a worktree, as `project()` does), and answers anyone who asks (`projects`): each app's Open Recent menu and a planning terminal's script, so every app and every new Desk shows the same list.

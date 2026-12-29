@@ -105,7 +105,7 @@ one_desk_alike() {
   local vm vm_pid vm_app repo md vd a b ap bp
   one_desk_picked one_desk_alike || return 1
   check wait_for 10 eval '[[ "$(mdesk times | one_desk_rows)" == "$(vdesk times | one_desk_rows)" ]]' || { echo "one_desk_alike: the Desk views differ"; mdesk times; vdesk times; return 1; }
-  [[ "$(mdesk times.0.sub)" == "idle · on mbp · mock-agent · $a" && "$(mdesk times.1.sub)" == "idle · on vm · mock-agent · $b" ]] || { echo "one_desk_alike: the rows"; mdesk times; return 1; }
+  [[ "$(mdesk times.0.sub)" == "idle "*"m · on mbp · mock-agent · $a" && "$(mdesk times.1.sub)" == "idle "*"m · on vm · mock-agent · $b" ]] || { echo "one_desk_alike: the rows"; mdesk times; return 1; }
   check test "$(mdesk tally) $(vdesk tally) $(mdesk over)" == "2 of 3 tasks 2 of 3 tasks False" || { echo "one_desk_alike: the counts"; mdesk tally; vdesk tally; return 1; }
   sleep 0.5; snap "$md" one_desk_alike >/dev/null
   raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$bp@vm\",\"window\":\"$md\"}}" >/dev/null
@@ -116,7 +116,7 @@ one_desk_alike() {
   raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"deskView\":\"$md\"}}" >/dev/null
   check wait_for 10 eval '[[ "$(mdesk active)" == "$bp@vm" && "$(mdesk page)" == True ]]' || { echo "one_desk_alike: the Desk view on mbp"; mdesk active; return 1; }
   check test "$(vdesk window.dock.pane)" == "$ap@mbp" || { echo "one_desk_alike: parking on mbp changed vm's app"; return 1; }
-  [[ "$(mdesk times.0.sub)" == *"$a" && "$(mdesk times.1.sub)" == *"$b · just now" ]] || { echo "one_desk_alike: a task never active on mbp shows a time"; mdesk times; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk times | one_desk_rows)" == "$(vdesk times | one_desk_rows)" ]]' || { echo "one_desk_alike: a task active on one Mac changed its idle time there"; mdesk times; vdesk times; return 1; }
 }
 
 scenario one_desk_same_task M4

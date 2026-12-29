@@ -1,6 +1,6 @@
 # Internal names
 
-**Status:** built (2026-10-30) · **Follows:** [Desk view](desk-view.md) · **Changes:** [database](database.md), [each app's Desks](app-desk.md), [workspaces](workspaces.md), [CLI](cli.md), [your machines](machines.md) · **Decided with the user:** 2026-10-30
+**Status:** built (2026-10-30) · **Follows:** [Desk view](desk-view.md) · **Changes:** [database](database.md), [the app and the Desk](app-desk.md), [workspaces](workspaces.md), [CLI](cli.md), [your machines](machines.md) · **Decided with the user:** 2026-10-30
 
 The [Desk view](desk-view.md) rename changed only what users see. Inside, "shelf" still meant the Desk and "backlog" meant the Shelf, so every name had to be translated. Now the code, `kanna.db`, the app–daemon protocol, `--json`, `debug.*` keys and Perf spans all use the same words as the UI: one vocabulary.
 
@@ -16,7 +16,7 @@ The [Desk view](desk-view.md) rename changed only what users see. Inside, "shelf
 
 | Was | Is | Means |
 |---|---|---|
-| `tasks.place = 'shelf'`, `Place::Shelf`, `Where::Shelf(app)`, `where: {"shelf": app}` | `'desk'`, `Place::Desk`, `Where::Desk(app)`, `{"desk": app}` | on an app's Desk (its claim) |
+| `tasks.place = 'shelf'`, `Place::Shelf`, `Where::Shelf(app)`, `where: {"shelf": app}` | `'desk'`, `Place::Desk`, `Where::Desk(app)`, `{"desk": app}` | on an app's Desk; since [one Desk](one-desk.md) the place is `"desk"`, with no app |
 | `tasks.place = 'backlog'`, `Place::Backlog`, `Where::Backlog`, `where: "backlog"` | `'shelf'`, `Place::Shelf`, `Where::Shelf`, `"shelf"` | on the Shelf |
 | socket command `backlog`, Rust `Backlog` in `backlog.rs` | `tasks`, `Tasks` in `tasks.rs` | the daemon's task service: every task action, Desk and Shelf |
 | actions `shelve`, `defer`; `desk` command's `pull` | `pick`, `shelve`; `activate` | as the CLI verbs: Shelf → Desk, Desk → Shelf, make active |

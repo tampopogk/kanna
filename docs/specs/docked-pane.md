@@ -60,7 +60,7 @@ The right side needs nothing new: the window's own tabs already are a group of t
 | Command | Does |
 |---|---|
 | `kanna task new`, then `kanna task pick` or `kanna task start` | The only way to a docked pane: the daemon docks the task's agent, frozen, in the task's own workspace ([every task starts on the Shelf](tasks-start-on-the-shelf.md)). `open` has no `--dock` or `--frozen` |
-| `kanna move PANE --dock [left\|right]` | Refused for every pane: a task's agent is frozen, and any other pane isn't a task (`not_a_task`), as a docked pane is a running [task](tasks.md)'s agent, in its own workspace, never a window's ([each app's Desks](app-desk.md)) |
+| `kanna move PANE --dock [left\|right]` | Refused for every pane: a task's agent is frozen, and any other pane isn't a task (`not_a_task`), as a docked pane is a running [task](tasks.md)'s agent, in its own workspace, never a window's ([the app and the Desk](app-desk.md)) |
 | `kanna move PANE --tab` | Undock it into a new tab (kmux's own `move`, now also accepting the docked pane) |
 | `kanna resize PANE …` | On the docked pane, sets its width |
 | `kanna workspace list` | Shows the workspace's docked pane on its own line: `dock: term-1 (agent)  left 2/5`, with `frozen` after a frozen one |

@@ -1,6 +1,6 @@
 # A Desk's project
 
-**Status:** built (2026-11-01) · **Tests:** `scripts/e2e-kanna.sh` `path_reuses_desk`, `path_last_in_front`, `new_desk` · **Builds on:** [Desk](desk.md), [each app's Desks](app-desk.md), [new Desk](new-desk.md) · **Code:** `deskProject`, `projectDesk`, `deskFor` in `AppDesk.swift`; `deskMoved` in `RecentProjects.swift`
+**Status:** built (2026-11-01) · **Tests:** `scripts/e2e-kanna.sh` `path_reuses_desk`, `path_last_in_front`, `new_desk` · **Builds on:** [Desk](desk.md), [the app and the Desk](app-desk.md), [new Desk](new-desk.md) · **Code:** `deskProject`, `projectDesk`, `deskFor` in `AppDesk.swift`; `deskMoved` in `RecentProjects.swift`
 
 A Desk is a project's window, so everything on it has to agree on which project that is: the Desk view's tasks and Shelf, `kanna PATH`, Open Recent and its planning terminal. One thing decides it: **the planning terminal's project**, saved in the app's Desk record. Tasks never change it, and a task from another project never goes on it.
 
@@ -39,7 +39,7 @@ flowchart LR
 | none on the task's project | a new Desk on the task's project |
 
 - **A task whose folder isn't known yet** (its machine hasn't reported it) goes on the Desk asked for, as before.
-- **`kanna task pick`** only claims a task for the app ([each app's Desks](app-desk.md)); it shows on its project's Desk.
+- **`kanna task pick`** only puts a task on its project's [one Desk](one-desk.md); every app's window on that project shows it.
 
 ## 3. How it's built
 

@@ -64,8 +64,6 @@ flowchart LR
 | Machines | The repo's machines, each one's path from the planner machine and what's on it; *Run the planner here* | [Machines and Stats](mobile-machines.md) |
 | The name at the top | The project picker: recent projects, then all of them with a search | [project picker](mobile-project-picker.md) |
 
-![The Shelf: the list, a task to pick, a running task, a task that needs you, Pick](mobile-shelf.png)
-
 ![Machines and Stats](mobile-machines-stats.png)
 
 ![Quiz: the map, a subsystem, a question, a miss, the end of a round](mobile-quiz.png)
@@ -85,8 +83,8 @@ D1 to D13 are the mockup's, D14 [its own](../../references/mockups/phone-questio
 | D1 | Which planner | One planner machine per repo, kept in the replicated Shelf, changed from a machine's page | [chat §1](mobile-chat.md#1-the-planner-machine) |
 | D2 | Where a started planner runs | With no window, on the planner machine; a Desk adopts it | [chat §4](mobile-chat.md#4-a-planner-with-no-window) |
 | D3 | Interrupting the planner | No: the phone says it's waiting | [chat §3](mobile-chat.md#3-the-conversation) |
-| D4 | A pick to a closed Mac | Works. The claim was the daemon's already; what's missing is the limit across machines | [Shelf §2](mobile-shelf.md#2-pick) |
-| D5 | A task's last words | The daemon keeps them, read from the agent's session | [Shelf §3](mobile-shelf.md#3-last-words) |
+| D4 | A pick to a closed Mac | Works: the Desk is the project's, kept by the daemons, so no app has to be open | [Shelf §2](mobile-shelf.md#2-pick) |
+| D5 | A task's last words | The daemon keeps them, read from the agent's session | [Shelf §3](mobile-shelf.md#last-words) |
 | D6 | Task actions | Pick, message and read. Pick shows only for Shelf tasks. A message to a task that hasn't started goes with its first message | [Shelf §1, §4](mobile-shelf.md#4-a-message-to-a-task-that-hasnt-started) |
 | D7 | Offline | Read what's cached, play rounds, queue messages for a day, then *A day old, not sent* with Discard and Keep waiting. Pick stays off. While a dial is under way it says *Connecting*, not Offline | [link §5](mobile-link.md#5-connected-connecting-offline) |
 | D8 | Subsystems and mastery | A map in the quiz store; recency-weighted right answers, shrunk towards unknown | [quiz §3](mobile-quiz.md#3-subsystems-and-mastery) |
@@ -118,7 +116,7 @@ Signing needs a team set in Xcode and `CODE_SIGNING_ALLOWED` removed ([README](.
 
 - **A phone can instruct an agent that skips permission prompts.** The stream is narrow, but a message to the planner is as strong as typing at it. So the device key needs the phone unlocked, and any machine can revoke it ([link §1](mobile-link.md#1-a-phone-in-the-peer-log)).
 - **Agent usage:** each round the phone plays costs an agent run to write the next one, on your account: about $1 at API rates ([quiz §4](mobile-quiz.md#4-what-a-round-costs)).
-- **Session files:** last words read a format each agent owns and can change ([Shelf §3](mobile-shelf.md#3-last-words)).
+- **Session files:** last words read a format each agent owns and can change ([Shelf §3](mobile-shelf.md#last-words)).
 - **A sleeping planner machine:** the phone connects to nothing else for that repo, so it shows what's cached and queues, even with your other machines awake. A machine that stays awake is the better planner machine, and *Run the planner here* moves it.
 
 ## 7. Rejected
@@ -150,7 +148,7 @@ Each slice is one task, is usable alone, and leaves `main` releasable. Each goes
 | # | Slice | Builds | Proves | After |
 |---|---|---|---|---|
 | 1 | **Pairing and chat on the LAN** | The real-iPhone checks in §5. `apps/kanna-ios`, `kanna-ios-ffi`, the `phone` role, the QR pairing, the `phone` stream, `phone.rs`, `kanna phone`, the planning skill's part, the windowless planner, `kanna machine serve` | The whole path on real hardware: scan a code, ask the planner something with its Desk closed, read its answer, code card included | |
-| 2 | **Shelf** | The Shelf tab, `task.*`, last words, `claim` in the replica and the limit across machines, a message going with a first message | Tasks can be read and steered from the phone, and a pick lands on a closed Mac | 1 |
+| 2 | **Shelf** | The Shelf tab, `task.*`, last words, the Desk's limit across machines (since [one Desk](one-desk.md), one Desk to pick for), a message going with a first message | Tasks can be read and steered from the phone, and a pick lands on a closed Mac | 1 |
 | 3 | **Machines and Stats** | Both tabs, *Run the planner here*, the repo switcher across planner machines | Several machines read as one repo; the planner can move | 1 |
 | 4 | **Quiz** | The Quiz tab, the writer, `quiz_ready`, the map, mastery, offline rounds | A round starts with no wait and plays on a train; answers move the map, on Mac rounds too | 1 |
 | A | **Away from the LAN** | The relay, its token, `NWPathMonitor`, the queue's day limit | Everything already built works from a café and from cellular, and the chip tells the truth | 1, and [Relay: run ours on the e2-micro](remote-terminals.md#3-your-relay) |

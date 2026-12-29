@@ -40,7 +40,7 @@ stateDiagram-v2
 - **Every task works in a worktree.** All development happens in one, never in the repo's own checkout.
 - **A new worktree runs the repo's setup** (`tasks.setup`) in the agent's terminal before the agent starts, once per worktree ([task scripts](task-scripts.md#2-setup)).
 - **Kanna is git-based: a task needs a git repo.** In a folder that isn't one, making a task is refused; Kanna never runs `git init` itself. An agent sets the repo up with you (in a new, empty project, the planning agent does), and a repo with no commits yet works: its first task's branch starts empty (`git worktree add --orphan`), so the task's first commit is the project's. Kanna never commits for you.
-- **A Desk holds three per repo**, the active one among them, running or stopped. Any number run on the Shelf.
+- **The Desk holds three per project**, all your machines together ([one Desk](one-desk.md)), the active one among them, running or stopped. Any number run on the Shelf.
 
 ## 2. How tasks are made
 
@@ -55,7 +55,7 @@ stateDiagram-v2
 ## 3. The Shelf
 
 - **The Desk view lists it** under the Desk's tasks: each task's name, its first message, and the task that made it.
-- **Move to Desk** (`kanna task pick`) puts a task on the Desk, starting it if it's stopped: it makes the worktree and starts the agent with the first message. When the Desk holds three, it's refused ("Desk full") until one goes back to the Shelf or is Done.
+- **Move to Desk** (`kanna task pick`) puts a task on the Desk, starting it on its own machine if it's stopped: it makes the worktree and starts the agent with the first message. When the Desk holds three, it's refused ("Desk full") until one goes back to the Shelf or is Done.
 - **`kanna task start` runs a task where it is**: a Shelf task gets its worktree and agent and stays on the Shelf, running, so you can start several and move them to the Desk later. `kanna task list` shows each one's state: working, idle, needs you, or stopped.
 - **Oldest first,** across every machine ([what the app sees](machine-tasks.md)). The strip under the active task shows how many wait ("N on the Shelf").
 - **Search it** with ⌘F in the Desk view, by name or first message: [Shelf search](shelf-search.md).
@@ -147,9 +147,9 @@ Opencode starts again with its first message, its conversation lost, when no ses
 | `kanna task stop [TASK]` | End a task's agent and hang up its terminals, leaving it where it is with its tabs as they are (default: the one you're in) |
 | `kanna task yield` | From a Shelf task's own terminal: stop it at its turn's end as `yielded`, freeing its runner ([asking for a runner back](shelf-runners.md#3-asking-for-a-runner-back)) |
 | `kanna task wait TEXT` | From a Shelf task's own terminal: keep its runner for TEXT, shown on its row, and be asked again after twice as long |
-| `kanna task pick TASK` | Move a Shelf task to the Desk of the CLI's instance's app, starting it if it's stopped; refused when that Desk holds three of its project's |
+| `kanna task pick TASK` | Move a Shelf task to its project's Desk, starting it on its own machine if it's stopped; refused, changing nothing, when the Desk holds three ([one Desk §3](one-desk.md#3-pick-shelve-and-the-limit)) |
 | `kanna task name [TASK] NAME` | Rename a task (default: the one you're in), running or on the Shelf (`task-3f9a`); a Shelf task starts with the new name |
-| `kanna task list [QUERY] [--all] [--include-done]` | The caller's repo's tasks (`--all`: every repo's), the Desk's then the Shelf's, under headings: ID, name, state (working, idle, needs you, stopped, blocked, merged, replied), and an agent other than the default, another repo, what it waits for, how long ago a Desk task was last active ([task list](task-list.md)); with QUERY, only those where every word starts the task's ID or is its agent's pane ID, or is in its name, first message or branch, and a done task's ID alone says when it was done ([Shelf search](shelf-search.md#cli)); `--include-done` adds done tasks from [`kanna.db`](database.md) under a third heading, Done, newest first, each one line ending `done 3d ago`: with QUERY every one that matches, without it the 5 done last and how many more there are; other machines' tasks in the repo come under Other machines, each ending `on MACHINE`, and a task two machines ran while apart ends `ran twice: mbp, vm` ([machine tasks §2](machine-tasks.md#2-owners-and-grants)) |
+| `kanna task list [QUERY] [--all] [--include-done]` | The caller's repo's tasks (`--all`: every repo's), the Desk's then the Shelf's, under headings: ID, name, state (working, idle, needs you, stopped, blocked, merged, replied), and an agent other than the default, another repo, what it waits for, and its machine once you have more than one ([task list](task-list.md)); with QUERY, only those where every word starts the task's ID or is its agent's pane ID, or is in its name, first message or branch, and a done task's ID alone says when it was done ([Shelf search](shelf-search.md#cli)); `--include-done` adds done tasks from [`kanna.db`](database.md) under a third heading, Done, newest first, each one line ending `done 3d ago`: with QUERY every one that matches, without it the 5 done last and how many more there are; the list is the same on every machine, and a task two machines ran while apart ends `ran twice: mbp, vm` ([machine tasks §2](machine-tasks.md#2-owners-and-grants)) |
 | `kanna task shelve [TASK]` | Move a task from the Desk to the Shelf as it is, running or stopped (default: the one you're in); refused on a Shelf task, pointing to `pick` |
 | `kanna task send TASK\|planner TEXT` | Leave a task's agent or the repo's planner a message, typed in when its turn is over ([agent messaging](agent-messaging.md)) |
 | `kanna task messages [TASK]` | A task's messages, or every message |
@@ -169,7 +169,7 @@ flowchart TB
     CLI["kanna task new / start / name"] --> D
     APP["Kanna.app: Desk view"] --> D
     APP -->|"plan: the window's planning terminal"| D
-    D["daemon: the Shelf<br/>ID · name · repo · first message · maker"] -->|"start: git worktree add, the agent docked on the Shelf or claimed"| L["layout: workspaces"]
+    D["daemon: the Shelf<br/>ID · name · repo · first message · maker"] -->|"start: git worktree add, the agent docked on the Shelf or the Desk"| L["layout: workspaces"]
 ```
 
 - **The daemon keeps the Shelf** (`Tasks` in `tasks.rs`) in `kanna.db` ([database](database.md)), with every task from made to done and each change of its place or state as an event, so agents add tasks with or without the app.
@@ -198,7 +198,7 @@ flowchart TB
 | Term | Meaning |
 |---|---|
 | **Task** | One agent's work in one repo, shown on a Desk |
-| **Desk** | A project's window, and the up to three tasks it holds, one of them active ([Desk](desk.md)) |
+| **Desk** | A project's up to three tasks you're working on, the same on all your machines, and the window an app shows them in ([Desk](desk.md)) |
 | **Shelf** | A repo's tasks off the Desk: a name and a first message each, and the agent of each one started there or moved back running |
 | **Running / stopped** | Whether a task's agent is alive; separate from where the task is |
 | **Repo** | The git repository a task belongs to |
