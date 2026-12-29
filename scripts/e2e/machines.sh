@@ -930,6 +930,9 @@ print(v["live"], len(rows), " ".join("%s:%s:%s:%s" % (r["task"], r["state"], r["
   check wait_for 30 eval 'vmk task list "$task" --include-done | grep -q "is done"' || { echo "$me: vm's task isn't Done after landing on mbp"; vmk task list "$task" --include-done; tail -20 "$out/daemon-vm.log"; return 1; }
   check wait_for 20 eval '[[ "$(view_of raw "$repo")" == "0 0 " && "$(view_of vraw "$theirs")" == "0 0 " ]]' || { echo "$me: the landed entry is still counted: mbp: $(view_of raw "$repo") · vm: $(view_of vraw "$theirs")"; return 1; }
 
+  check wait_for 30 eval 'git -C "$theirs" cat-file -e origin/main:vm.txt' || { echo "$me: vm's origin/main lacks the merge mbp landed"; tail -20 "$out/daemon-vm.log"; return 1; }
+  check wait_for 30 eval '[[ ! -e "$worktree" ]] && ! git -C "$theirs" show-ref --quiet "refs/heads/$task"' || { echo "$me: vm kept the worktree or branch of the task mbp merged"; git -C "$theirs" worktree list; tail -20 "$out/daemon-vm.log"; return 1; }
+
   rm "$go"
   (cd "$theirs" && vmk task new "Taken out" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
   local second; second="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks where id != '$task' order by rowid limit 1")"
