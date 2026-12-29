@@ -1943,7 +1943,7 @@ impl Tasks {
     }
 
     fn away_long(&self, peer: &str, now: Instant) -> bool {
-        self.away.borrow().get(peer).is_some_and(|away| now.duration_since(away.since) >= takeover_after())
+        self.machines().peers.iter().any(|p| p.key == peer) && self.away.borrow().get(peer).is_some_and(|away| now.duration_since(away.since) >= takeover_after())
     }
 
     fn heard_from_all(&self, machines: &Roster) -> bool {
@@ -1970,6 +1970,7 @@ impl Tasks {
     fn sync_all(&self) {
         let machines = self.machines();
         let now = Instant::now();
+        self.away.borrow_mut().retain(|peer, _| machines.peers.iter().any(|p| p.key == *peer));
         let vector = self.replica.borrow().vector();
         for peer in &machines.peers {
             if self.syncing.borrow().contains(&peer.key) || self.is_away(&peer.key, now) {

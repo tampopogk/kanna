@@ -319,6 +319,25 @@ fn a_removed_machines_tasks_leave_the_desk() {
     assert!(left["at"].as_f64().unwrap() > 0.0, "{left}");
 }
 
+#[test]
+fn a_removed_machines_picked_task_isn_t_taken_over() {
+    let mut two = two(quick);
+    let (picked_one, left) = (two.on_b("Picked"), two.on_b("Not picked"));
+    agent(&two.a);
+    two.both_know(&[&picked_one, &left]);
+    saved_then_stopped(&mut two.b);
+    picked(&two.a, &picked_one);
+    within(60, "the mbp to see the studio is away", || row(&two.a, &picked_one)["awaySince"].is_number());
+    two.a.kanna(&["machine", "revoke", "studio"]).ok();
+    set_runners(&two.here, 2);
+    std::thread::sleep(std::time::Duration::from_secs(9));
+    for task in [&picked_one, &left] {
+        assert_ne!(record(&two.a, task)["owner"], key(&two.a).as_str(), "{}", record(&two.a, task));
+        assert!(!holds(&two.a, task));
+    }
+    assert!(desk(&two.a).is_empty());
+}
+
 fn back_to_claims(daemon: &Daemon, name: &str) {
     let db = rusqlite::Connection::open(daemon.dir.join("state/kanna.db")).unwrap();
     db.execute("update record_ops set field = 'claim', value = ?1 where field = 'desk'", [json!(name).to_string()]).unwrap();
