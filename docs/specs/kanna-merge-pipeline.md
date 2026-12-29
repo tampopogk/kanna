@@ -5,21 +5,37 @@ Status: built. Tested by the merge queue running on this repo. Uses the [default
 This repo, kanna-v4, has its own [`.kanna/pipelines/merge-queue.kojo`](../../.kanna/pipelines/merge-queue.kojo), a copy of the [default pipeline](merge-queue-pipeline.md) whose test stage names the script itself, so the repo sets no `merge.test`:
 
 ```
-merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"
-resolve = agent prompt merge-resolve verdict label "resolving conflicts"
+batch   = 8
+merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
+resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
 test    = run scripts/merge-test.sh label "testing"
 judge   = agent prompt merge-judge verdict label "judging a failure"
+settle  = settle by halves label "narrowing"
 merge   -[pass]-> test
 merge   -[fail]-> resolve
 resolve -[pass]-> test
-test    -[pass]-> done
+test    -[pass]-> settle
 test    -[fail]-> judge
-judge   -[pass]-> done
+judge   -> settle
+settle  -[fail, max 5]-> merge
+settle  -> done
 ```
 
 The resolver and the judge are `tasks.agent`, with Kanna's `merge-resolve` and `merge-judge` prompts. `kanna pipeline check merge-queue` checks the file. The rest of this spec is what the script does, and why the queue's build stays warm.
 
 The file needs a daemon that knows `agent` and `label` ([Kojo §2](kojo.md#2-stages), [§3](kojo.md#3-attributes)): one older than them refuses it, and every entry fails, until the Kanna that runs this repo's queue has them.
+
+## Where it runs
+
+With [one queue per project](merge-queue-machines.md), the file says which machine. Chosen by the user, 28 Dec 2026:
+
+```
+lands   = on jeremys-mac-studio
+```
+
+- **The Studio merges, tests and lands:** it's always on, and the MacBook Pro travels. It lands each entry by pushing to origin's main ([merging to origin's main](merge-queue-origin.md)), so it is signed in to GitHub as its terminals are. Tasks on the MacBook Pro join its queue over the link.
+- **No stage is placed elsewhere:** the test runs on the Studio, away from the MacBook Pro's task builds (26m 38s on 2026-12-03 against the usual 5, and four file-event tests timed out there). A Linux run on r720-1 would be `on r720-1, here within 2h` on the test stage, once the suite has passed there by hand ([merge queue across machines §4](merge-queue-machines.md#4-stages-on-other-machines)).
+- **The line goes in** once a Kanna that reads `lands` is on both machines; until then each machine keeps its own queue.
 
 ## 1. The test script
 

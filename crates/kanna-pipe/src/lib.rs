@@ -27,6 +27,7 @@ pub struct Pipeline {
     pub arrows: Vec<Arrow>,
     pub budget: Option<Budget>,
     pub batch: Option<Batch>,
+    pub lands: Option<Lands>,
     pub start: String,
     pub text: String,
 }
@@ -36,7 +37,7 @@ pub struct Stage {
     pub name: String,
     pub line: usize,
     pub kind: Kind,
-    pub on: Option<String>,
+    pub on: Vec<String>,
     pub within: Option<Duration>,
     pub each_entry: bool,
     pub label: Option<String>,
@@ -102,6 +103,12 @@ pub struct Budget {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Lands {
+    pub on: String,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Batch {
     pub size: u32,
     pub line: usize,
@@ -128,6 +135,7 @@ pub enum Rule {
     Budget,
     Emits,
     Batch,
+    Lands,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +202,18 @@ impl Stage {
             Kind::Ask { .. } => "an ask stage",
             Kind::Merge(_) => "a merge stage",
             Kind::Settle { .. } => "a settle stage",
+        }
+    }
+
+    pub fn placed_elsewhere(&self) -> bool {
+        self.on.iter().any(|on| on != "here")
+    }
+
+    pub fn placement(&self) -> String {
+        if self.on.is_empty() {
+            "here".into()
+        } else {
+            self.on.join(", ")
         }
     }
 

@@ -119,13 +119,16 @@ fn after(request: &Value, reply: &mut Value, mux: &mut Session, _: &mut Call) ->
 fn show(request: &Value, reply: &Value) -> String {
     match request["action"].as_str() {
         Some("list") => {
-            let rows = reply["queue"].as_array().cloned().unwrap_or_default();
             let origins: Vec<String> = reply["origins"].as_array().into_iter().flatten().map(origin).collect();
+            let batches: Vec<String> = reply["batches"].as_array().into_iter().flatten().filter(|b| b["state"] == "open").map(batch).collect();
+            let rows: Vec<String> = match reply["view"]["groups"].as_array() {
+                Some(groups) => groups.iter().flat_map(group).chain(reply["view"]["recent"].as_array().into_iter().flatten().map(line)).collect(),
+                None => reply["queue"].as_array().into_iter().flatten().map(line).collect(),
+            };
             if rows.is_empty() && origins.is_empty() {
                 return "nothing is in the merge queue, and nothing ended lately".into();
             }
-            let batches: Vec<String> = reply["batches"].as_array().into_iter().flatten().filter(|b| b["state"] == "open").map(batch).collect();
-            origins.into_iter().chain(batches).chain(rows.iter().map(line)).collect::<Vec<_>>().join("\n")
+            origins.into_iter().chain(batches).chain(rows).collect::<Vec<_>>().join("\n")
         }
         Some("retry") if reply["trying"] == true => "asking origin again: kanna queue list says how it went".into(),
         Some("retry") => "the merge queue has nothing waiting on origin".into(),
@@ -143,6 +146,20 @@ fn show(request: &Value, reply: &Value) -> String {
         },
         _ => String::new(),
     }
+}
+
+fn group(group: &Value) -> Vec<String> {
+    let rows = group["rows"].as_array().cloned().unwrap_or_default();
+    let mut lines = Vec::new();
+    if group["here"] != true {
+        let machine = group["machine"].as_str().unwrap_or("another machine");
+        lines.push(match group["away"] == true {
+            true => format!("lands on {machine} · {machine} is offline: the queue as it last said"),
+            false => format!("lands on {machine}"),
+        });
+    }
+    lines.extend(rows.iter().map(line));
+    lines
 }
 
 fn line(row: &Value) -> String {
@@ -167,6 +184,10 @@ fn line(row: &Value) -> String {
         "queued" => doc["waits"].as_str().unwrap_or("").to_string(),
         "failed" => doc["why"].as_str().unwrap_or("").to_string(),
         _ => String::new(),
+    };
+    let doing = match (row["from"].as_str(), row["lands"].as_str()) {
+        (Some(from), Some(lands)) if from != lands => format!("from {from} · {doing}"),
+        _ => doing,
     };
     format!("{}  {}  {:<24} {:<8} {doing}", row["id"].as_str().unwrap_or("?"), row["task"].as_str().unwrap_or("?").chars().take(9).collect::<String>(), doc["name"].as_str().unwrap_or("?"), state).trim_end().to_string()
 }
@@ -214,6 +235,14 @@ mod tests {
     fn parsed(line: &str) -> Value {
         let words: Vec<String> = line.split_whitespace().skip(2).map(String::from).collect();
         parse(&mut Argv::new(words)).unwrap()
+    }
+
+    #[test]
+    fn list_names_where_the_queue_lands_and_each_entry_s_machine() {
+        let reply = json!({ "queue": [], "view": { "live": 1, "groups": [{ "machine": "studio", "here": false, "away": true, "rows": [{ "id": "queue-1", "task": "task-94d9aaaa", "state": "testing", "lands": "studio", "from": "mbp", "doc": { "name": "Sender mode", "label": "testing" } }] }], "recent": [] } });
+        assert_eq!(show(&json!({ "action": "list" }), &reply), "lands on studio · studio is offline: the queue as it last said\nqueue-1  task-94d9  Sender mode              testing  from mbp · testing");
+        let empty = json!({ "queue": [], "view": { "live": 0, "groups": [], "recent": [] } });
+        assert_eq!(show(&json!({ "action": "list" }), &empty), "nothing is in the merge queue, and nothing ended lately");
     }
 
     #[test]

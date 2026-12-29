@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod batch;
+mod joins;
 mod origins;
 mod settle;
 
@@ -78,6 +79,22 @@ pub fn merge_test(config: &str) -> Option<String> {
 
 pub fn has_tests(pipeline: Option<&str>, config: Option<&str>) -> bool {
     pipeline.is_some() || config.and_then(merge_test).is_some()
+}
+
+fn overlay_live(view: &mut Value, here: &[Value]) {
+    let live = |shown: &mut Value| {
+        if let Some(row) = here.iter().find(|row| row["id"] == shown["id"]) {
+            for key in ["state", "doc", "run", "terminal", "offOrigin", "endedAt"] {
+                if let Some(value) = row.get(key) {
+                    shown[key] = value.clone();
+                }
+            }
+        }
+    };
+    for group in view["groups"].as_array_mut().into_iter().flatten().filter(|g| g["here"] == true) {
+        group["rows"].as_array_mut().into_iter().flatten().for_each(live);
+    }
+    view["recent"].as_array_mut().into_iter().flatten().for_each(live);
 }
 
 pub fn pipeline_from(pipeline: Option<String>, config: Option<&str>) -> Option<(String, String)> {
@@ -231,6 +248,22 @@ impl Queue {
                 this.ask_settle(run);
             }
         }));
+        if let Some(tasks) = self.tasks.upgrade() {
+            let hooked = Rc::downgrade(self);
+            *tasks.queue_hook.borrow_mut() = Some(Rc::new(move |action, args| {
+                let Some(this) = hooked.upgrade() else { return Err(KmuxError::new("app_gone", "the daemon is stopping")) };
+                match action {
+                    "join" => this.take_join(args, true),
+                    "join-ref" => this.take_join(args, false),
+                    "take-out" => this.cancel_entry(string(args, "queue").unwrap_or_default(), string(args, "by").unwrap_or("another machine")),
+                    "records" => {
+                        this.records_moved();
+                        Ok(Map::new())
+                    }
+                    _ => Err(KmuxError::new("bad_request", format!("no queue action {action}"))),
+                }
+            }));
+        }
         let this = Rc::downgrade(self);
         core.add_command(
             "queue",
@@ -305,6 +338,9 @@ impl Queue {
         let name = entry.name.clone().unwrap_or_else(|| short.clone());
         let message = string(args, "message").map(str::trim).filter(|m| !m.is_empty()).map_or_else(|| format!("Merge branch '{branch}': {name}"), |m| if m.starts_with("Merge ") { m.to_string() } else { format!("Merge branch '{branch}': {m}") });
         let by = string(args, "by").unwrap_or("user").to_string();
+        if let Some(lands) = self.lands_elsewhere(&repo)? {
+            return self.join_out(candidate, lands, head, json!({ "message": message, "by": by, "branch": branch, "name": name, "attempt": 1 }), &main);
+        }
         let id = self.db.new_queue_id().map_err(failed)?;
         let row = QueueRow { id: id.clone(), repo: entry.repo.clone(), task: entry.id.clone(), head: head.clone(), state: "queued".into(), queued_at: now(), ended_at: None, run: None, doc: json!({ "message": message, "by": by, "branch": branch, "name": name, "attempt": 1 }) };
         self.db.put_queued(&row).map_err(failed)?;
@@ -332,6 +368,10 @@ impl Queue {
         let tasks = self.tasks()?;
         let reference = self.task_named(args)?;
         let id = tasks.resolve(&reference)?.ok_or_else(|| KmuxError::new("not_found", format!("no task {reference}")))?;
+        let elsewhere = tasks.entry(&id).and_then(|e| e.queued).filter(|queue| !self.live.borrow().iter().any(|q| q.id == *queue));
+        if let Some(queue) = elsewhere {
+            return self.cancel_elsewhere(&id, &queue, string(args, "by").unwrap_or("user"));
+        }
         let row = self.live.borrow().iter().find(|q| q.task == id && !origins::is_join(q)).cloned().ok_or_else(|| KmuxError::new("not_queued", format!("{} isn't in the merge queue", tasks.short_of(&id))))?;
         let by = string(args, "by").unwrap_or("user").to_string();
         self.take_out(&row.id, &by);
@@ -386,18 +426,13 @@ impl Queue {
             }
             None => rows,
         };
-        let runs = self.runs.upgrade();
-        let rows: Vec<Value> = rows
-            .iter()
-            .map(|row| {
-                let mut value = row_value(row);
-                let terminal = row.run.as_deref().filter(|_| row.state == "testing").and_then(|run| runs.as_ref().and_then(|r| r.terminal_of(run)));
-                value["terminal"] = opt(terminal.as_deref());
-                value["offOrigin"] = json!(self.off_origin(row));
-                value
-            })
-            .collect();
-        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref()))), ("origins".to_string(), Value::Array(self.origins_value(repo.as_deref())))]))
+        let rows: Vec<Value> = rows.iter().map(|row| self.row_shown(row)).collect();
+        let mut view = match (repo.as_deref(), self.tasks.upgrade()) {
+            (Some(repo), Some(tasks)) => tasks.queue_view(&repo.to_string_lossy()),
+            _ => Value::Null,
+        };
+        overlay_live(&mut view, &rows);
+        Ok(Map::from_iter([("queue".to_string(), Value::Array(rows)), ("batches".to_string(), Value::Array(self.batches_value(repo.as_deref()))), ("origins".to_string(), Value::Array(self.origins_value(repo.as_deref()))), ("view".to_string(), view)]))
     }
 
     fn log(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -515,6 +550,20 @@ impl Queue {
         if let Err(error) = self.db.put_queued(row) {
             log!("kanna-daemon: couldn't save {} in kanna.db: {error}", row.id);
         }
+        if joins::joined(row) && !LIVE.contains(&row.state.as_str()) {
+            if let Some(inbound) = string(&row.doc, "inbound") {
+                let _ = git(Path::new(&row.repo), &["update-ref", "-d", inbound]);
+            }
+            if let Some(pushed) = string(&row.doc, "pushed").map(String::from) {
+                let (remote, path) = (self.origins.remote(), PathBuf::from(&row.repo));
+                crate::runtime::spawn("a merge's ref on origin", async move {
+                    let dropping = pushed.clone();
+                    if let Some(Err(why)) = crate::runtime::off_loop(move || remote.drop_ref(&path, &dropping)).await {
+                        log!("kanna-daemon: couldn't delete {pushed} on origin: {why}");
+                    }
+                });
+            }
+        }
         let mut live = self.live.borrow_mut();
         match LIVE.contains(&row.state.as_str()) {
             true => {
@@ -526,8 +575,17 @@ impl Queue {
         }
         drop(live);
         if let Some(tasks) = self.tasks.upgrade() {
+            tasks.publish_queue_row(&row.repo, &self.row_shown(row));
             tasks.queue_moved();
         }
+    }
+
+    fn row_shown(&self, row: &QueueRow) -> Value {
+        let mut value = row_value(row);
+        let terminal = row.run.as_deref().filter(|_| row.state == "testing").and_then(|run| self.runs.upgrade().and_then(|r| r.terminal_of(run)));
+        value["terminal"] = opt(terminal.as_deref());
+        value["offOrigin"] = json!(self.off_origin(row));
+        value
     }
 
     pub fn tick(self: &Rc<Self>) -> Option<Instant> {
@@ -543,6 +601,11 @@ impl Queue {
     }
 
     fn step(self: &Rc<Self>) {
+        self.move_to_landing();
+        self.step_joins();
+        if let Some(tasks) = self.tasks.upgrade() {
+            tasks.resend_cancels();
+        }
         self.step_origins();
         let rows = self.live.borrow().clone();
         let mut repos: Vec<String> = vec![];
@@ -900,7 +963,7 @@ impl Queue {
             }
         }
         self.release_worker(row, true);
-        if let Some(tasks) = self.tasks.upgrade().filter(|_| !origins::is_join(row)) {
+        if let Some(tasks) = self.tasks.upgrade().filter(|_| !origins::is_join(row) && !joins::joined(row)) {
             tasks.landed(&row.task);
         }
         self.soon.set(true);
@@ -978,6 +1041,11 @@ impl Queue {
         }
         let verdict = result.and_then(|r| r["verdict"].as_str());
         let failure = json!({ "why": why, "queue": queue, "run": opt(row.run.as_deref()), "log": opt(kept.as_deref()), "at": num(now()), "verdict": opt(verdict), "note": opt(note) });
+        if joins::joined(&row) {
+            patch(&mut row.doc, json!({ "failure": failure, "said": said }));
+            self.save(&row);
+            return self.soon.set(true);
+        }
         if let Some(tasks) = self.tasks.upgrade() {
             tasks.merge_failed(&row.task, queue, failure, &said);
         }
@@ -1261,6 +1329,19 @@ mod tests {
         fs::write(&mine, r#"{"version": 1, "tasks": {"agent": "my-wrapper --fast"}}"#).unwrap();
         assert_eq!(tasks::stage_agent_name(&[mine], kanna_pipe::REPO_AGENT), tasks::DEFAULT_AGENT, "a command isn't an agent a stage can name");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn this_machine_s_rows_show_their_live_terminal_and_origin_and_others_as_recorded() {
+        let mut view = json!({ "groups": [
+            { "here": true, "rows": [{ "id": "queue-1", "machine": "mbp", "state": "testing", "terminal": null, "offOrigin": true }] },
+            { "here": false, "rows": [{ "id": "queue-2", "machine": "studio", "state": "testing", "terminal": "term-3" }] }],
+            "recent": [{ "id": "queue-3", "state": "landed", "offOrigin": true }] });
+        let here = [json!({ "id": "queue-1", "state": "testing", "terminal": "term-9", "offOrigin": false }), json!({ "id": "queue-2", "terminal": "term-1" }), json!({ "id": "queue-3", "state": "landed", "offOrigin": false })];
+        overlay_live(&mut view, &here);
+        assert_eq!(view["groups"][0]["rows"][0], json!({ "id": "queue-1", "machine": "mbp", "state": "testing", "terminal": "term-9", "offOrigin": false }));
+        assert_eq!(view["groups"][1]["rows"][0]["terminal"], "term-3");
+        assert_eq!(view["recent"][0]["offOrigin"], false);
     }
 
     #[test]

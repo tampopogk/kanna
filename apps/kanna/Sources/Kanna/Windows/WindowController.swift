@@ -31,6 +31,9 @@ final class WindowController: NSObject, NSWindowDelegate {
     static let pages = ["Desk", "Machines", "Builds", "Stats", "Schedules", MergeQueuePage.title]
     var builds: [BuildMac] = []
     var queue: [QueueEntry]?
+    var queueLive: Int?
+    var mergeCount: Int { queueLive ?? merging.count }
+    var queueAway: QueueAway?
     var queueBatch: QueueBatch?
     var queueOrigin: QueueOrigin?
     var stats: StatsReport?
@@ -185,7 +188,7 @@ final class WindowController: NSObject, NSWindowDelegate {
                 _ = panes.view(queued?["entry"]?.string ?? fixed[fixed.count - 1], type: "note", holding: queueNote)
             }
         }
-        tabBar.show(state, pages: pages, page: pageShown, counts: merging.isEmpty ? [:] : [MergeQueuePage.title: merging.count])
+        tabBar.show(state, pages: pages, page: pageShown, counts: mergeCount == 0 ? [:] : [MergeQueuePage.title: mergeCount])
         if deskTask && emptyDesk { cheerAt = (cheerAt + 1) % DeskView.cheers.count }
         deskTask = desk && task != nil
         if deskTask, let activated = task?["pane"]?.string { Clicks.activated(activated) }

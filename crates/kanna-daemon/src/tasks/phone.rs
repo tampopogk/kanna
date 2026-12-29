@@ -417,7 +417,7 @@ impl Tasks {
         self.project_records().into_iter().find(|r| r.repo == repo)
     }
 
-    fn write_project(&self, repo: &str, fields: &[(&str, Value)]) {
+    pub(super) fn write_project(&self, repo: &str, fields: &[(&str, Value)]) {
         let task = format!("{PROJECT}{repo}");
         match self.replica.borrow_mut().write(&self.db, &task, PROJECT_BIRTH, fields) {
             Ok(0) => return,

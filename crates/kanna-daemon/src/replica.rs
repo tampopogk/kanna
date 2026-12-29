@@ -11,6 +11,7 @@ pub const RUN: &str = "run.";
 pub const WORKER: &str = "work-";
 
 pub const MACHINE: &str = "machine";
+pub const QUEUE: &str = "queue-";
 
 pub const MAX_MS: i64 = 1 << 47;
 
@@ -247,7 +248,11 @@ impl Replica {
     }
 
     pub fn records(&self) -> impl Iterator<Item = &Record> {
-        self.records.values().filter(|r| r.task != MACHINE && !r.task.starts_with(WORKER))
+        self.records.values().filter(|r| r.task != MACHINE && !r.task.starts_with(WORKER) && !r.task.starts_with(QUEUE))
+    }
+
+    pub fn queue_records(&self) -> impl Iterator<Item = &Record> {
+        self.records.values().filter(|r| r.task.starts_with(QUEUE))
     }
 
     pub fn workers(&self) -> impl Iterator<Item = &Record> {

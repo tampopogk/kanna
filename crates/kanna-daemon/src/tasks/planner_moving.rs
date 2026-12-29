@@ -303,7 +303,7 @@ impl Tasks {
         }
     }
 
-    fn ask_peer(&self, peer: &str, args: Value, then: impl FnOnce(&Rc<Tasks>, Result<Value, String>) + 'static) {
+    pub(super) fn ask_peer(&self, peer: &str, args: Value, then: impl FnOnce(&Rc<Tasks>, Result<Value, String>) + 'static) {
         self.send_to(peer, args, Asked::Then(Box::new(then)));
     }
 

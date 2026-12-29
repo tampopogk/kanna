@@ -28,7 +28,7 @@ fn feature_is_valid_with_the_mockups_worst_case() {
     assert_eq!(pipeline.budget.as_ref().unwrap().sessions, Some(40));
     assert_eq!(pipeline.budget.as_ref().unwrap().time, Some(std::time::Duration::from_secs(8 * 3600)));
     assert_eq!(pipeline.max_sessions(&Sizes::new()), 17);
-    assert_eq!(pipeline.stage("e2e").unwrap().on.as_deref(), Some("mini"));
+    assert_eq!(pipeline.stage("e2e").unwrap().on, vec!["mini".to_string()]);
     assert_eq!(pipeline.stage("e2e").unwrap().kind, Kind::Run { command: "scripts/e2e-kanna.sh".into() });
 }
 
