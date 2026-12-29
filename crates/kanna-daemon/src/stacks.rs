@@ -76,7 +76,7 @@ pub fn ids(list: Option<&Value>) -> Vec<String> {
 
 #[derive(Debug)]
 pub enum Made {
-    Worktree { folder: String, branch: String, bases: Vec<Base> },
+    Worktree { folder: String, branch: String, bases: Vec<Base>, on_main: bool },
     Conflict(String),
 }
 
@@ -88,10 +88,17 @@ pub fn contains(repo: &Path, ancestor: &str, of: &str) -> bool {
     origin::contains(repo, ancestor, of)
 }
 
+#[cfg(test)]
 pub fn make(repo: &Path, name: &str, bases: Vec<Base>) -> Result<Made, String> {
+    make_saying(repo, name, bases, |_| {})
+}
+
+pub fn make_saying(repo: &Path, name: &str, bases: Vec<Base>, decided: impl FnOnce(bool)) -> Result<Made, String> {
     let born = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
     let bases: Vec<Base> = bases.into_iter().filter(|b| !(born && in_main(repo, &b.head))).collect();
     let main = origin::main_of(repo).filter(origin::Main::from_origin).map(|main| main.head);
+    let on_main = bases.is_empty() && (main.is_some() || origin::has_origin(repo));
+    decided(on_main);
     let (folder, branch) = make_worktree(repo, name, match bases.as_slice() {
         [one] => Some(one.head.as_str()),
         _ => main.as_deref(),
@@ -110,7 +117,7 @@ pub fn make(repo: &Path, name: &str, bases: Vec<Base>) -> Result<Made, String> {
         }
         task_scripts::record_base(here);
     }
-    Ok(Made::Worktree { folder, branch, bases })
+    Ok(Made::Worktree { folder, branch, bases, on_main })
 }
 
 pub enum Heads {

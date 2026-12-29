@@ -152,11 +152,11 @@ const initial = () => {
     menu: false,
     query: "", sel: 0, finding: false, note: "",
     tasks: [
-      { id: "p1", place: "desk", title: "Doc markup reference model", branch: "task-doc-markup", agent: "claude", status: "working", leftAt: now - 2 * MIN, madeAt: now - 50 * MIN,
+      { id: "p1", place: "desk", title: "Doc markup reference model", branch: "task-doc-markup", agent: "claude", status: "working", idleAt: null, leftAt: now - 2 * MIN, madeAt: now - 50 * MIN,
         tabs: ["doc-markup.md", "doc-markup.html", "tests"] },
-      { id: "p3", place: "desk", title: "Tidy the e2e helpers", branch: "e2e-helpers", agent: "claude", status: "idle", leftAt: now - 30 * MIN, madeAt: now - 90 * MIN,
+      { id: "p3", place: "desk", title: "Tidy the e2e helpers", branch: "e2e-helpers", agent: "claude", status: "idle", idleAt: now - 70 * MIN, leftAt: now - 30 * MIN, madeAt: now - 90 * MIN,
         tabs: ["scripts/e2e-kanna.sh"] },
-      { id: "p4", place: "desk", title: "Tab bar follows light mode", branch: "tab-bar-light", agent: "codex", status: "idle", leftAt: now - 12 * MIN, madeAt: now - 45 * MIN,
+      { id: "p4", place: "desk", title: "Tab bar follows light mode", branch: "tab-bar-light", agent: "codex", status: "idle", idleAt: now - 40 * MIN, leftAt: now - 12 * MIN, madeAt: now - 45 * MIN,
         tabs: ["localhost:5173", "s36-2-light.png"] },
       { id: "p8", place: "shelf", title: "agent_status e2e is flaky", by: "the planning agent", madeAt: now - 40 * MIN,
         prompt: "agent_status waits 5s for 'working' after answering the mock agent; make the wait follow the status", status: "working" },
@@ -179,6 +179,8 @@ const statusText = { working: "working", needs: "needs you", idle: "idle" };
 const task = id => s.tasks.find(t => t.id === id);
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ago = at => { const m = Math.max(0, Math.round((Date.now() - at) / MIN)); return m < 1 ? "now" : m < 60 ? m + "m" : Math.round(m / 60) + "h"; };
+const lasting = at => { const m = Math.max(0, Math.floor((Date.now() - at) / MIN)); return m < 1 ? "<1m" : m < 60 ? m + "m" : m < 60 * 24 ? Math.floor(m / 60) + "h" : Math.floor(m / 60 / 24) + "d"; };
+const rest = t => t.status === "working" || !t.idleAt ? statusText[t.status] : `${statusText[t.status]} ${esc(lasting(t.idleAt))}`;
 const onDesk = () => s.tasks.filter(t => t.place === "desk");
 const shelf = () => s.tasks.filter(t => t.place === "shelf");
 const active = () => task(s.active);
@@ -232,7 +234,7 @@ function taskHTML(t) {
 
 function stripHTML() {
   const waiting = shelf().length;
-  return others().map(t => `<span class="item ${t.status === "needs" ? "needs" : ""} ${t.id === hovered ? "hover" : ""}" data-activate="${t.id}" title="${esc(t.title)}"><span class="dot ${t.status}"></span><span class="nm">${esc(t.title)}</span><span class="meta">· ${t.status === "needs" ? "needs you" : ago(t.leftAt) + " ago"}</span><span class="kb">${keyOf(t)}</span></span>`).join("") +
+  return others().map(t => `<span class="item ${t.status === "needs" ? "needs" : ""} ${t.id === hovered ? "hover" : ""}" data-activate="${t.id}" title="${esc(t.title)}"><span class="dot ${t.status}"></span><span class="nm">${esc(t.title)}</span><span class="meta">· ${rest(t)}</span><span class="kb">${keyOf(t)}</span></span>`).join("") +
     `<span class="spacer"></span>` + (others().length ? `<span class="sep"></span>` : "") +
     `<span class="hint" data-toggle title="The Desk view: the planner, the Desk's tasks and the Shelf"><kbd>⌘.</kbd> Desk</span>` +
     (waiting ? `<span class="count">${waiting} on the Shelf</span>` : "");
@@ -248,7 +250,7 @@ function plannerLog() {
 
 function deskViewHTML() {
   const full = onDesk().length >= LIMIT, found = hits(), sel = Math.min(s.sel, Math.max(0, found.length - 1)), q = s.query;
-  const deskRow = (t, key, isActive) => `<div class="row ${isActive ? "active" : ""} ${t.id === hovered ? "hover" : ""}" data-activate="${t.id}"><span class="dot ${t.status}"></span><div class="t"><div class="n">${esc(t.title)}</div><div class="s">${t.agent} · ${statusText[t.status]}${isActive ? "" : ` · ${ago(t.leftAt)} ago`} · ${esc(t.branch)}</div></div><span class="go">${isActive ? "⌘. · Back to it" : `${key ? key + " · " : ""}Make active →`}</span></div>`;
+  const deskRow = (t, key, isActive) => `<div class="row ${isActive ? "active" : ""} ${t.id === hovered ? "hover" : ""}" data-activate="${t.id}"><span class="dot ${t.status}"></span><div class="t"><div class="n">${esc(t.title)}</div><div class="s">${t.agent} · ${rest(t)} · ${esc(t.branch)}</div></div><span class="go">${isActive ? "⌘. · Back to it" : `${key ? key + " · " : ""}Make active →`}</span></div>`;
   return `<div class="content">
     <div class="agent"><div class="head">Planning · ${esc(s.repo)} · main</div><div class="term">${plannerLog()}</div></div>
     <div class="docs"><div class="empty"><p class="sub">${cheers[cheerAt]}</p>
@@ -280,7 +282,7 @@ function activate(id) {
   const was = active();
   if (was && was.id !== id) was.leftAt = Date.now();
   s.active = id;
-  if (t.status === "needs") t.status = "idle";
+  if (t.status === "needs") { t.status = "idle"; t.idleAt = Date.now(); }
   s.view = "task";
   s.query = ""; s.sel = 0; s.finding = false;
   render();
@@ -357,11 +359,11 @@ document.addEventListener("keydown", e => {
 document.getElementById("theme").onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "light" ? "" : "light"; };
 document.getElementById("reset").onclick = () => { s = initial(); render(); };
 document.getElementById("shelfring").onclick = () => { const t = shelf().find(t => !t.waits && t.status && t.status !== "needs"); if (t) { t.status = "needs"; render(); } };
-document.getElementById("ring").onclick = () => { const t = others().find(t => t.status !== "needs"); if (t) { t.status = "needs"; render(); } };
+document.getElementById("ring").onclick = () => { const t = others().find(t => t.status !== "needs"); if (t) { t.status = "needs"; t.idleAt = Date.now(); render(); } };
 if (location.hash.includes("picture")) document.body.classList.add("picture");
 if (location.hash.includes("light")) document.documentElement.dataset.theme = "light";
 if (location.hash.includes("full")) { task("p3").place = "shelf"; task("p3").by = "the planning agent"; task("p3").prompt = "Fold the repeated desk() helpers into one"; moveToDesk("p9"); }
-if (location.hash.includes("needs")) { task("p3").status = "needs"; }
+if (location.hash.includes("needs")) { task("p3").status = "needs"; task("p3").idleAt = Date.now() - 5 * MIN; }
 if (location.hash.includes("desk")) s.view = "desk";
 const pointed = location.hash.match(/hover=([^&]*)/);
 if (pointed) hovered = pointed[1];

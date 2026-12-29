@@ -336,7 +336,7 @@ impl Queue {
             }
             let Some(record) = tasks.queue_record(&queue) else { continue };
             match record["state"].as_str() {
-                Some("landed") => tasks.landed(&task),
+                Some("landed") => tasks.landed_elsewhere(&task, record["doc"]["landed"].as_str().map(String::from)),
                 Some("failed") => {
                     let doc = &record["doc"];
                     let failure = doc.get("failure").cloned().unwrap_or_else(|| json!({ "why": doc["why"], "queue": queue }));

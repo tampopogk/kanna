@@ -20,6 +20,7 @@ The phone shows the repo's tasks wherever they run, and does three things with t
 - **`task.read {task}`** answered by the machine that runs the task, through the planner machine: the first message, the messages in and out, last words, what it waits for, its branch.
 - **`task.send {task, id, text}`** leaves a message from `phone`, as the chat's do, so the task knows you can't see its terminal, through [`kanna task send`'s path](agent-messaging.md#1-sending): it wakes a stopped Shelf task, and waits on a Desk task you stopped. `id` is chosen on the phone, so sending twice delivers once. The thread shows the same receipts as the chat.
 - **Fresh while you look:** the daemon sends `tasks {repo}` within a second of a change here, and the phone also lists again every 5 s while the Shelf tab shows, since another machine's status has no notice.
+- **`since`** is when the status began: a turn's start while it works, else [when its agent stopped working or asked](desk-view.md#6-how-long-the-agent-has-been-idle), by the clock of the machine that runs it. Before, a stopped task's was its last event of any kind, looking at it included, and a restart of the daemon reset a running one's.
 - **Pick shows only for Shelf tasks.** A task already on a Desk can't be picked.
 
 ### The merge queue

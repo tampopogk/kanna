@@ -150,6 +150,22 @@ fn both_machines_print_one_desk_and_a_pick_starts_the_task_on_its_own_machine() 
 }
 
 #[test]
+fn both_machines_say_how_long_an_agent_has_been_idle_by_the_clock_of_the_one_that_runs_it() {
+    let two = two(machine);
+    let task = new_task(&two.b, &two.there, &["Studio work", "work 1", "--agent", &agent(&two.b)]);
+    two.both_know(&[&task]);
+    picked(&two.a, &task);
+    let resting = |daemon: &Daemon| row(daemon, &task)["live"]["idleSince"].clone();
+    within(30, "the studio's agent to end its turn, and the mbp to hear it", || resting(&two.b).is_f64() && resting(&two.a) == resting(&two.b));
+    let own = list(&two.b)["desk"][0]["idleSince"].clone();
+    assert_eq!(resting(&two.a), own, "the time is the studio's own, not when the mbp heard");
+    for (daemon, repo) in [(&two.a, &two.here), (&two.b, &two.there)] {
+        let text = daemon.kanna_in(repo, &["task", "list"]).ok();
+        assert!(text.lines().any(|l| l.contains("Studio work  idle") && l.contains("  idle <1m  on studio")), "{text}");
+    }
+}
+
+#[test]
 fn a_refused_pick_changes_no_record_agent_or_state() {
     let two = two(machine);
     let full: Vec<String> = ["One", "Two", "Three"].iter().map(|n| two.on_b(n)).collect();

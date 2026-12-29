@@ -650,6 +650,7 @@ impl Tasks {
         let id = entry.id.clone();
         let this = Rc::downgrade(self);
         let starting = Starting {
+            opening: None,
             entry: Entry { folder: None, session: None, message: first, ..entry },
             desk: false,
             by: Some("daemon".into()),

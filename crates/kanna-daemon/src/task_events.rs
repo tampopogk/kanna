@@ -1,6 +1,7 @@
 use crate::origin;
 use crate::stacks::{self, Where};
 use crate::task_scripts;
+use crate::stacks::KANNA;
 use crate::tasks::git;
 use kanna_mux::json::{json, num, string, Value};
 use std::collections::{HashMap, HashSet};
@@ -439,6 +440,43 @@ pub fn conflict_step(seen: &SeenTask, told: Option<&Sent>, waiting: bool) -> Ste
     Step::Tell { about: now }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MainHeard {
+    pub text: String,
+    pub head: Option<String>,
+}
+
+impl MainHeard {
+    pub fn cut_short() -> MainHeard {
+        MainHeard { text: "Fetching origin's main was cut short: carry on from what you have.".into(), head: None }
+    }
+}
+
+pub fn fetching_text(at: &str) -> String {
+    format!("Origin's main is being fetched: your worktree is at {}, main as last heard. A message from {KANNA} says when the fetch is done and how to take what came: read and plan until then, and take it before your first edit or commit. If none has come when you've nothing left to read, run `git fetch origin` and take main yourself.", short(at))
+}
+
+pub fn main_heard(repo: &Path, folder: &Path, failed: Option<&str>) -> MainHeard {
+    let main = origin::main_of(repo);
+    let behind = main.as_ref().and_then(|main| git(folder, &["rev-list", "--count", &format!("HEAD..{}", main.head)]).ok()?.parse::<usize>().ok()).unwrap_or(0);
+    let moved = main.as_ref().filter(|_| behind > 0).map(|main| {
+        let name = main.merge_name();
+        format!("{name} moved to {}, {behind} commit{} your worktree doesn't have. Take them before your first edit or commit: `git merge --ff-only {name}` while your branch has no commits of its own, else `git merge {name}`.", short(&main.head), if behind == 1 { "" } else { "s" })
+    });
+    let text = match (failed, moved, &main) {
+        (None, Some(moved), _) => format!("Origin's main is fetched: {moved}"),
+        (None, None, Some(main)) => format!("Origin's main is fetched and hasn't moved: your worktree has all of it, up to {}.", short(&main.head)),
+        (None, None, None) => "Origin is fetched, and has no main yet: carry on from what you have.".into(),
+        (Some(why), None, _) => format!("Origin's main couldn't be fetched ({}), so it may have moved: carry on from what you have.", why.trim_end_matches('.')),
+        (Some(why), Some(moved), _) => format!("Origin's main couldn't be fetched ({}), so it may have moved further. As last heard, {moved}", why.trim_end_matches('.')),
+    };
+    MainHeard { text, head: main.map(|main| main.head) }
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(8)]
+}
+
 pub fn conflict_text(main: &str, files: &[String]) -> String {
     format!("{main} conflicts with your branch in {}: merge or rebase {main}, rerun your tests, then carry on with what you were doing.", files.join(", "))
 }
@@ -544,5 +582,24 @@ mod tests {
         assert_eq!(moved_text("main", &seen), "main moved: 22 commits your branch hasn't merged yet.\nabc one\ndef two\nand 20 older");
         let one = SeenTask { ahead: 1, commits: vec!["abc one".into()], ..Default::default() };
         assert_eq!(moved_text("trunk", &one), "trunk moved: 1 commit your branch hasn't merged yet.\nabc one");
+    }
+
+    #[test]
+    fn the_end_of_a_fetch_says_what_the_worktree_lacks_and_how_to_take_it() {
+        let dir = scratch("heard");
+        sh(&dir, "git init -q --bare -b main origin.git && git clone -q origin.git repo 2>/dev/null && cd repo && git checkout -q -b main && git commit -q --allow-empty -m one && git push -q -u origin main && git remote set-head origin main && git worktree add -q -b t ../t origin/main");
+        let (repo, folder) = (dir.join("repo"), dir.join("t"));
+        let said = |failed| main_heard(&repo, &folder, failed).text;
+        assert!(said(None).starts_with("Origin's main is fetched and hasn't moved: your worktree has all of it, up to "), "{}", said(None));
+        assert!(said(Some("no route to host.")).starts_with("Origin's main couldn't be fetched (no route to host), so it may have moved: carry on"), "{}", said(Some("no route to host.")));
+        sh(&dir, "git clone -q origin.git other && cd other && git commit -q --allow-empty -m two && git commit -q --allow-empty -m three && git push -q origin main && git -C ../repo fetch -q");
+        let heard = main_heard(&repo, &folder, None);
+        let head = git(&repo, &["rev-parse", "origin/main"]).unwrap();
+        assert_eq!(heard.head.as_deref(), Some(head.as_str()));
+        assert_eq!(heard.text, format!("Origin's main is fetched: origin/main moved to {}, 2 commits your worktree doesn't have. Take them before your first edit or commit: `git merge --ff-only origin/main` while your branch has no commits of its own, else `git merge origin/main`.", &head[..8]));
+        assert!(said(Some("away")).contains("couldn't be fetched (away), so it may have moved further. As last heard, origin/main moved to "), "{}", said(Some("away")));
+        sh(&folder, "git merge -q --ff-only origin/main");
+        assert!(said(None).contains("hasn't moved"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

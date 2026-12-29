@@ -559,11 +559,13 @@ impl Tasks {
             }
         }
         let shown = pane.zip(self.core.upgrade()).and_then(|(pane, core)| core.pane(pane));
+        let status = shown.as_ref().and_then(|p| p.status());
         let extra = [
             ("pane", opt(pane)),
             ("workspace", opt(entry.workspace.as_deref())),
             ("running", described["running"].clone()),
-            ("status", opt(shown.as_ref().and_then(|p| p.status()))),
+            ("status", opt(status)),
+            ("idleSince", self.idle_since(&entry.id, status).map_or(Value::Null, num)),
             ("run", opt(self.run_stage(&entry.id).as_deref())),
             ("moving", opt(self.moving_to(&entry.id).as_deref())),
             ("replied", if replied.contains(&entry.id) { json!(true) } else { Value::Null }),
