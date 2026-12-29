@@ -6,7 +6,7 @@ pub const MAC_APP: &str = "mac";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Where {
-    Desk(String),
+    Desk,
     Shelf,
     Planner(String),
     Quiz(String),
@@ -16,7 +16,7 @@ pub enum Where {
 impl Where {
     pub fn to_json(&self) -> Value {
         match self {
-            Where::Desk(app) => json!({ "desk": app }),
+            Where::Desk => "desk".into(),
             Where::Shelf => "shelf".into(),
             Where::Planner(app) => json!({ "planner": app }),
             Where::Quiz(app) => json!({ "quiz": app }),
@@ -26,10 +26,12 @@ impl Where {
 
     pub fn read(value: Option<&Value>) -> Option<Where> {
         match value? {
+            Value::String(place) if place == "desk" => Some(Where::Desk),
             Value::String(place) if place == "shelf" => Some(Where::Shelf),
+            Value::Object(place) if place.contains_key("desk") => Some(Where::Desk),
             Value::Object(place) => {
                 let app = |key: &str| place.get(key).and_then(Value::as_str).map(String::from);
-                app("desk").map(Where::Desk).or_else(|| app("planner").map(Where::Planner)).or_else(|| app("quiz").map(Where::Quiz)).or_else(|| app("queue").map(Where::Queue))
+                app("planner").map(Where::Planner).or_else(|| app("quiz").map(Where::Quiz)).or_else(|| app("queue").map(Where::Queue))
             }
             _ => None,
         }
@@ -37,18 +39,17 @@ impl Where {
 
     pub fn upgrade(value: &Value) -> Value {
         match value {
-            Value::String(place) if place == "shelf" => json!({ "desk": MAC_APP }),
+            Value::String(place) if place == "shelf" => "desk".into(),
             Value::String(place) if place == "backlog" => "shelf".into(),
-            Value::Object(place) if place.contains_key("shelf") => json!({ "desk": place.get("shelf").cloned().unwrap_or(Value::Null) }),
-            Value::Object(place) if place.contains_key("desk") => json!({ "desk": MAC_APP }),
+            Value::Object(place) if place.contains_key("shelf") || place.contains_key("desk") => "desk".into(),
             _ => value.clone(),
         }
     }
 
     pub fn app(&self) -> Option<&str> {
         match self {
-            Where::Desk(app) | Where::Planner(app) | Where::Quiz(app) | Where::Queue(app) => Some(app),
-            Where::Shelf => None,
+            Where::Planner(app) | Where::Quiz(app) | Where::Queue(app) => Some(app),
+            Where::Desk | Where::Shelf => None,
         }
     }
 }
@@ -74,5 +75,20 @@ impl Workspace {
 
     pub fn summary(&self) -> Value {
         json!({ "id": self.id, "where": self.place.to_json() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_desk_is_one_place_and_an_older_app_s_desk_reads_as_it() {
+        for old in [json!("desk"), json!({ "desk": "mac" }), json!({ "desk": "mbp" })] {
+            assert_eq!(Where::read(Some(&old)), Some(Where::Desk), "{old}");
+        }
+        assert_eq!((Where::Desk.to_json(), Where::Desk.app()), (json!("desk"), None));
+        assert_eq!(Where::read(Some(&json!({ "planner": "mbp" }))), Some(Where::Planner("mbp".into())));
+        assert_eq!(Where::read(Some(&json!("shelf"))), Some(Where::Shelf));
     }
 }

@@ -1005,11 +1005,8 @@ impl CoreHandle {
         if dock.is_some() && args.get("window").is_some() {
             return Err(bad_request("a docked pane is a task's agent, in its own workspace, not in a window"));
         }
-        if shelf && dock.is_none() || claimed.is_some() && dock.is_none() && !own {
-            return Err(bad_request("claim is for a docked pane, a planner, a quiz writer or the merge queue, and shelf for a docked pane"));
-        }
-        if shelf && claimed.is_some() {
-            return Err(bad_request("a task is on the Shelf or on an app's Desk, not both"));
+        if shelf && dock.is_none() || claimed.is_some() && !own {
+            return Err(bad_request("claim is for a planner, a quiz writer or the merge queue, and shelf for a docked pane"));
         }
         let background = is_true(args, "background");
         if background && (kind != PaneType::Term || dock.is_some() || split.is_some() || size.is_some() || new_tab || own || shelf || claimed.is_some() || string(args, "workspace").is_none() || ["window", "lead"].iter().any(|key| args.get(*key).is_some_and(|v| !v.is_null() && v != &Value::Bool(false)))) {
@@ -1022,11 +1019,7 @@ impl CoreHandle {
         if own && (kind != PaneType::Term || dock.is_some() || split.is_some() || size.is_some() || new_tab || args.get("window").is_some()) {
             return Err(bad_request("a planner's, a quiz writer's or the merge queue's is a terminal of its own, with no dock, split, size, tab or window"));
         }
-        let app = match (dock, shelf) {
-            (Some(_), false) => Some(claimed.unwrap_or_else(|| MAC_APP.into())),
-            _ if own => Some(claimed.unwrap_or_else(|| MAC_APP.into())),
-            _ => None,
-        };
+        let app = own.then(|| claimed.unwrap_or_else(|| MAC_APP.into()));
 
         if kind == PaneType::Code && name.is_none() && !new_tab && dock.is_none() && split.is_none() && size.is_none() {
             if let Some(opened) = self.open_again(string(args, "path").unwrap_or_default(), line, string(args, "from"), string(args, "window")).await? {
@@ -1040,9 +1033,6 @@ impl CoreHandle {
         }
         let turn = self.0.turns.take().await;
         taken(self)?;
-        if let (Some(_), Some(app)) = (dock, app.as_deref()) {
-            self.room_for_task(string(args, "cwd"), app).await?;
-        }
         let id = self.state().panes.next_id(kind);
         let placeless = !new_tab && !lead && !own && dock.is_none() && split.is_none() && size.is_none() && args.get("window").is_none() && args.get("workspace").is_none();
         let opener = string(args, "from").filter(|_| !lead && !own && dock.is_none()).and_then(|from| self.state().panes.pane(from).map(|p| p.id.clone()));
@@ -1391,21 +1381,6 @@ impl CoreHandle {
             task["running"] = Value::Bool(running);
             task["status"] = status;
         }
-    }
-
-    pub async fn room_for_task(&self, cwd: Option<&str>, app: &str) -> Result<(), KmuxError> {
-        let Ok(listed) = self.layout(json!({ "op": "command", "cmd": "task", "args": { "action": "list", "app": app } })).await else { return Ok(()) };
-        let here = project(cwd);
-        let same: Vec<String> = {
-            let s = self.state();
-            let tasks = listed.get("tasks").and_then(Value::as_array).cloned().unwrap_or_default();
-            tasks.iter().filter_map(|t| s.panes.get(t["id"].as_str()?)).filter(|p| project(p.cwd.as_deref()) == here).map(|p| p.label()).collect()
-        };
-        if same.len() < TASKS_PER_PROJECT {
-            return Ok(());
-        }
-        let place = here.map_or("this project".to_string(), |p| p.display().to_string());
-        Err(KmuxError::new("task_limit", format!("{place} has {TASKS_PER_PROJECT} tasks on the Desk already ({}): move one to the Shelf with `kanna task shelve TASK` first", same.join(", "))))
     }
 
     fn forget_pane(&self, id: &str) {

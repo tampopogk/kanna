@@ -5697,9 +5697,8 @@ impl Tasks {
         if let Some(name) = &name {
             args["name"] = json!(name);
         }
-        match &app {
-            Some(app) => args["claim"] = json!(app),
-            None => args["shelf"] = json!(true),
+        if app.is_none() {
+            args["shelf"] = json!(true);
         }
         let this = Rc::downgrade(self);
         let weak = self.core.clone();
@@ -5743,7 +5742,7 @@ impl Tasks {
         let Some(core) = self.core.upgrade() else { return responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))) };
         let this = Rc::downgrade(self);
         let weak = self.core.clone();
-        core.handle(json!({ "cmd": "task", "args": { "action": "claim", "task": pane, "app": app } }), move |reply| {
+        core.handle(json!({ "cmd": "task", "args": { "action": "claim", "task": pane } }), move |reply| {
             let Some(this) = this.upgrade() else { return };
             if let Some(error) = failed(&reply) {
                 if weak.upgrade().is_some_and(|core| core.pane(&pane).is_some()) {
