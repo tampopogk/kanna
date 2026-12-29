@@ -177,7 +177,7 @@ flowchart LR
 
 - **Kept first, then sent.** Each message carries an ID, and the other machine takes an ID once, so a resend isn't read twice. An unreachable machine means a wait, not a refusal. Today `kanna task send planner` never leaves its machine, so this is new.
 - **Schedules** for the planner move with it, since a sleeping laptop would miss them. A name that's taken there gets the old machine's name added (`evening-mbp`), except the built-in `quiz`, which stays single. Schedules for a task stay with the task.
-- **Desk news** from the machine it left still reaches it, starting `On mbp:`. Today news with no planner here is dropped.
+- **Desk news** comes from the daemon of the machine the planner is on, from its own records. What the planner was told already moves with it, so it hears nothing twice and misses nothing ([Desk news](desk-news.md#3-batching-and-delivery)).
 - **The phone** follows the project's record to the new machine, as when [it moves the planner](mobile-machines.md#4-moving-the-planner), and the chat says it's the same conversation. A question it had open loses its buttons; typing the answer works.
 
 ## 8. What you see

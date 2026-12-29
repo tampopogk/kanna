@@ -8,7 +8,7 @@ The phone shows the repo's tasks wherever they run, and does three things with t
 
 1. [The list and a task](#1-the-list-and-a-task)
 2. [Pick](#2-pick)
-3. [Last words](#3-last-words)
+3. [Last words](#last-words)
 4. [A message to a task that hasn't started](#4-a-message-to-a-task-that-hasnt-started)
 5. [Rejected](#5-rejected)
 

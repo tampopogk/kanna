@@ -55,7 +55,7 @@ stateDiagram-v2
 - **Resume on the Desk:** Move to Desk (or `kanna task start`) resumes a stopped task's session where it stopped.
 - **A pick wins over a runner's stop, whichever comes first:** you never find an exited agent on the Desk.
   - **Before the stop starts** (its turn has ended, or its grace is running, when you pick it): the pick cancels it. The task is the Desk's from then on, and its agent stays running at the end of its turn, as Desk agents do.
-  - **While the stop is under way** (Kanna has typed `/exit` or its keys): what's typed can't be taken back, so the agent quits, and the pick starts it again on the Desk at once, resuming its session and the tabs the stop hung up. The daemon log says so (`… is on …'s Desk while its agent quits, so it starts again once it has`).
+  - **While the stop is under way** (Kanna has typed `/exit` or its keys): what's typed can't be taken back, so the agent quits, and the pick starts it again on the Desk at once, resuming its session and the tabs the stop hung up. The daemon log says so (`… is on the Desk while its agent quits, so it starts again once it has`).
   - **After the stop:** the pick starts the stopped task, as it always does.
 
 ### An agent that asks

@@ -1,6 +1,6 @@
 # Every task starts on the Shelf
 
-**Status:** built · **Changes:** [docked pane](docked-pane.md), [each app's Desks](app-desk.md), [CLI caller](cli-caller.md), [CLI](cli.md), [tasks](tasks.md), [Desk](desk.md), [Desk view](desk-view.md) · **Decided with the user:** 2026-10-30
+**Status:** built · **Changes:** [docked pane](docked-pane.md), [the app and the Desk](app-desk.md), [CLI caller](cli-caller.md), [CLI](cli.md), [tasks](tasks.md), [Desk](desk.md), [Desk view](desk-view.md) · **Decided with the user:** 2026-10-30
 
 Every task is made on the Shelf, with a record and a creation time in `kanna.db`; moving it to the Desk is a separate step (`kanna task pick`). Before this, `kanna open … --dock` docked a pane straight onto a Desk as a task with no record, no ID and no creation time. That made two kinds of Desk task, and everything that reads a task (the Desk view's oldest-first order, history, Move to Shelf) had to handle the kind without a record.
 
