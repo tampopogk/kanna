@@ -12,14 +12,9 @@ public struct AgentRest: Equatable, Sendable {
         case "working": "working"
         case "needs-you": with("needs you")
         case "idle": with("idle")
-        case "exited": lasted.map { "idle \($0)" } ?? "stopped"
+        case "exited", "stopped": lasted.map { "idle \($0)" } ?? "stopped"
         default: lasted.map { "idle \($0)" } ?? ""
         }
-    }
-
-    public var long: String? {
-        guard status == "exited" else { return short.isEmpty ? nil : short }
-        return ["stopped", lasted.map { "idle \($0)" }].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func with(_ word: String) -> String { [word, lasted].compactMap { $0 }.joined(separator: " ") }
