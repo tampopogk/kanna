@@ -167,15 +167,6 @@ impl Tasks {
         self.machines().me.name
     }
 
-    pub(super) fn saw_status(&self, pane: &str, status: Option<Status>) {
-        let Some(status) = status.map(|s| s.as_str().to_string()) else { return };
-        let mut statuses = self.statuses.borrow_mut();
-        if statuses.get(pane).is_none_or(|(old, _)| *old != status) {
-            statuses.insert(pane.to_string(), (status, now()));
-            self.revised();
-        }
-    }
-
     pub(super) fn keep_last_words(self: &Rc<Self>, pane: &str) {
         let wanted = self.running.borrow().iter().find(|r| r.pane == pane).map(|r| r.entry.clone());
         let Some(entry) = wanted.or_else(|| self.entries.borrow().iter().find(|e| e.held.as_deref() == Some(pane)).cloned()) else { return };
@@ -279,9 +270,8 @@ impl Tasks {
         let core = self.core.upgrade();
         let live = pane.zip(core.as_ref()).filter(|(pane, core)| alive(core, pane)).map(|(pane, _)| pane);
         if let Some(pane) = live {
-            let seen = self.statuses.borrow().get(pane).cloned();
             let status = core.as_ref().and_then(|core| core.pane(pane)).and_then(|p| p.status().map(String::from));
-            let since = seen.map_or_else(|| self.last_event(entry), |(_, at)| at);
+            let since = self.agent_since(&entry.id, status.as_deref()).map_or_else(|| self.last_event(entry), |(_, at)| at);
             return match status.as_deref() {
                 Some("needs-you") => ("needs".into(), since),
                 Some("working") => ("working".into(), since),
@@ -291,7 +281,7 @@ impl Tasks {
                 },
             };
         }
-        let last = self.last_event(entry);
+        let last = self.idle_since(&entry.id, None).unwrap_or_else(|| self.last_event(entry));
         let status = if entry.folder.is_none() && entry.held.is_none() {
             if self.waits(entry).is_empty() { "waiting" } else { "blocked" }
         } else if entry.merge_failed.is_some() {

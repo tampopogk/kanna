@@ -264,6 +264,18 @@ impl Queue {
                 }
             }));
         }
+        if let Some(tasks) = self.tasks.upgrade() {
+            let hearing = Rc::downgrade(self);
+            *tasks.hear_main.borrow_mut() = Some(Rc::new(move |repo, landed| {
+                let queue = hearing.upgrade();
+                Box::pin(async move {
+                    match queue {
+                        Some(queue) => queue.hear(repo, landed).await,
+                        None => Err("the daemon is stopping".into()),
+                    }
+                })
+            }));
+        }
         let this = Rc::downgrade(self);
         core.add_command(
             "queue",
@@ -1354,7 +1366,8 @@ mod tests {
         assert!(pipeline.settle().is_some_and(|s| matches!(s.kind, kanna_pipe::Kind::Settle { halves: true })));
         assert_eq!(pipeline.stages.iter().filter(|s| s.each_entry).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["merge", "resolve"]);
         let ours = kanna_pipe::parse(include_str!("../../../.kanna/pipelines/merge-queue.kojo")).unwrap();
-        assert_eq!(ours.check(&context), Ok(()), "this repo's own merge-queue.kojo");
+        let landing = ours.lands.as_ref().map(|l| l.on.clone()).into_iter().collect();
+        assert_eq!(ours.check(&kanna_pipe::Context { machines: landing, ..context }), Ok(()), "this repo's own merge-queue.kojo");
     }
 
     #[test]

@@ -123,12 +123,21 @@ pub fn tilde(path: &str) -> String {
 }
 
 pub fn ago(seconds: f64) -> String {
+    match lasting(seconds) {
+        now if now == UNDER_A_MINUTE => "just now".into(),
+        long => format!("{long} ago"),
+    }
+}
+
+const UNDER_A_MINUTE: &str = "<1m";
+
+pub fn lasting(seconds: f64) -> String {
     let minutes = (seconds / 60.0).floor().max(0.0) as u64;
     match minutes {
-        0 => "just now".into(),
-        m if m < 60 => format!("{m}m ago"),
-        m if m < 60 * 24 => format!("{}h ago", m / 60),
-        m => format!("{}d ago", m / 60 / 24),
+        0 => UNDER_A_MINUTE.into(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 60 * 24 => format!("{}h", m / 60),
+        m => format!("{}d", m / 60 / 24),
     }
 }
 

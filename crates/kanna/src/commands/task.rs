@@ -1,5 +1,5 @@
 use super::{caller, repo_here, usage, Call, Command, Flow};
-use crate::output::{self, ago, join, tilde};
+use crate::output::{self, ago, join, lasting, tilde};
 use crate::target::Session;
 use kanna_client::Failure;
 use serde_json::{json, Value};
@@ -615,6 +615,15 @@ pub fn keep_recent_done(reply: &mut Value) {
 
 pub const RECENT_DONE: usize = 5;
 
+fn rested(task: &Value, now: f64) -> Option<String> {
+    let long = lasting(now - task["idleSince"].as_f64()?);
+    match task["status"].as_str() {
+        Some("working") => None,
+        Some("needs-you") => Some(format!("waiting {long}")),
+        _ => Some(format!("idle {long}")),
+    }
+}
+
 pub fn place(reply: &Value) -> &'static str {
     if reply["place"] == "shelf" { " on the Shelf" } else { "" }
 }
@@ -718,13 +727,13 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 let away = t["awaySince"].as_f64().map_or(String::new(), |at| format!(", away (seen {})", ago(now - at)));
                 t["machine"].as_str().filter(|_| t["several"] == true).map(|machine| format!("on {machine}{away}"))
             };
-            let row = |t: &Value| -> [String; 4] {
+            let row = |t: &Value, last: Option<String>| -> [String; 4] {
                 let id = t["task"].as_str().or(t["id"].as_str()).unwrap_or("?");
-                let tail: Vec<String> = [agent(t), repo(t), held(t), unstarted(t).or_else(|| failed(t)).or_else(|| waits(t)).or_else(|| conflict(t)).or_else(|| stacked(t)), twice(id), machine(t)].into_iter().flatten().collect();
+                let tail: Vec<String> = [agent(t), repo(t), held(t), unstarted(t).or_else(|| failed(t)).or_else(|| waits(t)).or_else(|| conflict(t)).or_else(|| stacked(t)).or(last), twice(id), machine(t)].into_iter().flatten().collect();
                 [id.into(), t["name"].as_str().unwrap_or("").into(), state(t), tail.join("  ")]
             };
-            let desk: Vec<[String; 4]> = tasks.iter().map(row).collect();
-            let shelf: Vec<[String; 4]> = waiting.iter().map(row).collect();
+            let desk: Vec<[String; 4]> = tasks.iter().map(|t| row(t, rested(t, now))).collect();
+            let shelf: Vec<[String; 4]> = waiting.iter().map(|t| row(t, None)).collect();
             let in_line: Vec<[String; 4]> = merging.iter().map(|t| {
                 let mut line = queue_row(t, &merging, now);
                 line[3] = [Some(line[3].clone()), machine(t)].into_iter().flatten().collect::<Vec<_>>().join("  ");
@@ -1102,6 +1111,27 @@ mod list_tests {
             "shelf": [{ "id": "t3", "name": "Waiting", "folder": "/w" }],
             "desk": [{ "id": "t2", "pane": "term-1", "branch": "newer" }]
         })
+    }
+
+    #[test]
+    fn a_desk_row_says_how_long_its_agent_has_been_idle_or_waiting_by_the_clock_of_the_machine_that_runs_it() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let row = |fields: Value| {
+            let mut task = json!({ "id": "p1", "task": "t1", "name": "A", "where": "desk", "several": fields["machine"].is_string() });
+            task.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            let text = show(&json!({ "action": "list" }), &json!({ "agent": "claude", "tasks": [task], "shelf": [] }));
+            text.lines().nth(1).unwrap().to_string()
+        };
+        assert_eq!(row(json!({ "running": true, "status": "idle", "idleSince": now - 7200.0 })), "t1  A  idle  idle 2h");
+        assert_eq!(row(json!({ "running": true, "status": "idle", "idleSince": now })), "t1  A  idle  idle <1m");
+        assert_eq!(row(json!({ "running": true, "status": "needs-you", "idleSince": now - 300.0 })), "t1  A  needs you  waiting 5m");
+        assert_eq!(row(json!({ "running": true, "status": "working", "idleSince": null })), "t1  A  working");
+        assert_eq!(row(json!({ "running": false, "status": "exited", "idleSince": now - 90000.0 })), "t1  A  stopped  idle 1d");
+        assert_eq!(row(json!({ "running": true, "idleSince": null })), "t1  A  running", "it never ran a turn");
+        assert_eq!(row(json!({ "machine": "studio", "state": "x", "running": true, "status": "idle", "idleSince": now - 7200.0 })), "t1  A  idle  idle 2h  on studio");
+        assert_eq!(row(json!({ "machine": "studio", "state": "x", "running": true, "status": "working", "idleSince": null })), "t1  A  working  on studio");
+        assert_eq!(row(json!({ "machine": "studio", "state": "x", "running": false, "status": "exited", "idleSince": now - 7200.0 })), "t1  A  stopped  idle 2h  on studio");
+        assert_eq!(row(json!({ "machine": "studio", "state": "started" })), "t1  A  started  on studio", "nothing is known of it but its record");
     }
 
     #[test]

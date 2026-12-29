@@ -17,7 +17,8 @@ Kanna's task words say where a task is from the user's side. The **Desk** holds 
 3. [CLI verbs](#3-cli-verbs)
 4. [Where each name appears](#4-where-each-name-appears)
 5. [Internal names](#5-internal-names)
-6. [Glossary](#6-glossary)
+6. [How long the agent has been idle](#6-how-long-the-agent-has-been-idle)
+7. [Glossary](#7-glossary)
 
 ## 1. Old and new names
 
@@ -29,7 +30,7 @@ Kanna's task words say where a task is from the user's side. The **Desk** holds 
 | Park (⌘.), pull / click to swap | ⌘. toggle (`park`); make a task active (`activate`) |
 | Move to Shelf / Move to Backlog | Move to Desk / Move to Shelf |
 | "Shelf full" | "Desk full" |
-| "parked 12m" (strip, rows, `task list`) | "12m ago": since it was last active |
+| "parked 12m" (strip, rows, `task list`) | "12m ago": since it was last active; later "idle 12m": since its agent went idle ([§6](#6-how-long-the-agent-has-been-idle)) |
 | Pull Shelf Task 1 … 3 (⌘1 … ⌘3) | Desk Task 1, 2 (⌘1, ⌘2); ⌘3 does nothing |
 | `backlog.runners` | `shelf.runners` (`backlog.runners` still read) |
 | "Desk" (the window, File → New Desk ⌘N) | unchanged |
@@ -103,7 +104,36 @@ stateDiagram-v2
 
 **Done:** the code, `kanna.db`, the app–daemon protocol (version 2), `--json`, `debug.*` keys and Perf spans now use the same words as the UI: `desk` for the Desk's tasks, `shelf` for the Shelf, `leftAt` for when a task was last active, `activate` for making it active. [Internal names](internal-names.md) has the mapping and how older data is read.
 
-## 6. Glossary
+## 6. How long the agent has been idle
+
+A Desk task's time counts from when its agent stopped working, so it says how long finished work, or a question, has been waiting for you. Before, it counted from when the task was last active (`leftAt`): when you switched away from it, or when it was moved to the Desk. Switching to a task and back reset it, whatever its agent had done.
+
+| Before: since you left the task | After: since its agent stopped |
+|---|---|
+| ![Desk rows: needs you, 30m ago; working; idle, 12m ago](desk-row-time-before.png) | ![The same rows: needs you 5m; working; idle 40m](desk-row-time-after.png) |
+
+*(From the mockup: `#picture-desk-needs`, before and after the change.)*
+
+| The task's agent | Desk row | Strip | `kanna task list`, after STATE |
+|---|---|---|---|
+| Working | `working` | `working` | nothing: STATE says `working` |
+| Idle since its turn ended | `idle 2h` | `idle 2h` | `idle 2h` |
+| Asking you something | `needs you 5m` | `needs you 5m` | `waiting 5m` |
+| Stopped | `stopped, idle 2h` | `idle 2h` | `idle 2h` |
+| Never ran a turn, or reports no status | no time | no time | no time |
+| On a machine that's offline | `last known: idle · … · offline` | `offline` | STATE `started`, no time |
+
+- **The active task's row** in the Desk view has the time too: it's the agent's, not yours. Under a minute is `<1m`.
+- **From the rows the daemon keeps already:** the `status`, `stopped` and `started` rows of `task_events` that [task agent stats](agent-stats.md#2-recording) reads. `Db::agent_since` folds them from the last `working`, so the time outlives a restart of the daemon or the app, and nothing new is stored.
+- **A stop isn't a turn's end:** a task stopped while idle keeps its time, and so does its agent when it starts again and reports idle, until it works. One stopped or killed mid-turn counts from then.
+- **A question's time** is when it was asked. When a [run](software-factory.md) is what asks you, its task shows `needs you` with no time: the agent's own rows don't say when the run asked.
+- **By the clock of the machine that runs the task:** its daemon sends `idleSince` (seconds since 1970, null while working) with each Desk task in its `tasks` notice, again at each change of status, so a link that drops and comes back doesn't move it. `kanna task list` asks each machine that runs a task of this Desk, for up to 3 s, and skips one that's known to be away. Two machines whose clocks differ are off by that much; a time in the future reads as `<1m`.
+- **The phone** shows the same time beside idle, needs you and stopped ([phone Shelf](mobile-shelf.md#1-the-list-and-a-task)).
+- **`leftAt` is still kept,** for order only: ⌘1 and ⌘2, the strip, and `kanna task list`'s Desk rows. The Desk view's rows go by when each task was made, and used neither time.
+
+**Tested** by `AgentRestTests` (the words), `db.rs`'s `an_agent_s_time_is_its_turn_s_end_or_its_question_s_start_and_survives_a_stop`, `commands/task.rs`'s `a_desk_row_says_how_long_…`, `machines_shelf.rs` (mbp's list has the Studio's own time) and e2e `desk_times` (looking at the task doesn't move it; working, a question, a stop).
+
+## 7. Glossary
 
 | Term | Meaning |
 |---|---|

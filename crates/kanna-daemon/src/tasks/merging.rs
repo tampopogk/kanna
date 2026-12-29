@@ -178,6 +178,21 @@ impl Tasks {
         self.done(&json!({ "task": id, "by": "queue" }), self.unanswered());
     }
 
+    pub fn landed_elsewhere(self: &Rc<Self>, id: &str, landed: Option<String>) {
+        let hear = self.hear_main.borrow().clone().filter(|_| !self.landed_there.borrow().contains_key(id));
+        if let Some((hear, entry)) = hear.zip(self.known(id)) {
+            let (tell, heard) = tokio::sync::oneshot::channel();
+            self.landed_there.borrow_mut().insert(id.to_string(), heard);
+            crate::runtime::spawn("origin's main after a landing elsewhere", async move {
+                if let Err(why) = hear(entry.repo.clone(), landed).await {
+                    log!("kanna-daemon: {} landed on another machine, but {}'s main couldn't be fetched: {why}", entry.id, entry.repo);
+                }
+                let _ = tell.send(());
+            });
+        }
+        self.landed(id);
+    }
+
     pub fn merge_failed(self: &Rc<Self>, id: &str, queue: &str, failure: Value, text: &str) {
         let change = Change::new("merge failed").by(Some("queue")).with("queue", json!(queue)).with("why", failure.get("why").cloned().unwrap_or(Value::Null));
         let acted = self.merge_came_back(id);

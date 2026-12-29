@@ -36,7 +36,7 @@ What they share, and this design takes: **one landing authority that owns the br
 
 ## 2. The kojo
 
-This repo's file ([Kanna's merge pipeline](kanna-merge-pipeline.md)): the Studio, always on, merges and tests; the MacBook Pro travels. The `lands` line goes into the repo's file once a release that reads it is on both machines: a Kanna without it refuses the file, and every merge would fail.
+This repo's file ([Kanna's merge pipeline](kanna-merge-pipeline.md)): the Studio, always on, merges and tests; the MacBook Pro travels. The `lands` line went into the repo's file on 29 Dec 2026, once 4.2.6-staging.1, the first release that reads it, was on both machines: a Kanna that doesn't know it refuses the file, and every merge fails.
 
 ```
 lands   = on jeremys-mac-studio
@@ -159,7 +159,12 @@ Later, each its own task: one stage on several machines at once (`on merge-mac &
 | the tab's line about origin (`told`, `offOrigin` in `queue list`) | in the queue's records, so every machine's tab says it |
 | the checkout follows when it is on main, clean and behind | unchanged |
 
-**Its step 2 is built here,** with the one queue: the landing machine records origin's main's new commit for the project after each landing, and a machine that lacks it asks for the missing commits as a bundle over the link, at once or when it is next awake (§6 there). Until then a machine hears of another's landings only when its own queue fetches.
+**Its step 2 is built here,** with the one queue: the landing machine records origin's main's new commit for the project after each landing, and a machine that lacks it asks for the missing commits as a bundle over the link, at once or when it is next awake (§6 there). That record isn't built. Until it is, a machine fetches origin's main itself, through the same shared fetch its queue uses:
+
+- **When a task of its own lands on another machine.** The task is Done at once. Its worktree and branch wait for the fetch, then go, since main has the merge by then. If the fetch fails, the task is still Done, and its worktree and branch are kept.
+- **When a task starts** ([task events](task-events.md#main-at-a-tasks-start)).
+
+The record over the link is still needed while GitHub is away, or on a machine that isn't signed in to it.
 
 ## 9. Migration
 
@@ -184,7 +189,7 @@ e2e `merge_queue_machines`, two paired private daemons (`a` and `b`, iroh loopba
 8. With no `lands` line: a task on each machine merges on its own, into origin's main; both tabs show two groups and count two.
 9. A batch of three, two from `b` and one from `a`, with `broken` in one of `b`'s: every candidate is tested on `b`, the other two land on origin's main, and `b` gets its task back. Both tabs count three until then.
 
-**Built so far** (`scripts/e2e/machines.sh`, where `a` is `mbp` and `b` is `vm`): items 1 and 2, without the warm worktree or the checkout following; 4, with `a` stopped and restarted, and with `b` stopped before a stage placed `on b, here`, and 5. A failure is handed back to the task's machine (3) but not yet in the e2e. Still to build: the warm worktree, `queue.slots` and the warm machine first (§4), the stage's whole output, the failure's log fetched across, origin's main over the link (§8), the phone, a waiting take out kept across a restart, and items 6 to 9.
+**Built so far** (`scripts/e2e/machines.sh`, where `a` is `mbp` and `b` is `vm`): items 1 and 2, without the warm worktree; `b` fetching the merge, and the merged task's worktree and branch going; 4, with `a` stopped and restarted, and with `b` stopped before a stage placed `on b, here`, and 5. A failure is handed back to the task's machine (3) but not yet in the e2e. Still to build: the warm worktree, `queue.slots` and the warm machine first (§4), the stage's whole output, the failure's log fetched across, origin's main over the link (§8), the phone, a waiting take out kept across a restart, and items 6 to 9.
 
 Units: `cargo test -p kanna-pipe` for `lands` (parse; only in `merge-queue.kojo`; exactly one machine; not a list) and `on` lists; `-p kanna-daemon queue::` for `view` (the count is the live rows, ended rows aren't counted, a landing machine away keeps its rows marked stale) and the landing machine chosen from the kojo at origin's main (never the branch's), else the task's own machine.
 

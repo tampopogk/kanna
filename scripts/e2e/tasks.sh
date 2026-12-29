@@ -1846,6 +1846,63 @@ merge_queue_lands_on_origin() {
   check wait_for 20 origin_settled || { echo "$me: a clean checkout didn't follow origin's main"; origin_dump; return 1; }
 }
 
+scenario task_start_fetches_main M4
+task_start_fetches_main() {
+  local me=task_start_fetches_main fake="$KANNA_STATE_DIR/agents" other="$KANNA_STATE_DIR/other" go="$KANNA_STATE_DIR/go" asked="$KANNA_STATE_DIR/asked"
+  local repo bare id folder was now n
+  mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  cloned() {
+    repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/$1" bare="$KANNA_STATE_DIR/$1.git"
+    mkdir -p "$repo" && repo="$(cd "$repo" && pwd -P)" && git init -q --bare -b main "$bare" && git -C "$repo" init -q -b main || return 1
+    git -C "$repo" config user.email e@e && git -C "$repo" config user.name e && echo one >"$repo/f" && git -C "$repo" add f && git -C "$repo" commit -qm first || return 1
+    git -C "$repo" remote add origin "$bare" && git -C "$repo" push -q -u origin main && git -C "$repo" remote set-head origin main
+  }
+  cloned moved || { echo "$me line $LINENO"; return 1; }
+  git clone -q "$bare" "$other" && git -C "$other" config user.email o@o && git -C "$other" config user.name o || { echo "$me line $LINENO"; return 1; }
+  start_daemon && start_app || { echo "$me line $LINENO"; return 1; }
+  heard() { (cd "$repo" && kanna task messages "$id") | grep -c "Origin's main\|origin/main"; }
+  term_of() { raw '{"id":1,"cmd":"tasks","args":{"action":"list"}}' | python3 -c 'import json, sys
+print([t for t in json.load(sys.stdin)["shelf"] if t["id"] == sys.argv[1]][0].get("held") or "-")' "$id"; }
+  begin() {
+    (cd "$repo" && kanna task new "T$1" "say hi" --agent "$fake/claude") >/dev/null && id="$(tid "$1")" && kanna task start "$id" >/dev/null || return 1
+    folder="$repo/.kanna-worktrees/$id"
+    test -e "$folder/f"
+  }
+
+  printf '#!/bin/sh\necho asked >>"%s"\nuntil [ -e "%s" ]; do sleep 0.1; done\nexec git-upload-pack "$@"\n' "$asked" "$go" >"$KANNA_STATE_DIR/slow" && chmod +x "$KANNA_STATE_DIR/slow"
+  git -C "$repo" config remote.origin.uploadpack "$KANNA_STATE_DIR/slow"
+  was="$(git -C "$repo" rev-parse origin/main)"
+  (cd "$other" && echo two >g && git add g && git commit -qm two && git push -q origin main) || { echo "$me line $LINENO"; return 1; }
+  now="$(git -C "$bare" rev-parse main)"
+  begin 1 || { echo "$me: a task didn't start while origin was slow"; tail -20 "$out/daemon.log"; return 1; }
+  check test "$(git -C "$folder" rev-parse HEAD)" == "$was" || { echo "$me: it didn't start from main as last heard"; return 1; }
+  check wait_for 20 unwrapped "$(term_of)" "s main is being fetched: your worktree is at ${was:0:8}" || { echo "$me: its opening words don't say main is being fetched"; kanna read "$(term_of)"; return 1; }
+  begin 2 || { echo "$me: a second task didn't start"; return 1; }
+  check test "$(git -C "$repo" rev-parse origin/main)" == "$was" && check test "$(heard)" -eq 0 || { echo "$me: the fetch ended before it could"; return 1; }
+  check test "$(wc -l <"$asked")" -eq 1 || { echo "$me: two starts at once asked origin $(wc -l <"$asked") times"; return 1; }
+  touch "$go"
+  for n in 1 2; do
+    id="$(tid "$n")" folder="$repo/.kanna-worktrees/$(tid "$n")"
+    check wait_for 20 unwrapped "$(term_of)" "[message from kanna] Origin's main is fetched: origin/main moved to ${now:0:8}, 1 commit your worktree doesn't have" || { echo "$me: T$n's agent didn't hear that main moved"; (cd "$repo" && kanna task messages "$id"); kanna read "$(term_of)"; return 1; }
+    check test "$(git -C "$folder" rev-parse HEAD)" == "$was" || { echo "$me: Kanna moved T$n's worktree itself"; return 1; }
+  done
+  (cd "$folder" && git merge -q --ff-only origin/main) && check test "$(git -C "$folder" rev-parse HEAD)" == "$now" || { echo "$me: the command didn't bring main's commit in"; return 1; }
+  sleep 1
+  check test "$(heard)" -eq 1 || { echo "$me: T2 was told more than once"; (cd "$repo" && kanna task messages "$id"); return 1; }
+
+  cloned still || { echo "$me line $LINENO"; return 1; }
+  printf '#!/bin/sh\nsleep 2\nexec git-upload-pack "$@"\n' >"$KANNA_STATE_DIR/slow"
+  git -C "$repo" config remote.origin.uploadpack "$KANNA_STATE_DIR/slow"
+  begin 3 || { echo "$me: T3 didn't start"; return 1; }
+  check wait_for 20 unwrapped "$(term_of)" "main is fetched and hasn't moved" || { echo "$me: T3 wasn't told main hasn't moved"; kanna read "$(term_of)"; return 1; }
+
+  cloned away && git -C "$repo" config url.http://127.0.0.1:1/.insteadOf "$bare" || { echo "$me line $LINENO"; return 1; }
+  begin 4 || { echo "$me: T4 didn't start while origin was away"; return 1; }
+  check wait_for 20 unwrapped "$(term_of)" "main couldn" || { echo "$me: T4 wasn't told the fetch failed"; kanna read "$(term_of)"; return 1; }
+  check unwrapped "$(term_of)" "carry on from what you have" || return 1
+}
+
 scenario merge_queue_origin_away M4
 merge_queue_origin_away() {
   local me=merge_queue_origin_away repo bare other before dw
