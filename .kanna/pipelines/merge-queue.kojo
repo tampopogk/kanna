@@ -1,3 +1,4 @@
+lands   = on jeremys-mac-studio
 batch   = 8
 merge   = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" each entry label "merging"
 resolve = agent prompt merge-resolve verdict each entry label "resolving conflicts"
