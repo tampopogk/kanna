@@ -1,6 +1,6 @@
 # One Desk
 
-**Status:** approved by the user (29 Dec 2026), not built yet · **Mockup:** [`references/mockups/one-desk.html`](../../references/mockups/one-desk.html) (two Macs that work: move tasks on either, cut the link, join it again) · **Builds on:** [tasks across machines](machine-tasks.md), [one link per machine](machine-links.md), [remote workspaces](remote-workspaces.md), [pane sizes](pane-sizes.md), [planner move](planner-move.md) · **Changes:** [each app's Desks](app-desk.md), [Desk](desk.md), [Desk view](desk-view.md), [Desks across machines](machines-app.md), [Desk news](desk-news.md), [phone Shelf](mobile-shelf.md) · **Beside:** one merge queue per project (`merge-queue-machines.md`, on the branch `merge-queue-one-machine`)
+**Status:** approved by the user (29 Dec 2026), not built yet · **Mockup:** [`references/mockups/one-desk.html`](../../references/mockups/one-desk.html) (two Macs that work: move tasks on either, cut the link, join it again) · **Builds on:** [tasks across machines](machine-tasks.md), [one link per machine](machine-links.md), [remote workspaces](remote-workspaces.md), [pane sizes](pane-sizes.md), [planner move](planner-move.md) · **Changes:** [each app's Desks](app-desk.md), [Desk](desk.md), [Desk view](desk-view.md), [Desks across machines](machines-app.md), [Desk news](desk-news.md), [phone Shelf](mobile-shelf.md) · **Beside:** [one merge queue](merge-queue-machines.md)
 
 A project has **one Desk**, shared by all your machines: those signed in to your Kanna Cloud account and those you paired. It is one list, the same on every machine, and each row says which machine runs the task. Any machine can open any row.
 
@@ -152,7 +152,7 @@ flowchart TB
 - **A workspace's place** is `desk` or `shelf`, with no app's name. An app shows a task's own windows only while the task is active there, as today.
 - **The phone** loses its *Which Desk?* sheet and lists one Desk.
 - **Upgrade:** every task with a claim becomes `desk.on`. Two full Desks join as 6 of 3, and nothing moves. The [protocol](machine-versions.md#2-protocols) goes up, so your machines must be updated together; one that isn't shows as Incompatible, with its tasks as last known.
-- **Order:** the record, the reader and the CLI on two daemons first; then the app; then toasts and news; then the phone. It should start from main once `merge-queue-one-machine` has landed, since both change the records and the protocol.
+- **Order:** the record, the reader and the CLI on two daemons first; then the app; then toasts and news; then the phone.
 
 **What it costs:** claims run through the daemon, app, CLI and phone, and all four change. The alternative, an Other Desks section, is far smaller, but it keeps two limits and a pick that takes from the other Mac.
 
