@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod machines;
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

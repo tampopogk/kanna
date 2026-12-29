@@ -1,13 +1,13 @@
 use super::{caller, repo_here, usage, Call, Command, Flow};
 use crate::output::{self, ago, join, tilde};
 use crate::target::Session;
-use kanna_client::{exit, fail, Failure};
+use kanna_client::Failure;
 use serde_json::{json, Value};
 
 pub const COMMAND: Command = Command {
     name: "task",
     group: "Tabs and windows",
-    summary: "Make, edit, list, start, stop, yield, set up, pick, shelve, activate, park, name, message or end tasks: an agent docked with its tabs, on Kanna.app's Desk or on its repo's Shelf.",
+    summary: "Make, edit, list, start, stop, yield, set up, pick, shelve, activate, park, name, message or end tasks: an agent docked with its tabs, on its project's Desk or Shelf, the same on all your machines.",
     usage: "kanna task new NAME [FIRST-MESSAGE] [--agent CMD] [--after TASK,...] [--on MACHINE,...]\n       kanna task edit TASK --after TASK,...|none\n       kanna task ready [TASK]\n       kanna task start TASK\n       kanna task stop [TASK]\n       kanna task yield\n       kanna task wait TEXT\n       kanna task setup [TASK]\n       kanna task pick TASK\n       kanna task shelve [TASK]\n       kanna task move TASK MACHINE\n       kanna task list [QUERY] [--all] [--include-done]\n       kanna task activate TASK\n       kanna task park [TASK]\n       kanna task name [TASK] NAME\n       kanna task send TASK|planner|planner:PROJECT TEXT\n       kanna task messages [TASK]\n       kanna task subscribe|unsubscribe EVENT [TASK]\n       kanna task events [TASK]\n       kanna task done [TASK] [--keep]\n       kanna task merge [TASK] [-m MESSAGE]\n       kanna task merge --cancel [TASK]",
     options: &[
         ("--agent CMD", "new: the agent to start (default: claude)."),
@@ -19,7 +19,7 @@ pub const COMMAND: Command = Command {
         ("--cancel", "merge: take the task out of the merge queue, back to the Shelf, stopped."),
         ("--all", "list: every repo's tasks, not only the one you're in."),
     ],
-    notes: "A task is a window's docked pane (usually an agent) and its tabs. TASK is its ID as kanna task list shows it (task-1dfb: the first 4 of its 8 hex digits, more if another task starts the same way), any start of the ID that only one task has, with or without task- (1dfb), the full ID, or its agent's pane name or ID; its worktree and first branch are named after its full ID. Each Kanna.app has its own Desk; the Shelf is every app's. Pick claims a task for Kanna.app's Desk, and shelve gives it back to the Shelf. A Desk holds up to three of a repo's tasks, one of them active. Activate and park are Kanna.app's, which the CLI starts if it isn't running: activating shows the task as it was on the Desk your terminal is on, else on its project's Desk (the one Kanna.app had in front last), else a new one, and the task active before stays on the Desk; activating a task a Desk shows brings that window forward instead. Parking (⌘.) shows its Desk's Desk view, the planning agent with the Desk's tasks and the Shelf, and the task stays active and running. Done closes the task's panes, ending its agent and terminals; its Desk shows the Desk view. Whether a task runs and where it is are separate. Start runs a task where it is: a Shelf task gets its worktree, branch and agent and stays on the Shelf, running, and any number can run there; a stopped task's agent comes back, and a claude agent resumes its conversation. Stop ends a task's agent and hangs up its terminals, and leaves it where it is, its tabs, focus and zoom as they were and its worktree and branch kept; starting it again reruns the terminals that were running. Pick (Move to Desk) moves a Shelf task to the Desk, starting it if it's stopped; an app's Desk holds three tasks per repo. Shelve (Move to Shelf) moves a Desk task back to the Shelf as it is, running or stopped, freeing its place on the Desk. The old verbs defer and pull still work, as shelve and activate. A Shelf task can wait for other tasks (--after): it's blocked, and starting or picking it is refused until each is done or ready (claimed with `task ready`, or in the merge queue, since `task merge` claims it too); `task edit` changes what it waits for until it starts, and `task done` names the tasks it frees. `task ready` claims a started task's work finished at its worktree's head: all that's left is to merge, the tests pass, nothing waits on you (refused with uncommitted changes, or while a base's head isn't in its branch). The claim drops by itself when its branch moves; `task ready set` and `task ready clear` are gone. Its row says ready only while Kanna sees it merge into main cleanly and it isn't stacked, conflicts when it's claimed but conflicts with main, and merges after its bases while it's stacked on work not in main. A blocked task whose blockers are claimed (and not stale) starts stacked on them: from the one blocker's claimed head, or from main with each one's merged in (if they conflict, it stays blocked). A stacked task is stale while a base's current head isn't in its branch: it gets a message from kanna to merge it, rerun its tests and run `task ready` again, and merging it clears the staleness at once. Once a base is in main, the task is told nothing it builds on is outside main any more. A repo's tasks.setup (`kanna config schema`) runs in a new worktree's agent terminal before the agent starts, once per worktree; if it fails the task stops, `task start` starts the agent anyway, and `task setup` runs it again (in a Setup tab of a running task). Done runs tasks.teardown in the task's agent pane, its tabs closed: the task is Done once it succeeds, and a merged task's worktree and branch are removed (an unmerged one's kept); if it fails, the task stays where it is with its pane showing why, `task done` runs it again and `task done --keep` ends the task without it. A task's name is its docked pane's name, and a Shelf task's own until it starts; `task name` sets either, and a Shelf task keeps its new name when it starts. A Shelf task's first message never changes: to change it, make a new task and take the old one off with `task done`. Send leaves a message for a task's agent (any project's, by its ID), for the repo's planning agent (planner), or for another project's planning agent (planner:PROJECT: the project's folder name, or its identity such as github.com/OWNER/REPO), on whichever of your machines runs it, from the task you run it in, the planner, or else you: Kanna hands it to the agent as [message from SENDER] TEXT, SENDER naming the sending project when it's another (task-5e2c \"Name\" in PROJECT, or planner:PROJECT, which is also the address to answer), never by typing into its prompt: Claude reads it at the next step of its turn, and Codex gets it once its turn is over, several at once together, oldest first; neither gets it while it asks you something. A task that hasn't started gets it with its first message, as one more [message from SENDER] after it, and doesn't start for it. Send waits up to 6 seconds for the agent to take it and then says what happened, first word first: delivered (read), delivered, not read yet (mid-turn: it reads it at its next step), queued (Codex, mid-turn), waiting (asking the user, stopped, no planner open) or held (and why); a planner that isn't open isn't started for it. A message to another machine is kept on both: `task messages` lists it here as sent there, with its state there. A stopped Shelf task with a message runs for it, as one of this machine's shelf.runners, and a running one gets it rather than being stopped at its turn's end; a stopped Desk task gets it when you start it; a done task takes none. `task messages` lists a task's messages, sent and received, delivered or waiting, or every message. Run from a task's terminal, `task park`, `task name` and `task done` mean that task, and `kanna open`, `kanna comment`, `kanna focus` and `kanna zoom` act in its own workspace, which a Desk shows while the task is active on it.",
+    notes: "A task is a window's docked pane (usually an agent) and its tabs. TASK is its ID as kanna task list shows it (task-1dfb: the first 4 of its 8 hex digits, more if another task starts the same way), any start of the ID that only one task has, with or without task- (1dfb), the full ID, or its agent's pane name or ID; its worktree and first branch are named after its full ID. A project has one Desk and one Shelf, the same on all your machines, and the Desk holds up to three of its tasks. Pick and shelve work on a task whichever machine has it, from any of them: it starts on its own machine, and one that's away follows when it's back. A pick that's refused (the Desk is full, or the task is done, blocked, moving or in the merge queue) changes nothing. Activate and park are Kanna.app's, which the CLI starts if it isn't running: activating shows the task as it was on the Desk your terminal is on, else on its project's Desk (the one Kanna.app had in front last), else a new one, and the task active before stays on the Desk; activating a task a Desk shows brings that window forward instead. Parking (⌘.) shows its Desk's Desk view, the planning agent with the Desk's tasks and the Shelf, and the task stays active and running. Done closes the task's panes, ending its agent and terminals; its Desk shows the Desk view. Whether a task runs and where it is are separate. Start runs a task where it is: a Shelf task gets its worktree, branch and agent and stays on the Shelf, running, and any number can run there; a stopped task's agent comes back, and a claude agent resumes its conversation. Stop ends a task's agent and hangs up its terminals, and leaves it where it is, its tabs, focus and zoom as they were and its worktree and branch kept; starting it again reruns the terminals that were running. Pick (Move to Desk) moves a Shelf task to the Desk, starting it if it's stopped. Shelve (Move to Shelf) moves a Desk task back to the Shelf as it is, running or stopped, freeing its place on the Desk. The old verbs defer and pull still work, as shelve and activate. A Shelf task can wait for other tasks (--after): it's blocked, and starting or picking it is refused until each is done or ready (claimed with `task ready`, or in the merge queue, since `task merge` claims it too); `task edit` changes what it waits for until it starts, and `task done` names the tasks it frees. `task ready` claims a started task's work finished at its worktree's head: all that's left is to merge, the tests pass, nothing waits on you (refused with uncommitted changes, or while a base's head isn't in its branch). The claim drops by itself when its branch moves; `task ready set` and `task ready clear` are gone. Its row says ready only while Kanna sees it merge into main cleanly and it isn't stacked, conflicts when it's claimed but conflicts with main, and merges after its bases while it's stacked on work not in main. A blocked task whose blockers are claimed (and not stale) starts stacked on them: from the one blocker's claimed head, or from main with each one's merged in (if they conflict, it stays blocked). A stacked task is stale while a base's current head isn't in its branch: it gets a message from kanna to merge it, rerun its tests and run `task ready` again, and merging it clears the staleness at once. Once a base is in main, the task is told nothing it builds on is outside main any more. A repo's tasks.setup (`kanna config schema`) runs in a new worktree's agent terminal before the agent starts, once per worktree; if it fails the task stops, `task start` starts the agent anyway, and `task setup` runs it again (in a Setup tab of a running task). Done runs tasks.teardown in the task's agent pane, its tabs closed: the task is Done once it succeeds, and a merged task's worktree and branch are removed (an unmerged one's kept); if it fails, the task stays where it is with its pane showing why, `task done` runs it again and `task done --keep` ends the task without it. A task's name is its docked pane's name, and a Shelf task's own until it starts; `task name` sets either, and a Shelf task keeps its new name when it starts. A Shelf task's first message never changes: to change it, make a new task and take the old one off with `task done`. Send leaves a message for a task's agent (any project's, by its ID), for the repo's planning agent (planner), or for another project's planning agent (planner:PROJECT: the project's folder name, or its identity such as github.com/OWNER/REPO), on whichever of your machines runs it, from the task you run it in, the planner, or else you: Kanna hands it to the agent as [message from SENDER] TEXT, SENDER naming the sending project when it's another (task-5e2c \"Name\" in PROJECT, or planner:PROJECT, which is also the address to answer), never by typing into its prompt: Claude reads it at the next step of its turn, and Codex gets it once its turn is over, several at once together, oldest first; neither gets it while it asks you something. A task that hasn't started gets it with its first message, as one more [message from SENDER] after it, and doesn't start for it. Send waits up to 6 seconds for the agent to take it and then says what happened, first word first: delivered (read), delivered, not read yet (mid-turn: it reads it at its next step), queued (Codex, mid-turn), waiting (asking the user, stopped, no planner open) or held (and why); a planner that isn't open isn't started for it. A message to another machine is kept on both: `task messages` lists it here as sent there, with its state there. A stopped Shelf task with a message runs for it, as one of this machine's shelf.runners, and a running one gets it rather than being stopped at its turn's end; a stopped Desk task gets it when you start it; a done task takes none. `task messages` lists a task's messages, sent and received, delivered or waiting, or every message. Run from a task's terminal, `task park`, `task name` and `task done` mean that task, and `kanna open`, `kanna comment`, `kanna focus` and `kanna zoom` act in its own workspace, which a Desk shows while the task is active on it.",
     examples: &[
         ("kanna task new \"Fix the page_comments pinch\" \"The mark drifts when you pinch; find out why and add a test\"", "Add a task to this repo's Shelf."),
         ("kanna task new \"Release notes\" \"Write the 0.9 notes\" --after 1dfb,c0ff", "Add a task that can't start until task-1dfb and task-c0ff are done."),
@@ -233,16 +233,13 @@ pub const COMMAND: Command = Command {
 
 fn locate(request: &mut Value, mux: &mut Session) -> Result<Option<(String, Vec<(String, String)>)>, Failure> {
     let action = request["action"].as_str().unwrap_or("").to_string();
-    let Some(reference) = request["task"].as_str().filter(|_| ["park", "activate", "shelve", "done", "name"].contains(&action.as_str())).map(String::from) else { return Ok(None) };
+    let Some(reference) = request["task"].as_str().filter(|_| ["park", "activate", "done", "name"].contains(&action.as_str())).map(String::from) else { return Ok(None) };
     let found = match mux.call("tasks", json!({ "action": "resolve", "task": reference })) {
         Ok(found) => Some(found["task"].clone()),
         Err(failure) if failure.message.ends_with("[ambiguous]") => return Err(failure),
         Err(_) => None,
     };
     let on_shelf = found.as_ref().is_some_and(|t| t["place"] == "shelf");
-    if action == "shelve" && on_shelf {
-        return Err(fail(exit::FAILED, format!("{reference} is on the Shelf: `kanna task pick {reference}` moves it to the Desk")));
-    }
     let pane = found.as_ref().and_then(|t| t["pane"].as_str()).map(String::from);
     let id = found.as_ref().and_then(|t| t["id"].as_str()).map(String::from);
     match (action.as_str(), id.as_deref()) {
@@ -337,16 +334,9 @@ fn after(request: &Value, reply: &mut Value, mux: &mut Session, call: &mut Call)
             asked["repo"] = json!(repo);
         }
         if let Ok(found) = mux.call("tasks", asked.clone()) {
-            reply["shelf"] = found["shelf"].clone();
-            reply["merging"] = found["merging"].clone();
-            reply["elsewhere"] = found["elsewhere"].clone();
             reply["twice"] = found["twice"].clone();
             reply["agent"] = found["agent"].clone();
-            name_out(reply, &found["desk"]);
-            split_desks(reply, &found["claimed"]);
-            if asked["repo"].is_string() {
-                keep_named(reply);
-            }
+            one_desk(reply, &found);
             call.shorts.extend(output::shorts(&found));
             call.listed = true;
             reply["script"] = found["script"].clone();
@@ -535,14 +525,14 @@ fn done_line(task: &Value) -> String {
 
 /// The task ID a query is, when it's only that and nothing listed matches it: a task that's done, or never was.
 pub fn lone_task(reply: &Value, query: &str) -> Option<String> {
-    let none = ["tasks", "shelf", "merging", "otherDesks", "done"].iter().all(|list| reply[list].as_array().is_none_or(Vec::is_empty));
+    let none = ["tasks", "shelf", "merging", "done"].iter().all(|list| reply[list].as_array().is_none_or(Vec::is_empty));
     let id = query.trim().to_lowercase();
     id_start(&id).filter(|_| none && !id.contains(char::is_whitespace))
 }
 
 pub fn keep_matching(reply: &mut Value, query: &str) {
     let words: Vec<&str> = query.split_whitespace().collect();
-    for list in ["tasks", "shelf", "merging", "otherDesks", "elsewhere", "done"] {
+    for list in ["tasks", "shelf", "merging", "done"] {
         if let Some(tasks) = reply.get_mut(list).and_then(Value::as_array_mut) {
             tasks.retain(|task| words.iter().all(|word| task_matches(task, word)));
         }
@@ -566,30 +556,51 @@ pub fn task_matches(task: &Value, word: &str) -> bool {
     id || pane || [&task["name"], &task["message"], &task["branch"]].iter().filter_map(|v| v.as_str()).any(|text| text.to_lowercase().contains(&word))
 }
 
-pub fn keep_named(reply: &mut Value) {
-    for list in ["tasks", "otherDesks"] {
-        if let Some(tasks) = reply.get_mut(list).and_then(Value::as_array_mut) {
-            tasks.retain(|task| task["task"].is_string());
+pub fn one_desk(reply: &mut Value, found: &Value) {
+    let known = |list: &str, id: &Value| found[list].as_array().into_iter().flatten().find(|t| t["id"] == *id).cloned();
+    let panes = std::mem::take(&mut reply["tasks"]);
+    let pane = |id: &Value| panes.as_array().into_iter().flatten().find(|t| t["id"] == *id && !id.is_null()).cloned();
+    let several = found["machines"].as_u64().unwrap_or(1) > 1;
+    let blank = |value: &Value| value.is_null() || value == &json!([]);
+    let (mut desk, mut shelf, mut merging) = (vec![], vec![], vec![]);
+    for project in found["projects"].as_array().into_iter().flatten() {
+        let place = project["folder"].as_str().or(project["name"].as_str());
+        for (list, out) in [("desk", &mut desk), ("merging", &mut merging), ("shelf", &mut shelf)] {
+            for row in project[list].as_array().into_iter().flatten() {
+                let here = row["here"] == true;
+                let mut task = row["live"].clone();
+                if !task.is_object() {
+                    task = json!({});
+                }
+                let agent = task["agent"].clone();
+                let mut lay = |more: Option<Value>| {
+                    for (key, value) in more.as_ref().and_then(Value::as_object).into_iter().flatten().filter(|(key, value)| !blank(value) && *key != "live") {
+                        task[key.as_str()] = value.clone();
+                    }
+                };
+                lay(Some(row.clone()));
+                lay(Some(json!({ "repo": place, "several": several })));
+                if here {
+                    lay(pane(&row["pane"]).filter(|_| list == "desk"));
+                    lay(known(list, &row["id"]));
+                }
+                task["id"] = row["id"].clone();
+                task["task"] = row["id"].clone();
+                if !agent.is_null() {
+                    task["agent"] = agent;
+                }
+                if list == "desk" && here && row["pane"].is_string() {
+                    task["id"] = row["pane"].clone();
+                }
+                out.push(task);
+            }
         }
     }
-}
-
-pub fn split_desks(reply: &mut Value, claimed: &Value) {
-    let Some(tasks) = reply["tasks"].as_array_mut() else { return };
-    let (mut mine, others): (Vec<Value>, Vec<Value>) = std::mem::take(tasks).into_iter().partition(|t| t["where"]["desk"].as_str().is_none_or(|app| app == MAC_APP));
-    let others: Vec<Value> = others.into_iter().map(|mut t| {
-        t["desk"] = t["where"]["desk"].clone();
-        t
-    }).collect();
-    for task in claimed.as_array().into_iter().flatten() {
-        let mut task = task.clone();
-        task["task"] = task["id"].clone();
-        let left = task["leftAt"].as_f64().unwrap_or(0.0);
-        let at = mine.iter().position(|t| t["leftAt"].as_f64().unwrap_or(0.0) < left).unwrap_or(mine.len());
-        mine.insert(at, task);
-    }
-    reply["tasks"] = Value::Array(mine);
-    reply["otherDesks"] = Value::Array(others);
+    merging.sort_by_key(|t| t["queue"]["position"].as_u64().unwrap_or(u64::MAX));
+    reply["tasks"] = Value::Array(desk);
+    reply["shelf"] = Value::Array(shelf);
+    reply["merging"] = Value::Array(merging);
+    reply["projects"] = found["projects"].clone();
 }
 
 pub fn keep_recent_done(reply: &mut Value) {
@@ -602,22 +613,6 @@ pub fn keep_recent_done(reply: &mut Value) {
 }
 
 pub const RECENT_DONE: usize = 5;
-
-const MAC_APP: &str = "mac";
-
-pub fn name_out(reply: &mut Value, out: &Value) {
-    let Some(tasks) = reply["tasks"].as_array_mut() else { return };
-    for task in tasks {
-        if let Some(known) = out.as_array().into_iter().flatten().find(|o| o["pane"] == task["id"]) {
-            task["task"] = known["id"].clone();
-            for key in ["repo", "merged", "replied", "ready", "claim", "merge", "mainConflicts", "stale", "bases", "branch", "run"] {
-                if let Some(value) = known.get(key) {
-                    task[key] = value.clone();
-                }
-            }
-        }
-    }
-}
 
 pub fn place(reply: &Value) -> &'static str {
     if reply["place"] == "shelf" { " on the Shelf" } else { "" }
@@ -657,15 +652,13 @@ pub fn show(request: &Value, reply: &Value) -> String {
             let waiting = reply["shelf"].as_array().cloned().unwrap_or_default();
             let merging = reply["merging"].as_array().cloned().unwrap_or_default();
             let done = reply["done"].as_array().cloned().unwrap_or_default();
-            let elsewhere = reply["elsewhere"].as_array().cloned().unwrap_or_default();
-            let lent = reply["otherDesks"].as_array().cloned().unwrap_or_default();
-            if let (true, Some(query)) = (tasks.is_empty() && waiting.is_empty() && merging.is_empty() && done.is_empty() && elsewhere.is_empty() && lent.is_empty(), request["query"].as_str()) {
+            if let (true, Some(query)) = (tasks.is_empty() && waiting.is_empty() && merging.is_empty() && done.is_empty(), request["query"].as_str()) {
                 return match &reply["found"] {
                     found if found["place"] == "done" => done_line(found),
                     _ => format!("no task matches \"{query}\""),
                 };
             }
-            if tasks.is_empty() && waiting.is_empty() && merging.is_empty() && done.is_empty() && elsewhere.is_empty() && lent.is_empty() {
+            if tasks.is_empty() && waiting.is_empty() && merging.is_empty() && done.is_empty() {
                 return "no tasks: add one with `kanna task new NAME \"FIRST MESSAGE\"`".into();
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
@@ -687,6 +680,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                 (Some(false), _) if t["asked"].is_object() => format!("needs you: {}", asked_line(t).unwrap_or_default()),
                 (Some(false), _) if !ids(&t["waits"]).is_empty() || t["conflict"].is_string() => "blocked".to_string(),
                 (Some(false), _) => "stopped".to_string(),
+                (None, None) if t["state"].is_string() => t["state"].as_str().unwrap_or_default().replace("needs-you", "needs you"),
                 (_, Some(status)) if status != "exited" => status.to_string(),
                 _ => "running".to_string(),
             };
@@ -715,31 +709,31 @@ pub fn show(request: &Value, reply: &Value) -> String {
             };
             let failed = |t: &Value| t["mergeFailed"]["why"].as_str().filter(|_| t["running"] != true).map(String::from);
             let held = |t: &Value| holding(t);
-            let row = |t: &Value, id: &str, last: Option<String>| -> [String; 4] {
-                let tail: Vec<String> = [agent(t), repo(t), held(t), failed(t).or_else(|| waits(t)).or_else(|| conflict(t)).or_else(|| stacked(t)).or(last), twice(id)].into_iter().flatten().collect();
+            let unstarted = |t: &Value| match t["why"].as_str() {
+                Some(why) => Some(format!("didn't start: {why}")),
+                None => Some("starts when its machine is back".to_string()).filter(|_| t["starts"] == true && t["awaySince"].is_number()),
+            };
+            let machine = |t: &Value| {
+                let away = t["awaySince"].as_f64().map_or(String::new(), |at| format!(", away (seen {})", ago(now - at)));
+                t["machine"].as_str().filter(|_| t["several"] == true).map(|machine| format!("on {machine}{away}"))
+            };
+            let row = |t: &Value| -> [String; 4] {
+                let id = t["task"].as_str().or(t["id"].as_str()).unwrap_or("?");
+                let tail: Vec<String> = [agent(t), repo(t), held(t), unstarted(t).or_else(|| failed(t)).or_else(|| waits(t)).or_else(|| conflict(t)).or_else(|| stacked(t)), twice(id), machine(t)].into_iter().flatten().collect();
                 [id.into(), t["name"].as_str().unwrap_or("").into(), state(t), tail.join("  ")]
             };
-            let desk: Vec<[String; 4]> = tasks.iter().map(|t| {
-                let mut row = row(t, t["task"].as_str().or(t["id"].as_str()).unwrap_or("?"), t["leftAt"].as_f64().map(|at| ago(now - at)));
-                if let Some(machine) = t["machine"].as_str() {
-                    row[2] = t["state"].as_str().unwrap_or("").into();
-                    row[3] = [row[3].as_str(), &format!("on {machine}")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
-                }
-                row
-            }).collect();
-            let lent: Vec<[String; 4]> = lent.iter().map(|t| row(t, t["task"].as_str().or(t["id"].as_str()).unwrap_or("?"), t["desk"].as_str().map(|desk| format!("on {desk}'s Desk")))).collect();
-            let shelf: Vec<[String; 4]> = waiting.iter().map(|t| row(t, t["id"].as_str().unwrap_or("?"), None)).collect();
-            let in_line: Vec<[String; 4]> = merging.iter().map(|t| queue_row(t, &merging, now)).collect();
-            let others: Vec<[String; 4]> = elsewhere.iter().map(|t| {
-                let mut row = row(t, t["id"].as_str().unwrap_or("?"), t["machine"].as_str().map(|m| format!("on {m}")));
-                row[2] = t["state"].as_str().unwrap_or("").into();
-                row
+            let desk: Vec<[String; 4]> = tasks.iter().map(row).collect();
+            let shelf: Vec<[String; 4]> = waiting.iter().map(row).collect();
+            let in_line: Vec<[String; 4]> = merging.iter().map(|t| {
+                let mut line = queue_row(t, &merging, now);
+                line[3] = [Some(line[3].clone()), machine(t)].into_iter().flatten().collect::<Vec<_>>().join("  ");
+                line
             }).collect();
             let finished: Vec<[String; 4]> = done.iter().map(|t| {
                 let tail: Vec<String> = [agent(t), repo(t), t["doneAt"].as_f64().map(|at| format!("done {}", ago(now - at)))].into_iter().flatten().collect();
                 [t["id"].as_str().unwrap_or("?").into(), t["name"].as_str().unwrap_or("").into(), String::new(), tail.join("  ")]
             }).collect();
-            let all: Vec<&[String; 4]> = desk.iter().chain(in_line.iter()).chain(shelf.iter()).chain(lent.iter()).chain(others.iter()).chain(finished.iter()).collect();
+            let all: Vec<&[String; 4]> = desk.iter().chain(in_line.iter()).chain(shelf.iter()).chain(finished.iter()).collect();
             let width = |i: usize| all.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
             let line = |r: &[String; 4]| format!("{:w0$}  {:w1$}  {:w2$}  {}", r[0], r[1], r[2], r[3], w0 = width(0), w1 = width(1), w2 = width(2)).trim_end().to_string();
             let section = |head: &str, rows: &[[String; 4]]| match (rows.is_empty(), request["query"].is_string()) {
@@ -749,7 +743,11 @@ pub fn show(request: &Value, reply: &Value) -> String {
             };
             let more = reply["moreDone"].as_u64().map(|n| format!("\n… {n} more done: add words to search them"));
             let finished = Some(&finished).filter(|_| request["done"] == true).and_then(|rows| section("Done", rows)).map(|s| s + more.as_deref().unwrap_or(""));
-            [section("Desk", &desk), Some(&in_line).filter(|rows| !rows.is_empty()).and_then(|rows| section("Merging", rows)), section("Shelf", &shelf), Some(&lent).filter(|rows| !rows.is_empty()).and_then(|rows| section("Other Desks", rows)), Some(&others).filter(|rows| !rows.is_empty()).and_then(|rows| section("Other machines", rows)), finished].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+            let count = match reply["projects"].as_array().map(Vec::as_slice) {
+                Some([project]) if request["all"] != true => format!("Desk · {} of {}", project["count"], project["limit"]),
+                _ => "Desk".to_string(),
+            };
+            [section(&count, &desk), Some(&in_line).filter(|rows| !rows.is_empty()).and_then(|rows| section("Merging", rows)), section("Shelf", &shelf), finished].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
         }
         Some("park") if reply["parked"] == Value::Bool(true) => format!("parked {id}: {} shows the Desk view, and {id} stays active", reply["desk"].as_str().unwrap_or("its Desk")),
         Some("park") => format!("{id} isn't shown: its Desk shows the Desk view already"),
@@ -798,25 +796,30 @@ pub fn show(request: &Value, reply: &Value) -> String {
         Some("wait") => format!("{} keeps its runner, waiting for {}: Kanna asks again in {} if another task is waiting", reply["task"].as_str().unwrap_or("?"), reply["for"].as_str().unwrap_or("?"), span(reply["again"].as_u64().unwrap_or(0))),
         Some("stop") if reply["after_turn"] == Value::Bool(true) => format!("{} stops when this turn ends: end your turn now, and its agent quits then", reply["task"].as_str().unwrap_or("?")),
         Some("stop") => format!("stopped {}{}; `kanna task start {}` starts it again", reply["task"].as_str().unwrap_or("?"), place(reply), reply["task"].as_str().unwrap_or("?")),
-        Some("pick") => format!(
-            "moved {} to the Desk: {} in {}{}",
-            reply["task"].as_str().unwrap_or("?"),
-            reply["pane"].as_str().unwrap_or("?"),
-            tilde(reply["folder"].as_str().unwrap_or("?")),
-            reply["branch"].as_str().map_or(String::new(), |b| format!(" ({b})"))
-        ),
+        Some("pick") => {
+            let on = reply["machine"].as_str().unwrap_or("its machine");
+            match (reply["why"].as_str(), reply["starts"] == Value::Bool(true)) {
+                (Some(why), _) => format!("moved {id} to the Desk, but it didn't start: {why}"),
+                (None, true) if reply["away"] == Value::Bool(true) => format!("moved {id} to the Desk: {on} is away, and starts it when it's back"),
+                (None, true) => format!("moved {id} to the Desk: it starts on {on}"),
+                (None, false) if reply["pane"].is_null() => format!("{id} is on the Desk already, on {on}"),
+                (None, false) => format!("moved {id} to the Desk: {} in {}{}", reply["pane"].as_str().unwrap_or("?"), tilde(reply["folder"].as_str().unwrap_or("?")), reply["branch"].as_str().map_or(String::new(), |b| format!(" ({b})"))),
+            }
+        }
         Some("done") if reply["after_turn"] == Value::Bool(true) => format!("{} is done when this turn ends: end your turn now, and its agent quits then", reply["task"].as_str().unwrap_or("?")),
         Some("done") if reply["teardown"] == Value::Bool(true) => format!("{}'s teardown runs in {}: it's done when that succeeds, and kanna task list says if it fails", reply["task"].as_str().unwrap_or("?"), reply["pane"].as_str().unwrap_or("?")),
         Some("done") if reply["branch"].is_string() => format!("{} is done: its branch {} came home, and its VM is being released", reply["task"].as_str().or(reply["task"]["id"].as_str()).unwrap_or("?"), reply["branch"].as_str().unwrap_or("?")),
         Some("done") if reply.get("closed").is_none() => format!("took {} off the Shelf{}", reply["task"]["id"].as_str().unwrap_or("?"), freed_lines(reply)),
         Some("desk") => format!("{} {} on {}", if reply["new"] == Value::Bool(false) { "brought forward" } else { "opened" }, reply["desk"].as_str().unwrap_or("the Desk"), tilde(reply["project"].as_str().unwrap_or("?"))),
-        Some("shelve") => format!(
-            "moved {} to the Shelf as {}, {}: `kanna task pick {}` brings it back",
-            reply["pane"].as_str().unwrap_or("?"),
-            reply["task"]["id"].as_str().unwrap_or("?"),
-            if reply["running"] == Value::Bool(false) { "stopped" } else { "still running" },
-            reply["task"]["id"].as_str().unwrap_or("?")
-        ),
+        Some("shelve") => {
+            let on = reply["machine"].as_str().unwrap_or("its machine");
+            let left = match (reply["away"] == Value::Bool(true), reply["running"] == Value::Bool(true)) {
+                (true, _) => format!("{on} is away, and follows when it's back"),
+                (false, true) => "still running".to_string(),
+                (false, false) => "stopped".to_string(),
+            };
+            format!("moved {id} to the Shelf, {left}: `kanna task pick {id}` brings it back")
+        }
         Some("send") => sent(reply),
         Some("subscribe") | Some("unsubscribe") => {
             let (task, event) = (reply["task"].as_str().unwrap_or("?"), reply["event"].as_str().unwrap_or("?"));
@@ -989,7 +992,7 @@ mod blocked_tests {
         let conflicts = show(&json!({ "action": "ready" }), &json!({ "task": { "id": "t5", "claim": mark, "merge": "conflicts", "mainConflicts": ["f", "g"] } }));
         assert!(conflicts.contains("conflicts with main in f, g"), "{conflicts}");
         let mut desk = json!({ "tasks": [{ "id": "p1" }] });
-        name_out(&mut desk, &json!([{ "id": "t3", "pane": "p1", "claim": mark, "merge": "after", "stale": [], "bases": [{ "id": "t2", "name": "B" }] }]));
+        one_desk(&mut desk, &json!({ "projects": [{ "folder": "/r", "desk": [{ "id": "t3", "name": "C", "here": true, "pane": "p1" }] }], "desk": [{ "id": "t3", "pane": "p1", "claim": mark, "merge": "after", "stale": [], "bases": [{ "id": "t2", "name": "B" }] }] }));
         assert_eq!(desk["tasks"][0]["bases"][0]["name"], "B", "a Desk task's row gets its stack too");
     }
 
@@ -1083,34 +1086,49 @@ mod list_tests {
         assert!(found.starts_with("Shelf\n"), "{found}");
     }
 
-    #[test]
-    fn a_desk_task_is_named_with_its_repo_and_state_and_other_repos_go() {
-        let mut reply = json!({ "tasks": [{ "id": "p1" }, { "id": "p9" }] });
-        name_out(&mut reply, &json!([{ "id": "t1", "pane": "p1", "repo": "/r", "merged": true, "replied": false }]));
-        keep_named(&mut reply);
-        assert_eq!(reply["tasks"], json!([{ "id": "p1", "task": "t1", "repo": "/r", "merged": true, "replied": false }]));
+    fn seen_from(machine: &str, away: Option<f64>) -> Value {
+        let row = |id: &str, name: &str, on: &str, live: Value| {
+            let here = on == machine;
+            json!({ "id": id, "short": id, "name": name, "machine": on, "here": here, "pane": live["pane"], "state": live["state"], "awaySince": if here { None } else { away }, "starts": false, "why": null, "live": live })
+        };
+        let live = |pane: &str, status: &str| json!({ "pane": pane, "running": true, "status": status, "state": status, "agent": "/opt/claude --yolo" });
+        json!({
+            "machines": 2,
+            "projects": [{ "project": "url:x/y", "folder": "/r", "name": "y", "limit": 3, "count": 2,
+                "desk": [row("t1", "Oldest", "studio", live("term-1", "needs-you")), row("t2", "Newer", "mbp", live("term-1", "working"))],
+                "merging": [],
+                "shelf": [row("t3", "Waiting", "studio", json!({ "running": false, "state": "blocked", "agent": "claude", "waits": [{ "id": "t1", "name": "Oldest" }] }))] }],
+            "shelf": [{ "id": "t3", "name": "Waiting", "folder": "/w" }],
+            "desk": [{ "id": "t2", "pane": "term-1", "branch": "newer" }]
+        })
     }
 
     #[test]
-    fn the_desk_is_this_app_s_wherever_its_tasks_run_and_other_apps_desks_say_whose() {
+    fn the_list_is_the_same_on_every_machine_and_says_where_each_task_is() {
+        let list = |machine: &str, away: Option<f64>| {
+            let (name, status) = if machine == "mbp" { ("Newer", "working") } else { ("Oldest", "needs-you") };
+            let panes = json!([{ "id": "term-1", "name": name, "agent": "node", "running": true, "status": status, "tabs": 2 }]);
+            let mut reply = json!({ "agent": "claude", "tasks": panes });
+            one_desk(&mut reply, &seen_from(machine, away));
+            (show(&json!({ "action": "list", "repo": "/r" }), &reply), reply)
+        };
+        let (text, mbp) = list("mbp", None);
+        assert_eq!(text, "Desk · 2 of 3\nt1  Oldest   needs you  on studio\nt2  Newer    working    on mbp\n\nShelf\nt3  Waiting  blocked    waits for \"Oldest\"  on studio");
+        assert_eq!((&mbp["tasks"][0]["id"], &mbp["tasks"][0]["task"]), (&json!("t1"), &json!("t1")), "a pane's ID is only given for a task here: {mbp}");
+        assert_eq!((&mbp["tasks"][1]["id"], &mbp["tasks"][1]["task"], &mbp["tasks"][1]["tabs"], &mbp["tasks"][1]["branch"]), (&json!("term-1"), &json!("t2"), &json!(2), &json!("newer")));
+        assert_eq!(list("studio", None).0, text);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-        let mut reply = json!({
-            "agent": "claude",
-            "tasks": [
-                { "id": "p1", "task": "t1", "name": "Newest here", "running": true, "status": "idle", "where": { "desk": "mac" }, "leftAt": now - 60.0 },
-                { "id": "p2", "task": "t2", "name": "Lent", "running": true, "status": "working", "where": { "desk": "mbp" }, "leftAt": now - 90.0 },
-                { "id": "p3", "task": "t3", "name": "Oldest here", "running": true, "status": "idle", "where": { "desk": "mac" }, "leftAt": now - 600.0 }
-            ],
-            "shelf": []
-        });
-        split_desks(&mut reply, &json!([{ "id": "t4", "name": "On the Studio", "state": "started", "machine": "studio", "leftAt": now - 300.0 }]));
-        let order: Vec<&str> = reply["tasks"].as_array().unwrap().iter().map(|t| t["task"].as_str().unwrap()).collect();
-        assert_eq!(order, ["t1", "t4", "t3"], "the Desk's order, last claimed first, wherever each runs");
-        assert_eq!(reply["otherDesks"][0]["desk"], "mbp");
-        let text = show(&json!({ "action": "list" }), &reply);
-        assert_eq!(
-            text,
-            "Desk\nt1  Newest here    idle     1m ago\nt4  On the Studio  started  5m ago  on studio\nt3  Oldest here    idle     10m ago\n\nShelf\n(empty)\n\nOther Desks\nt2  Lent           working  on mbp's Desk"
-        );
+        let (away, _) = list("mbp", Some(now - 300.0));
+        assert!(away.contains("needs you  on studio, away (seen 5m ago)"), "{away}");
+    }
+
+    #[test]
+    fn a_pick_and_a_shelve_say_what_happens_and_where() {
+        let said = |action: &str, reply: Value| show(&json!({ "action": action }), &reply);
+        assert_eq!(said("pick", json!({ "task": "t1", "machine": "studio", "starts": true, "away": false })), "moved t1 to the Desk: it starts on studio");
+        assert_eq!(said("pick", json!({ "task": "t1", "machine": "studio", "starts": true, "away": true })), "moved t1 to the Desk: studio is away, and starts it when it's back");
+        assert_eq!(said("pick", json!({ "task": "t1", "machine": "mbp", "starts": false, "why": "no worktree" })), "moved t1 to the Desk, but it didn't start: no worktree");
+        assert_eq!(said("shelve", json!({ "task": "t1", "machine": "mbp", "pane": "term-1", "running": true })), "moved t1 to the Shelf, still running: `kanna task pick t1` brings it back");
+        assert_eq!(said("shelve", json!({ "task": "t1", "machine": "studio", "away": true })), "moved t1 to the Shelf, studio is away, and follows when it's back: `kanna task pick t1` brings it back");
     }
 }

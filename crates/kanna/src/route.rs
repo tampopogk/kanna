@@ -124,6 +124,12 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
     };
     let Some(reference) = request[field].as_str().map(String::from).filter(|r| task_like(r)) else { return Ok(None) };
     let found = locate(mux, &reference)?;
+    if matches!(action.as_str(), "pick" | "shelve") {
+        if let Some(id) = found["task"]["id"].as_str() {
+            request["task"] = json!(id);
+        }
+        return Ok(None);
+    }
     let Some(there) = elsewhere(&found)? else { return Ok(None) };
     let id = found["task"]["id"].as_str().unwrap_or(&reference).to_string();
     if action == "send" {
@@ -140,11 +146,6 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
             request["by"] = by;
         }
         return Ok(None);
-    }
-    if action == "pick" {
-        if let Some(me) = found["me"].as_str() {
-            request["desk"] = json!(me);
-        }
     }
     request["task"] = json!(id);
     mux.host = Some(there.host.clone());
