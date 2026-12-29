@@ -80,7 +80,7 @@ pub fn view(records: &[&Record], peers: &[Peer], me: &Peer, away: Away) -> Vec<V
             "pane": null,
             "workspace": null,
             "born": seconds(&record.born()),
-            "state": if state == "waiting" { "waiting" } else { "stopped" },
+            "state": "stopped",
             "awaySince": gone.flatten(),
             "starts": on_desk(record) && unacted(record).is_some(),
             "why": record.text("why").filter(|_| on_desk(record)),

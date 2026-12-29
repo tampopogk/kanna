@@ -224,7 +224,7 @@ fn an_owner_going_away_mid_claim_leaves_its_task_waiting_until_it_is_back() {
     assert!(started(&vm).is_empty() && !holds(&vm, &task), "an offline owner's task isn't taken");
     assert_eq!(record(&vm, &task)["state"], "waiting");
     let listed = vm.kanna(&["task", "list"]).ok();
-    assert!(listed.lines().any(|l| l.starts_with(&task[..9]) && l.contains("on mbp") && l.contains("waiting")), "{listed}");
+    assert!(listed.lines().any(|l| l.starts_with(&task[..9]) && l.contains("on mbp, away") && l.contains("  stopped  ")), "the word its owner prints: {listed}");
 
     mbp.restart();
     within(60, "vm to get the task once mbp is back", || started(&vm).contains(&task));
