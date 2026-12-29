@@ -83,6 +83,7 @@ Kanna tells you when something your work depends on changes, with a message from
 | `base-merged` | a stacked task's base landed in main (see [Ready and stale](#ready-and-stale)) |
 | `base-moved` | a stacked task's base moved, or is ready again |
 
+- **Main at your start:** your first message may say origin's main is being fetched. Until a message from `kanna` says the fetch is done, read and plan. If main moved, take it with the command the message gives before your first edit or commit. If it hasn't moved, or the fetch failed, carry on from what you have. With nothing left to read or plan, end your turn: the message starts you again.
 - **Subscribe to `main-moved`** (`kanna task subscribe main-moved`) when you need every move of main, conflict or not: you're building on code others are changing right now, or the user asks you to keep up with main. Each message lists the commits your branch hasn't merged. Unsubscribe when that part of the work is over.
 - **Leave the others on** unless the user asks: without `base-moved` you still go stale, you just aren't told.
 - **Check with `kanna task events`:** what you hear, and what you were sent.

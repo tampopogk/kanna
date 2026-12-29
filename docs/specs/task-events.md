@@ -1,6 +1,6 @@
 # Task Events
 
-**Status:** built · **Tested:** `cargo test -p kanna-daemon` (task_events, tasks), e2e `task_events` · **Builds on:** [tasks](tasks.md), [agent messaging](agent-messaging.md), [stacked tasks](stacked-tasks.md) · **Replaces:** the planner's `merge-nudge` schedule
+**Status:** built · **Tested:** `cargo test -p kanna-daemon` (task_events, tasks), e2e `task_events`, `task_start_fetches_main` · **Builds on:** [tasks](tasks.md), [agent messaging](agent-messaging.md), [stacked tasks](stacked-tasks.md) · **Replaces:** the planner's `merge-nudge` schedule
 
 **A task hears when something it depends on changes.** The daemon sees the event, decides which tasks it matters to, and leaves each of those a message from `kanna`, which [agent messaging](agent-messaging.md) delivers at the end of their turn. A task has a set of events it hears, kept in the database. It can add to the set or take from it.
 
@@ -54,6 +54,32 @@ sequenceDiagram
 - **A task's own merge** isn't told to it: merged means its branch's tip is in main, whoever moved main.
 - **Off the loop:** the git runs in `runtime::off_loop`, one task after another, and a move during a check runs another afterwards ([the 20ms rule](daemon-runtime.md#2-rules)).
 
+### Main at a task's start
+
+**A start never waits for origin.** The worktree is made at once from origin's main as last heard, and origin's main is fetched at the same time, off the loop. The agent takes what the fetch brings, by command: Kanna never moves a worktree once `tasks.setup` or an agent has started in it.
+
+```mermaid
+sequenceDiagram
+    participant D as daemon
+    participant O as origin
+    participant T as task's agent
+    D->>O: fetch main
+    D->>T: starts, told main is being fetched and its worktree's commit
+    T->>T: reads and plans
+    O->>D: main, or no answer
+    D->>T: one message: moved, not moved, or failed
+    T->>T: git merge --ff-only origin/main, then edits
+```
+
+- **The opening words** say main is being fetched and which commit the worktree is at. When the fetch has already ended, they give its result, and no message follows.
+- **One message from `kanna` when it ends, always:** main hasn't moved; main moved to COMMIT by N commits, with the command that takes them; or the fetch failed and why, so the agent carries on from what it has.
+- **Told once.** While the fetch runs, `main-conflicts` and `main-moved` say nothing to that task, nor afterwards about the commit its message named.
+- **One fetch is shared** by tasks starting together, and one under 30 seconds old is used again. It's the merge queue's own fetch ([merging to origin's main](merge-queue-origin.md)), signed in as terminals are.
+- **No fetch** for a task stacked on other tasks' branches, one that starts again in its worktree, or a repo with no origin.
+- **Origin away or refusing never fails a start,** and shows in the Merge queue tab only when the repo has something in the queue.
+- **An agent that takes no messages** (not Claude or Codex) isn't told of a fetch still running.
+- **Stopped or done meanwhile:** a done task hears nothing. One the user stopped isn't woken for it, and hears when it's started again. One that ended its turn to wait is woken. A daemon restart fetches again for the tasks still owed the message.
+
 ## 3. One waiting
 
 **At most one `main-conflicts` and one `main-moved` message waits per task,** as with [schedules](scheduler.md#1-a-schedule-firing). A move while one waits leaves no second one.
@@ -96,6 +122,7 @@ The `kanna-tasks` skill says when an agent subscribes.
 
 ## 7. Decisions
 
+- **Not waiting for the fetch.** Holding the start for up to 5 seconds would give every agent the newest main, but every start would pay for it, and the agent has reading to do anyway.
 - **`thread-resolved` isn't an event yet.** Markup's resolve events ("Markup: the agent hears when threads are resolved or reopened") aren't on main, and they go to whichever agent owns a doc's pane, planners included, held back 2s so an undo can cancel them. When they land they can take the `base-*` route: default on, one `emit` for each, no one-waiting rule.
 - **`main-moved` reaches stacked tasks, `main-conflicts` doesn't.** A stacked task can't merge main's conflicts until its base lands, so it isn't told to. `main-moved` is only ever asked for.
 - **Stopped tasks run for an event,** as for any message. That's what the schedule did.

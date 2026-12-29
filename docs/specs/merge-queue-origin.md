@@ -88,7 +88,7 @@ No task is handed back for any of these: its branch isn't known to be at fault.
 
 ## 6. Local mains
 
-- **Kanna reads origin's main, not the checkout's:** Done, `merges after`, `ready`, conflicts and Stats, and new tasks start from it. It's the one this machine last heard of, so making a task still needs no fetch.
+- **Kanna reads origin's main, not the checkout's:** Done, `merges after`, `ready`, conflicts and Stats, and new tasks start from it. It's the one this machine last heard of. A task's start fetches it beside making the worktree and never waits: its agent is told when the fetch ends, and takes what came itself ([task events](task-events.md#main-at-a-tasks-start)). A task that lands on another machine is fetched for too, so its merged worktree goes ([merge queue across machines](merge-queue-machines.md#8-what-merging-to-origins-main-already-does)).
 - **Heard over the machines' link:** the merging machine records main's new commit for the project. A machine that lacks it asks for the missing commits as a bundle, at once or when it's next awake. It needs no sign-in to GitHub, and it works while GitHub is away.
 - **The checkout follows as a convenience,** for whoever reads files there, the planner included. It fast-forwards under the rule a [planner move](planner-move.md#5-arriving) uses: on main, clean and behind. Otherwise it's left alone and nothing waits for it.
 - **Commits made on a local main** aren't merged, and new tasks don't have them. The planner is told that main there has commits origin lacks; they get in as a task or a push.
@@ -121,7 +121,7 @@ Which machine merges for this repo is asked in merge queue across machines.
 ## 9. Building it
 
 1. §3 to §5 in each machine's queue as it is, and Kanna reading origin's main (§6): a landing no longer moves the checkout itself, so the two go together.
-2. Origin's main over the machines' link (§6), with the one queue. Until then a machine hears of the other's landings when its own queue fetches.
+2. Origin's main over the machines' link (§6). What's left for it is GitHub being away, and a machine that isn't signed in to it: otherwise a machine now fetches when a task starts, when a task of its own lands on another machine, and when its own queue runs.
 
 - **Until the one queue,** two machines that both land while GitHub is away do part. The one that pushes second merges and tests the two (§4).
 - **Signed in as your terminals are:** the fetch and push run in the environment a Kanna terminal starts with, as the planner move's agent lookup does, and off the daemon's main loop. The daemon's own PATH is bare, so a `gh` credential helper may not be found there, and its git calls skip hooks, which Git LFS needs for a push. Only the merging machine has to be signed in.
