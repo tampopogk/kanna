@@ -1,6 +1,6 @@
 use super::*;
 use crate::desk;
-use crate::replica::{Peer, Record};
+use crate::replica::{Peer, Record, Roster};
 
 pub(super) const UPGRADE: &str = "upgrade";
 const QUEUE: &str = "queue";
@@ -22,6 +22,7 @@ pub(super) struct Live {
     theirs: RefCell<HashMap<String, Heard>>,
     merged: RefCell<HashSet<String>>,
     gone: RefCell<HashMap<String, f64>>,
+    roster: RefCell<Roster>,
     pub(super) retell: Cell<bool>,
 }
 
@@ -287,7 +288,15 @@ impl Tasks {
         if self.picked_already(&target) {
             let Some(entry) = &target.here else {
                 let starts = target.record.as_ref().is_some_and(|r| desk::unacted(r).is_some());
-                return responder.reply(Ok(self.away_reply(&target, starts)));
+                let running = self.heard(&target.owner).tasks.get(&target.id).is_some_and(|facts| facts["running"] == true);
+                if starts || running {
+                    return responder.reply(Ok(self.away_reply(&target, starts)));
+                }
+                if let Err(error) = self.pickable(&target).and_then(|()| self.write_desk(&[(&target.id, &target.birth, true)], who)) {
+                    return responder.reply(Err(error));
+                }
+                self.changed();
+                return responder.reply(Ok(self.away_reply(&target, true)));
             };
             let pane = self.running.borrow().iter().find(|r| r.entry.id == target.id).map(|r| r.pane.clone());
             return match pane {
@@ -481,6 +490,14 @@ impl Tasks {
 
     pub(super) fn placed_on_desk(&self) -> HashSet<String> {
         self.db.tasks().unwrap_or_default().into_iter().filter(|row| row.place == Place::Desk).map(|row| row.id).collect()
+    }
+
+    pub(super) fn follow_roster(&self, machines: &Roster) {
+        if *self.live.roster.borrow() != *machines {
+            *self.live.roster.borrow_mut() = machines.clone();
+            self.revised();
+            self.live.retell.set(true);
+        }
     }
 
     pub(super) fn retell(&self) {

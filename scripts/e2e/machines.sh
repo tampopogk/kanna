@@ -67,7 +67,7 @@ machine_two_apps() {
   check wait_for 5 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field error.code)" == no_app ]]' || { echo "machine_two_apps: a request from vm reached this Mac's app"; vraw '{"id":1,"cmd":"debug.app"}'; return 1; }
   check test "$(machines links.0.attached)" == True || { echo "machine_two_apps: this Mac's link went with vm's app"; return 1; }
   focused="$(vmk focus "$term" --json | field front)"
-  [[ "$focused" == "$window" ]] || { echo "machine_two_apps: with vm's app gone, a focus on vm didn't go to this Mac, the one used last: $focused"; return 1; }
+  [[ "$focused" == None ]] || { echo "machine_two_apps: with vm's app gone, a focus on a window of no task went to this Mac's app: $focused"; return 1; }
   check wait_for 5 eval '[[ "$(mterm)" == "$narrow" ]]' || { echo "machine_two_apps: this Mac's app didn't get the size when vm's went: $(mterm)"; return 1; }
   mtype 'echo after-vm-app\n'
   check wait_for 5 eval '[[ "$(vmk read "$term")" == *"after-vm-app"$'"'"'\n'"'"'*"after-vm-app"* ]]' || { echo "machine_two_apps: this Mac's app stopped typing"; return 1; }
@@ -188,6 +188,33 @@ one_desk_toast() {
   vraw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":" "}}' >/dev/null; sleep 1.5
   KANNA_TERMINAL="$ap" kanna toast "to-vm" >/dev/null || { echo "one_desk_toast line $LINENO"; return 1; }
   check wait_for 5 eval '[[ "$(mtoasts)|$(vtoasts)" == "to-mbp|to-vm" ]]' || { echo "one_desk_toast: a toast from mbp's task didn't go to vm, used last"; mtoasts; vtoasts; return 1; }
+  stop_pid "$vm_app"
+  check wait_for 5 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field error.code)" == no_app ]]' || { echo "one_desk_toast: vm's app is still attached"; return 1; }
+  KANNA_TERMINAL="$bp" vmk toast "to-mbp-alone" >/dev/null || { echo "one_desk_toast line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(mtoasts)" == *to-mbp-alone* ]]' || { echo "one_desk_toast: with vm's app gone, a toast from vm's task didn't go to mbp"; mtoasts; return 1; }
+}
+
+scenario one_desk_retry M4
+one_desk_retry() {
+  local vm vm_pid vm_app repo md vd a b
+  one_desk one_desk_retry || return 1
+  local taken="$repo/.kanna-worktrees/$b"
+  mkdir -p "$repo/.kanna-worktrees" && echo "in the way" >"$taken" || { echo "one_desk_retry line $LINENO"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$b@vm\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 20 eval '[[ "$(mdesk times.0.sub)" == "stopped · couldn'"'"'t make "* ]]' || { echo "one_desk_retry: the row doesn't say why it didn't start"; mdesk times; return 1; }
+  rm "$taken"
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$b@vm\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 20 eval '[[ "$(mdesk rows.0.task)" =~ ^term-[0-9]+@vm$ && "$(mdesk tasks.0.status)" == idle ]]' || { echo "one_desk_retry: a click on its row didn't start it on vm"; mdesk times; mdesk note; return 1; }
+}
+
+scenario one_desk_removed M4
+one_desk_removed() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_removed || return 1
+  check test "$(mdesk tally)" == "2 of 3 tasks" || { echo "one_desk_removed: the count before"; mdesk tally; return 1; }
+  sleep 4
+  kanna machine revoke vm >/dev/null || { echo "one_desk_removed line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk tally)" == "1 of 3 tasks" && "$(mdesk times.0.task)" == "$ap" && "$(mdesk times.1.task)" != *@vm ]]' || { echo "one_desk_removed: vm's task is still on mbp's Desk"; mdesk tally; mdesk times; return 1; }
 }
 
 scenario builds_tab M4

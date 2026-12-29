@@ -1,7 +1,10 @@
 mod support;
 
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use support::machines::*;
 use support::Daemon;
 
@@ -55,6 +58,29 @@ fn events(daemon: &Daemon, task: &str, what: &str) -> usize {
 
 fn runs(daemon: &Daemon, task: &str) -> bool {
     row(daemon, task)["live"]["running"] == true
+}
+
+fn stamp(daemon: &Daemon, task: &str) -> String {
+    let db = rusqlite::Connection::open(daemon.dir.join("state/kanna.db")).unwrap();
+    db.query_row("select max(printf('%020d %010d', ms, n)) from record_ops where task = ?1 and field = 'desk'", [task], |row| row.get(0)).unwrap()
+}
+
+fn desks_told(daemon: &Daemon) -> Arc<Mutex<Vec<String>>> {
+    let mut stream = UnixStream::connect(daemon.socket()).unwrap();
+    let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+    writeln!(stream, "{}", json!({ "id": 0, "cmd": "app.hello", "args": { "pid": std::process::id(), "protocol": kanna_build::PROTOCOL, "panes": [] } })).unwrap();
+    let told = Arc::new(Mutex::new(vec![]));
+    let heard = told.clone();
+    std::thread::spawn(move || {
+        let _open = stream;
+        for line in lines.map_while(Result::ok) {
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if let Some(projects) = message["args"]["projects"].as_array().filter(|_| message["cmd"] == "tasks") {
+                *heard.lock().unwrap() = projects.iter().flat_map(|p| ids(&p["desk"])).collect();
+            }
+        }
+    });
+    told
 }
 
 fn saved_then_stopped(daemon: &mut Daemon) {
@@ -303,6 +329,27 @@ fn a_start_that_fails_leaves_the_task_on_the_desk_stopped_and_says_why() {
 }
 
 #[test]
+fn a_task_that_failed_to_start_elsewhere_starts_when_picked_again_from_here() {
+    let two = two(machine);
+    let task = two.on_b("Try again");
+    two.both_know(&[&task]);
+    let taken = two.there.join(".kanna-worktrees").join(&task);
+    std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+    std::fs::write(&taken, "in the way").unwrap();
+    picked(&two.a, &task);
+    within(30, "the mbp to know why it didn't start", || row(&two.a, &task)["why"].is_string() && row(&two.a, &task)["starts"] == false);
+    std::fs::remove_file(&taken).unwrap();
+    let reply = picked(&two.a, &task);
+    assert_eq!((&reply["starts"], &reply["away"]), (&json!(true), &json!(false)), "{reply}");
+    within(30, "it to run, on the Desk", || runs(&two.a, &task) && row(&two.a, &task)["starts"] == false && row(&two.a, &task)["why"].is_null());
+    assert_eq!((desk(&two.a), desk(&two.b), events(&two.b, &task, "started")), (vec![task.clone()], vec![task.clone()], 1));
+
+    let before = stamp(&two.a, &task);
+    assert_eq!(picked(&two.a, &task)["starts"], false);
+    assert_eq!(stamp(&two.a, &task), before, "a pick of a task that runs changes nothing");
+}
+
+#[test]
 fn a_picked_task_whose_machine_stays_away_starts_here_only_where_on_allows() {
     let mut two = two(quick);
     let task = two.on_b("Anywhere");
@@ -329,7 +376,12 @@ fn a_removed_machines_tasks_leave_the_desk() {
     picked(&two.a, &mine);
     picked(&two.a, &theirs);
     two.agree("both on the Desk", &[&mine, &theirs]);
+    let told = desks_told(&two.a);
+    within(30, "both agents to work", || [&mine, &theirs].iter().all(|t| row(&two.a, t)["state"] == "working"));
+    within(10, "the app to be told of both", || *told.lock().unwrap() == [mine.clone(), theirs.clone()]);
+    std::thread::sleep(std::time::Duration::from_secs(4));
     two.a.kanna(&["machine", "revoke", "studio"]).ok();
+    within(10, "the app to be told that its task left", || *told.lock().unwrap() == [mine.clone()]);
     within(10, "its task to leave", || desk(&two.a) == [mine.clone()]);
     let left = project(&two.a)["left"][0].clone();
     assert_eq!((&left["id"], &left["how"]), (&json!(theirs), &json!("removed")), "{left}");

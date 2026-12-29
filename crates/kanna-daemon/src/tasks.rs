@@ -2008,6 +2008,7 @@ impl Tasks {
 
     fn sync_all(&self) {
         let machines = self.machines();
+        self.follow_roster(&machines);
         let now = Instant::now();
         self.away.borrow_mut().retain(|peer, _| machines.peers.iter().any(|p| p.key == *peer));
         self.part_with_strangers(&machines);
