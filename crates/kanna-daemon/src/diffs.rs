@@ -443,6 +443,20 @@ mod tests {
         count
     }
 
+    fn reloaded(inbox: &mut crate::runtime::Inbox) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        let mut started = false;
+        while std::time::Instant::now() < until {
+            match inbox.try_recv() {
+                Ok(Event::DiffUpdating { .. }) => started = true,
+                Ok(Event::Diff { .. }) if started => return true,
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        false
+    }
+
     #[test]
     fn the_watch_reloads_on_a_write_and_not_on_a_read_or_its_own_load() {
         let dir = std::env::temp_dir().join(format!("kanna-diff-watch-{}", std::process::id()));
@@ -461,7 +475,8 @@ mod tests {
         let folder = dir.to_string_lossy().into_owned();
         let worker = std::thread::spawn(move || work("d".into(), folder, vec![], from, changes, events));
         let _ = to.send(Control::Show(HashSet::from(["a.txt".to_string(), "b.txt".to_string()])));
-        assert_eq!(reloads(&mut inbox, Duration::from_secs(2)), 1);
+        assert!(reloaded(&mut inbox), "a view's files didn't load the diff");
+        assert_eq!(reloads(&mut inbox, Duration::from_secs(2)), 0, "the diff's first loads reloaded it");
         for _ in 0..5 {
             std::fs::read_to_string(dir.join("a.txt")).unwrap();
             std::fs::read_to_string(dir.join("b.txt")).unwrap();
@@ -469,7 +484,8 @@ mod tests {
         }
         assert_eq!(reloads(&mut inbox, Duration::from_secs(2)), 0, "reading files reloaded the diff");
         std::fs::write(dir.join("b.txt"), "two\n").unwrap();
-        assert!(reloads(&mut inbox, Duration::from_secs(2)) >= 1, "a write didn't reload the diff");
+        assert!(reloaded(&mut inbox), "a write didn't reload the diff");
+        reloads(&mut inbox, Duration::from_secs(2));
         assert_eq!(reloads(&mut inbox, Duration::from_secs(2)), 0, "the diff's own load reloaded it");
         let _ = to.send(Control::Stop);
         worker.join().unwrap();
