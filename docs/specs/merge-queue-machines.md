@@ -36,7 +36,7 @@ What they share, and this design takes: **one landing authority that owns the br
 
 ## 2. The kojo
 
-This repo's file ([Kanna's merge pipeline](kanna-merge-pipeline.md)): the Studio, always on, merges and tests; the MacBook Pro travels. The `lands` line goes into the repo's file once a release that reads it is on both machines: a Kanna without it refuses the file, and every merge would fail.
+This repo's file ([Kanna's merge pipeline](kanna-merge-pipeline.md)): the Studio, always on, merges and tests; the MacBook Pro travels. The `lands` line went into the repo's file on 29 Dec 2026, once 4.2.6-staging.1, the first release that reads it, was on both machines: a Kanna that doesn't know it refuses the file, and every merge fails.
 
 ```
 lands   = on jeremys-mac-studio
