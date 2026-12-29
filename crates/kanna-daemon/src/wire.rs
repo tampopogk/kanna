@@ -14,6 +14,7 @@ pub const CHUNK: usize = 64 << 10;
 
 struct Link {
     out: Outbox,
+    used: Option<Instant>,
 }
 
 struct Line {
@@ -48,7 +49,7 @@ impl Wire {
     }
 
     pub fn connect(&self, conn: u64, out: Outbox) {
-        self.state().links.insert(conn, Link { out });
+        self.state().links.insert(conn, Link { out, used: None });
     }
 
     pub fn disconnect(&self, conn: u64) {
@@ -104,7 +105,14 @@ impl Wire {
         }
     }
 
+    pub fn used_at(&self, conn: u64) -> Option<Instant> {
+        self.state().links.get(&conn).and_then(|link| link.used)
+    }
+
     fn note_user(&self, state: &mut State, conn: u64, id: &str) {
+        if let Some(link) = state.links.get_mut(&conn) {
+            link.used = Some(Instant::now());
+        }
         let Some(line) = state.lines.get_mut(id) else { return };
         let same = line.user == conn && state.last_user == conn;
         line.user = conn;

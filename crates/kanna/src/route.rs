@@ -147,9 +147,16 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
         }
         return Ok(None);
     }
+    if let Some(asker) = by.as_ref().and_then(Value::as_str).zip(found["me"].as_str()).and_then(|(pane, me)| asker(pane, me)) {
+        request["by"] = json!(asker);
+    }
     request["task"] = json!(id);
     mux.host = Some(there.host.clone());
     Ok(Some(there))
+}
+
+fn asker(pane: &str, me: &str) -> Option<String> {
+    (!pane.is_empty() && !me.is_empty()).then(|| format!("{pane}@{me}"))
 }
 
 pub const PLANNER_OF: &str = "planner:";

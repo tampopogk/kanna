@@ -272,11 +272,11 @@ impl Tasks {
         Ok(project(Some(folder)).unwrap_or_else(|| PathBuf::from(folder)).to_string_lossy().into_owned())
     }
 
-    fn kept_planner(&self, repo: &str) -> Option<Value> {
+    pub(super) fn kept_planner(&self, repo: &str) -> Option<Value> {
         self.db.planner(repo).ok().flatten()
     }
 
-    fn move_of(&self, repo: &str) -> Option<Move> {
+    pub(super) fn move_of(&self, repo: &str) -> Option<Move> {
         moves::under_way(&self.db).into_iter().find(|m| m.text("repo") == repo && !m.is(IN, &[RECEIVING, HELD]))
     }
 
@@ -551,7 +551,7 @@ impl Tasks {
             match packed {
                 Ok((session, main)) => {
                     let schedules: Vec<Value> = this.db.schedules().unwrap_or_default().iter().filter(|s| s.target == PLANNER && s.repo.as_deref() == Some(moving.text("repo"))).map(schedule_value).collect();
-                    let moving = moving.at(SENDING).with("session", json!(session)).with("branch", json!(main.branch)).with("commit", json!(main.commit)).with("schedules", json!(schedules)).with("by", json!(now() + limit("KANNA_PLANNER_MOVE_SEND", SEND_LIMIT)));
+                    let moving = moving.at(SENDING).with("session", json!(session)).with("branch", json!(main.branch)).with("commit", json!(main.commit)).with("schedules", json!(schedules)).with("news", this.told_to_send(moving.text("repo"))).with("by", json!(now() + limit("KANNA_PLANNER_MOVE_SEND", SEND_LIMIT)));
                     match this.save_move(&moving) {
                         true => this.send_planner(moving),
                         false => this.call_planner_off(moving, "the move couldn't be saved"),
@@ -565,7 +565,7 @@ impl Tasks {
     fn send_planner(self: &Rc<Self>, moving: Move) {
         let path = moves::package(&self.state, OUT, &moving.id);
         let mut args = Map::from_iter([("planner".to_string(), json!(true)), ("project".to_string(), json!(moving.project)), ("build".to_string(), json!(build()))]);
-        for key in ["name", "url", "agent", "session", "folder", "branch", "commit", "changes", "scratch", "running", "trusted", "schedules"] {
+        for key in ["name", "url", "agent", "session", "folder", "branch", "commit", "changes", "scratch", "running", "trusted", "schedules", "news"] {
             args.insert(key.to_string(), moving.doc[key].clone());
         }
         self.planner_moving.busy.borrow_mut().insert(moving.id.clone());
@@ -990,6 +990,7 @@ impl Tasks {
         if let Err(error) = saved {
             return log!("kanna-daemon: couldn't save that the planner of {repo} arrived: {error}");
         }
+        self.take_told(&repo, &moving.doc["news"]);
         log!("kanna-daemon: the planner of {repo} runs here now, moved from {from}");
         self.set_planner(&moving.project, &me.key);
         self.schedules_moved(&repo);
@@ -1220,17 +1221,6 @@ impl Tasks {
         let message = self.queue_from(PLANNER, &repo, from, text, mode, string(args, "origin"))?;
         self.db.set_message_client(message.id, client).map_err(|error| KmuxError::new("failed", format!("couldn't save the message in {}: {error}", db::FILE)))?;
         Ok(Map::new())
-    }
-
-    pub(super) fn planner_hears(&self, repo: &str, planners: &[String]) -> bool {
-        self.planner_of(repo, planners).is_some() || self.gone_to(repo).is_some() || self.move_of(repo).is_some()
-    }
-
-    pub(super) fn news_from_here(&self, repo: &str, text: String) -> String {
-        match self.gone_to(repo).is_some() || self.move_of(repo).is_some_and(|m| m.role == OUT) {
-            true => format!("On {}: {text}", self.machines().me.name),
-            false => text,
-        }
     }
 
     pub(super) fn message_waits_here(&self, word: &str) -> bool {

@@ -112,7 +112,6 @@ impl Tasks {
             true => entry,
             false => self.claim_for_merge(&entry, queue, head, by.as_deref()).unwrap_or(entry),
         };
-        self.tell_planner(&entry, What::Queued, by.as_deref());
         self.changed();
         self.refill();
         let Some(pane) = candidate.pane.filter(|pane| self.core.upgrade().is_some_and(|core| core.pane(pane).is_some())) else { return settled() };
@@ -206,7 +205,6 @@ impl Tasks {
         if let Err(error) = self.post(id, Some(&entry.repo), queue, text) {
             log!("kanna-daemon: couldn't tell {id} its merge failed: {}", error.message);
         }
-        self.tell_planner_saying(&entry, What::MergeFailed, Some("queue"), failure.get("why").and_then(Value::as_str).map(String::from));
         self.changed();
         self.refill();
     }

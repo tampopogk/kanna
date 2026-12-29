@@ -200,6 +200,7 @@ fn a_refused_pick_changes_no_record_agent_or_state() {
 
     two.b.kanna(&["task", "done", &full[0], "--keep"]).ok();
     within(20, "a done task to leave both", || desk(&two.a).len() == 2 && desk(&two.b).len() == 2);
+    within(20, "both to know whether it merged", || [&two.a, &two.b].iter().all(|d| record(d, &full[0])["merged"].is_object()));
     refused(&two.a, json!({ "action": "pick", "task": full[0] }), "done", &full[0]);
 }
 
