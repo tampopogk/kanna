@@ -56,7 +56,7 @@ flowchart TB
 - **Picking and shelving are for every machine.** Move to Desk (`kanna task pick`) and Move to Shelf (`kanna task shelve`) go to the daemon of the machine you're on, whichever machine has the task ([one Desk §3](one-desk.md#3-pick-shelve-and-the-limit)). They need no app running.
 - **A Desk holds three per project,** the active task included, all machines together. A pick past three is refused, and changes nothing.
 - **[Shelf runners](shelf-runners.md) leave a Desk task alone:** they start and stop only Shelf tasks.
-- **The active task and the Desk view are the app's.** Making a task active, showing the Desk view, and which Desk window shows what change nothing on another Mac, so two apps can show the same task, or different ones. The CLI's `task activate`, `task park` and `kanna PATH` are relayed to the CLI's instance's app, which the CLI starts if none is running.
+- **The active task and the Desk view are the app's.** Making a task active, showing the Desk view, and which Desk window shows what change nothing on another Mac, so two apps can show the same task, or different ones. The CLI's `task activate`, `task park` and `kanna PATH` are relayed to an app, which the CLI starts if none is running.
 - **A task's windows show in an app while the task is active there,** and are hidden there otherwise; free windows show in every app.
 - **A task that leaves the Desk while active** (shelved, done or merged) takes the app to its Desk view. When another machine did it, [the Desk view's note](desk-note.md) says what left and where.
 - **A task never active on this Mac shows no time.**
@@ -74,7 +74,7 @@ flowchart TB
 | `tasks pick {task, room?}` | Put a task on its project's Desk, starting it on its own machine if it's stopped: `kanna task pick`. `room` is a Desk task to shelve in the same write. Replies `{task, machine, starts}`, with `away` when another machine has the task, and `why` when a start failed here (the pick holds) |
 | `tasks shelve {task}` | Take it off the Desk for every machine, running or stopped: `kanna task shelve` |
 | `tasks list {repo?}`, the `tasks` notice | `projects`: each project's `desk`, `shelf` and `merging` rows, its `count` and `limit`, and `left`, the last 5 that left the Desk; the list also has `machines`, how many there are |
-| `task activate {task}`, `task park {task?}`, `task desk {project, new?}` | Relayed to the target app, on this machine its own and never a remote one ([app link §3](app-link.md#3-rules)), as `desk {action, …}`, the daemon first turning a task's ID, workspace or any of its panes into its agent's pane; `no_app` without one (the CLI starts it) |
+| `task activate {task}`, `task park {task?}`, `task desk {project, new?}` | Relayed to an app as `desk {action, …}`: for a task that runs here, the one you used last ([remote workspaces §2](remote-workspaces.md#2-which-app-answers)); for a task elsewhere, for `kanna PATH` and with no task, this machine's own ([app link §3](app-link.md#3-rules)), the daemon first turning a task's ID, workspace or any of its panes into its agent's pane; `no_app` without one (the CLI starts it) |
 | `open {dock}`, `open {dock, shelf: true}` | A task's agent in a new workspace, on the Desk or on the Shelf; a docked pane never goes in a window |
 | `open {planner: true, claim?}` | A Desk window's planner: a terminal in a workspace with no task, for the app `claim` names |
 | `open {workspace: ws-N}` | Into that workspace's tabs, a planner's too; how the app opens into a Desk window |

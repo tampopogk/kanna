@@ -4,8 +4,6 @@
 
 The phone shows the repo's tasks wherever they run, and does three things with them: **pick**, **message** and **read**. Anything else, you ask the planner. A pick lands on a Mac whose app is closed, a task that needs you says why, and a message to a task that hasn't started goes with its first message.
 
-![A task on the Shelf, a task that needs you, and Pick](mobile-shelf.png)
-
 ## Contents
 
 1. [The list and a task](#1-the-list-and-a-task)

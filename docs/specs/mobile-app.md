@@ -64,8 +64,6 @@ flowchart LR
 | Machines | The repo's machines, each one's path from the planner machine and what's on it; *Run the planner here* | [Machines and Stats](mobile-machines.md) |
 | The name at the top | The project picker: recent projects, then all of them with a search | [project picker](mobile-project-picker.md) |
 
-![The Shelf: the list, a task to pick, a running task, a task that needs you, Pick](mobile-shelf.png)
-
 ![Machines and Stats](mobile-machines-stats.png)
 
 ![Quiz: the map, a subsystem, a question, a miss, the end of a round](mobile-quiz.png)
