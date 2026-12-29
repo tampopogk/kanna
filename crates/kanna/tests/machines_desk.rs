@@ -350,6 +350,30 @@ fn a_task_that_failed_to_start_elsewhere_starts_when_picked_again_from_here() {
 }
 
 #[test]
+fn a_stopped_task_on_the_desk_starts_when_picked_again_from_either_machine() {
+    let two = two(machine);
+    let task = two.on_a("Stopped");
+    two.both_know(&[&task]);
+    picked(&two.a, &task);
+    two.agree("it on both Desks", &[&task]);
+    within(30, "it to run", || runs(&two.a, &task) && runs(&two.b, &task));
+    for (from, starts) in [(&two.a, false), (&two.b, true)] {
+        let before = events(&two.a, &task, "started");
+        two.a.kanna(&["task", "stop", &task]).ok();
+        within(30, "both to see it stopped", || !runs(&two.a, &task) && !runs(&two.b, &task));
+        assert_eq!((desk(&two.a), desk(&two.b)), (vec![task.clone()], vec![task.clone()]));
+        let reply = picked(from, &task);
+        assert_eq!((&reply["starts"], &reply["why"]), (&json!(starts), &Value::Null), "{reply}");
+        within(30, "it to run again", || runs(&two.a, &task) && runs(&two.b, &task));
+        assert_eq!((desk(&two.a), desk(&two.b), events(&two.a, &task, "started")), (vec![task.clone()], vec![task.clone()], before + 1));
+    }
+
+    let before = stamp(&two.a, &task);
+    picked(&two.a, &task);
+    assert_eq!(stamp(&two.a, &task), before, "a pick of a task that runs changes nothing");
+}
+
+#[test]
 fn a_picked_task_whose_machine_stays_away_starts_here_only_where_on_allows() {
     let mut two = two(quick);
     let task = two.on_b("Anywhere");

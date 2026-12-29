@@ -407,12 +407,23 @@ fn a_request_for_a_view_goes_to_the_app_that_shows_the_workspace_on_this_machine
     let shot = shoot(&desk);
     answer(&mut here, &desk);
     assert_eq!(shot.join().unwrap()["ok"], true, "a screenshot goes the same way");
+    say(&mut far, "showing", json!({ "workspaces": [desk_ws] }));
+    say(&mut here, "showing", json!({ "workspaces": [] }));
+    raise(&desk, "only the other machine's app shows it", &mut far);
+    for action in ["activate", "park"] {
+        let relayed = asking(&vm, "desk", json!({ "action": action, "task": desk }));
+        let asked = here.next(|m| m["cmd"] == "desk");
+        assert_eq!((&asked["args"]["action"], &asked["args"]["task"]), (&json!(action), &json!(desk)), "{asked}");
+        here.send(json!({ "id": asked["id"], "ok": true, "task": desk, "desk": "d1" }));
+        assert_eq!(relayed.join().unwrap()["ok"], true, "{action} changes what the machine asked shows, whichever app shows the task");
+    }
     say(&mut here, "active", json!({ "ago": 0 }));
     raise(&viewed, "a planner's workspace stays its own app's", &mut far);
 
     drop(here);
     wait_for("vm to see its own app go", || ask(&vm, "debug.app", json!({}))["error"]["code"] == "no_app");
     raise(&desk, "the app that showed it is gone", &mut far);
+    assert_eq!(ask(&vm, "desk", json!({ "action": "park", "task": desk }))["error"]["code"], "no_app", "a park waits for vm's own app, and leaves the other machine's as it is");
     let shot = shoot(&viewed);
     answer(&mut far, &viewed);
     assert_eq!(shot.join().unwrap()["ok"], true, "with vm's own app gone, the app showing the workspace still answers");

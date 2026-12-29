@@ -47,11 +47,11 @@ flowchart LR
 
 ## 2. Which app answers
 
-A request for "the app" (`screenshot`, `app.front` after a `focus`, a `toast`, `desk` for a task's `activate` or `park`, `app.snap`) goes to one app, chosen by the workspace it's about. The daemon finds that from the request's `workspace`, its `window`, or its pane (`pane`, `from`, `task`).
+A request for "the app" (`screenshot`, `app.front` after a `focus`, a `toast`, `app.snap`) goes to one app, chosen by the workspace it's about. The daemon finds that from the request's `workspace`, its `window`, or its pane (`pane`, `from`, `task`).
 
 1. **A task's workspace, on the Desk or the Shelf: the app you used last,** first among the attached apps showing it, else among all that are attached. With none used yet, this machine's own app.
 2. **A planner's, a quiz's or a merge queue pane's workspace: the app that has it,** named by its place (`{planner: mbp}`). `mac`, this machine's own app's client, matches only the app on the local socket, so a remote app can't pass for it by naming itself `mac`. With that app closed, the target app.
-3. **No workspace** (`kanna PATH`, a free window, a toast from outside any terminal): **the target app** ([app link §3](app-link.md#3-rules)): this machine's own app; on a machine that has never had one, the remote app last used.
+3. **No workspace** (`kanna PATH`, a free window, a toast from outside any terminal), **and `task activate` and `task park`,** which change what the machine you run them on shows ([one Desk §3](one-desk.md#3-pick-shelve-and-the-limit)): **the target app** ([app link §3](app-link.md#3-rules)): this machine's own app; on a machine that has never had one, the remote app last used.
 4. **No app attached:** `screenshot` is `no_app`, and a toast is held for up to a minute for the next app to attach.
 
 **Used** means typed, scrolled, or brought Kanna to the front. Each app tells every daemon it's linked to which of that machine's workspaces it shows (`showing`) and when it was last used (`active`), and typing or scrolling in one of a daemon's terminals counts there too. The daemon keeps both for the connection only, so a closed app is never chosen.
@@ -155,7 +155,7 @@ Every command an agent uses on its workspace, run from a task on another machine
 | `workspace list` | yes | nothing: the daemon's view |
 | `toast` | **fixed** | showed on this machine's own screen; now where you are (§2) |
 | `capabilities` | **fixed** | said not attached while only another machine's app was; now any attached app counts |
-| `task activate`, `task park` | **fixed** | acted on this machine's own app; for a task that runs here, now on the app §2 picks (only when the user asks, as before). For a task that runs on another machine, on this machine's own app |
+| `task activate`, `task park` | **as designed** | act on this machine's own app, whichever machine runs the task and whichever app shows it (only when the user asks): they change what this Mac shows |
 | `task ready`, `task send`, `task messages`, `task subscribe`, `task events`, `task list`, `task new`, `status`, `schedule …` | yes | nothing: work, in the daemon |
 | `task pick`, `task shelve` | yes | nothing: the Desk is the project's, on every machine ([one Desk §3](one-desk.md#3-pick-shelve-and-the-limit)) |
 | `diagrams check`, `pipeline check` | yes | nothing: the CLI alone |

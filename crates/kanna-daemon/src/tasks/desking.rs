@@ -299,10 +299,17 @@ impl Tasks {
                 return responder.reply(Ok(self.away_reply(&target, true)));
             };
             let pane = self.running.borrow().iter().find(|r| r.entry.id == target.id).map(|r| r.pane.clone());
-            return match pane {
-                Some(pane) => responder.reply(Ok(self.with_machine(Self::reply_out(&target.id, &pane, entry.folder.as_deref(), true), None))),
-                None => self.act(&target.id, true, Answer::To(responder)),
-            };
+            let live = |pane: &String| self.core.upgrade().is_some_and(|core| alive(&core, pane));
+            if let Some(pane) = pane.as_ref().filter(|pane| live(pane)) {
+                return responder.reply(Ok(self.with_machine(Self::reply_out(&target.id, pane, entry.folder.as_deref(), true), None)));
+            }
+            if pane.is_some() {
+                let again: &[(&str, &str, bool)] = if self.shared(&target) { &[(&target.id, &target.birth, true)] } else { &[] };
+                if let Err(error) = self.pickable(&target).and_then(|()| self.write_desk(again, who)) {
+                    return responder.reply(Err(error));
+                }
+            }
+            return self.act(&target.id, true, Answer::To(responder));
         }
         let mut changes: Vec<(&str, &str, bool)> = room.iter().filter(|r| self.shared(r)).map(|r| (r.id.as_str(), r.birth.as_str(), false)).collect();
         if self.shared(&target) {
@@ -412,7 +419,13 @@ impl Tasks {
             (true, Some(pane)) if live => done(Ok(Self::reply_out(id, &pane, entry.folder.as_deref(), true))),
             (true, Some(pane)) => self.resumed(entry, move |this, entry| {
                 let (id, folder) = (entry.id.clone(), entry.folder.clone());
-                this.revive(&pane, Some(this.again(&entry)), move |result| done(result.map(|pane| Self::reply_out(&id, &pane, folder.as_deref(), true))));
+                let again = Rc::downgrade(this);
+                this.revive(&pane, Some(this.again(&entry)), move |result| {
+                    if let (Ok(pane), Some(this)) = (&result, again.upgrade()) {
+                        this.note(pane, Change::new("started").by(by.as_deref()));
+                    }
+                    done(result.map(|pane| Self::reply_out(&id, &pane, folder.as_deref(), true)))
+                });
             }),
             (true, None) => {
                 if let Err(error) = self.startable(&entry) {

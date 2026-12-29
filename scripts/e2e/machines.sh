@@ -119,6 +119,22 @@ one_desk_alike() {
   check wait_for 10 eval '[[ "$(mdesk times | one_desk_rows)" == "$(vdesk times | one_desk_rows)" ]]' || { echo "one_desk_alike: a task active on one Mac changed its idle time there"; mdesk times; vdesk times; return 1; }
 }
 
+scenario one_desk_routing M4
+one_desk_routing() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_routing || return 1
+  shown() { echo "$(mdesk window.dock.pane)|$(mdesk page) $(vdesk window.dock.pane)|$(vdesk page)"; }
+  vraw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$ap@mbp\",\"window\":\"$vd\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(vdesk window.dock.pane) $(mdesk page)" == "$ap@mbp True" ]]' || { echo "one_desk_routing: vm's app doesn't show mbp's task while mbp's shows its Desk view"; shown; return 1; }
+  sleep 1.5
+  kanna task activate "$a" >/dev/null || { echo "one_desk_routing line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk window.dock.pane) $(vdesk window.dock.pane)" == "$ap $ap@mbp" && "$(mdesk page) $(vdesk page)" != *True* ]]' || { echo "one_desk_routing: activating on mbp what vm shows didn't show it on mbp"; shown; return 1; }
+  vraw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":" "}}' >/dev/null; sleep 1.5
+  kanna task park "$a" >/dev/null || { echo "one_desk_routing line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk page)" == True ]]' || { echo "one_desk_routing: parking on mbp didn't show its Desk view"; shown; return 1; }
+  check test "$(vdesk window.dock.pane) $(vdesk page)" == "$ap@mbp False" || { echo "one_desk_routing: parking on mbp changed vm's app"; shown; return 1; }
+}
+
 scenario one_desk_same_task M4
 one_desk_same_task() {
   local vm vm_pid vm_app repo md vd a b ap bp
@@ -894,7 +910,7 @@ WANT
   check wait_for 5 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field error.code)" == no_app ]]' || { echo "remote_workspace: vm's app didn't go"; return 1; }
   local again; again="$(cd "$rwork" && rk screenshot spec-remote -o "$vm/again.png" 2>&1)"
   [[ "$again" == *"$vm/again.png"* ]] || { echo "remote_workspace: with vm's own app gone, the screenshot went nowhere: $again"; return 1; }
-  rk task stop >/dev/null 2>&1; rk task park >/dev/null 2>&1
+  rk task stop >/dev/null 2>&1
   raw '{"id":1,"cmd":"debug.click","args":{"deskView":"d1"}}' >/dev/null
   local hidden; hidden="$(cd "$rwork" && rk screenshot spec-remote -o "$vm/hidden.png" --json 2>&1)"
   [[ "$(field hidden <<<"$hidden")" == True && "$(head -c 4 "$vm/hidden.png" | tail -c 3)" == PNG ]] || { echo "remote_workspace: a parked pane wasn't drawn off screen: $hidden"; return 1; }

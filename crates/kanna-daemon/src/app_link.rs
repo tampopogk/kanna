@@ -1107,7 +1107,7 @@ impl AppLink {
             let apps = self.apps.borrow();
             Some(self.last_used.get()).filter(|conn| apps.contains_key(conn)).or_else(|| apps.keys().next_back().copied())
         };
-        let asked = if cmd.starts_with(APP_PREFIX) { self.holder(&args) } else { self.viewer(&args) };
+        let asked = if cmd == "desk" || cmd.starts_with(APP_PREFIX) { self.holder(&args) } else { self.viewer(&args) };
         let conn = asked.or_else(|| any().filter(|_| viewless));
         let Some(conn) = conn else { return responder.reply(Err(no_app(cmd))) };
         self.ask_to(conn, cmd, args, self.timeout, responder);
