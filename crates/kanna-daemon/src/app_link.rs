@@ -615,7 +615,7 @@ impl AppLink {
             }
         }?;
         let place = &workspace["where"];
-        ["desk", "planner", "quiz", "queue"].iter().find_map(|key| string(place, key)).map(String::from)
+        ["planner", "quiz", "queue"].iter().find_map(|key| string(place, key)).map(String::from)
     }
 
     fn target(&self) -> Option<u64> {

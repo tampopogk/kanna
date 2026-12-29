@@ -158,10 +158,11 @@ impl Tasks {
         let Some(core) = self.core.upgrade() else { return responder.reply(Err(gone())) };
         let Some(reference) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
         let Some(to) = string(args, "to").filter(|t| !t.is_empty()) else { return responder.reply(Err(bad("say which machine: kanna task move TASK MACHINE"))) };
-        let Some(entry) = self.entries.borrow().iter().find(|e| e.id == reference).cloned() else {
-            let on_desk = self.running.borrow().iter().any(|r| r.entry.id == reference);
+        let resting = |e: &Entry| e.id == reference && !self.on_desk(e);
+        let Some(entry) = self.entries.borrow().iter().find(|e| resting(e)).cloned() else {
+            let on_desk = self.is_open(reference);
             return responder.reply(Err(match on_desk {
-                true => KmuxError::new("on_desk", format!("{reference} is on a Desk: move it to the Shelf first (kanna task shelve {reference})")),
+                true => KmuxError::new("on_desk", format!("{reference} is on the Desk: move it to the Shelf first (kanna task shelve {reference})")),
                 false => not_found(reference),
             }));
         };
@@ -650,7 +651,7 @@ impl Tasks {
         let this = Rc::downgrade(self);
         let starting = Starting {
             entry: Entry { folder: None, session: None, message: first, ..entry },
-            app: None,
+            desk: false,
             by: Some("daemon".into()),
             responder: Answer::Then(Box::new(move |result| {
                 if let Some(this) = this.upgrade() {

@@ -167,20 +167,6 @@ impl Tasks {
         self.machines().me.name
     }
 
-    pub fn desk_of(&self, app: &str) -> String {
-        if app == MAC_APP { self.me() } else { app.to_string() }
-    }
-
-    pub fn app_of(&self, desk: &str) -> String {
-        if desk == self.me() { MAC_APP.to_string() } else { desk.to_string() }
-    }
-
-    pub(super) fn claims_elsewhere(&self, entry: &Entry, app: &str, freed: Option<&str>) -> usize {
-        let (desk, project) = (self.desk_of(app), identity(&entry.repo));
-        let replica = self.replica.borrow();
-        replica.records().filter(|r| r.task != entry.id && Some(r.task.as_str()) != freed && r.text("state") == Some("started") && r.text("owner").is_some_and(|o| o != replica.me()) && r.text("claim") == Some(desk.as_str()) && project.is_some() && r.text("project") == project.as_deref()).count()
-    }
-
     pub(super) fn saw_status(&self, pane: &str, status: Option<Status>) {
         let Some(status) = status.map(|s| s.as_str().to_string()) else { return };
         let mut statuses = self.statuses.borrow_mut();
@@ -357,11 +343,10 @@ impl Tasks {
         let here = |repo: &str| identity(repo).as_deref() == Some(project);
         let mut tasks: Vec<Value> = vec![];
         for r in self.running.borrow().iter().filter(|r| here(&r.entry.repo)) {
-            let desk = r.entry.claim.clone().unwrap_or_else(|| self.me());
-            tasks.push(self.item(&r.entry, Some(&r.pane), Some(desk)));
+            tasks.push(self.item(&r.entry, Some(&r.pane), Some(self.me())));
         }
         for e in self.entries.borrow().iter().filter(|e| here(&e.repo)) {
-            tasks.push(self.item(e, e.held.as_deref(), None));
+            tasks.push(self.item(e, e.held.as_deref(), self.on_desk(e).then(|| self.me())));
         }
         tasks
     }
@@ -396,7 +381,7 @@ impl Tasks {
             .into_iter()
             .map(|r| {
                 let status = if r.text("state") == Some("waiting") { "waiting" } else { "stopped" };
-                json!({ "id": r.task, "name": r.text("name").unwrap_or(&r.task), "status": status, "since": num(r.born().ms as f64 / 1000.0), "desk": opt(r.text("claim")), "machine": machines.name_of(r.text("owner").unwrap_or_default()), "agent": program(r.text("agent").unwrap_or(DEFAULT_AGENT)).rsplit('/').next().unwrap_or_default(), "branch": Value::Null, "after": [], "madeAt": num(r.born().ms as f64 / 1000.0), "unreachable": true })
+                json!({ "id": r.task, "name": r.text("name").unwrap_or(&r.task), "status": status, "since": num(r.born().ms as f64 / 1000.0), "desk": opt(crate::desk::on_desk(r).then(|| machines.name_of(r.text("owner").unwrap_or_default())).as_deref()), "machine": machines.name_of(r.text("owner").unwrap_or_default()), "agent": program(r.text("agent").unwrap_or(DEFAULT_AGENT)).rsplit('/').next().unwrap_or_default(), "branch": Value::Null, "after": [], "madeAt": num(r.born().ms as f64 / 1000.0), "unreachable": true })
             })
             .collect()
     }
@@ -474,8 +459,8 @@ impl Tasks {
 
     pub fn task_here(&self, task: &str) -> Result<Map, KmuxError> {
         let id = self.resolve(task)?.ok_or_else(|| not_found(task))?;
-        let running = self.running.borrow().iter().find(|r| r.entry.id == id).map(|r| (r.entry.clone(), Some(r.pane.clone()), Some(r.entry.claim.clone().unwrap_or_else(|| self.me()))));
-        let found = running.or_else(|| self.entries.borrow().iter().find(|e| e.id == id).map(|e| (e.clone(), e.held.clone(), None)));
+        let running = self.running.borrow().iter().find(|r| r.entry.id == id).map(|r| (r.entry.clone(), Some(r.pane.clone()), Some(self.me())));
+        let found = running.or_else(|| self.entries.borrow().iter().find(|e| e.id == id).map(|e| (e.clone(), e.held.clone(), self.on_desk(e).then(|| self.me()))));
         let (entry, pane, desk) = found.ok_or_else(|| not_found(task))?;
         let mut item = self.item(&entry, pane.as_deref(), desk);
         item["message"] = opt(entry.message.as_deref());

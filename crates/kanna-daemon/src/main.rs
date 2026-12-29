@@ -812,6 +812,7 @@ fn run() -> Result<(), String> {
     projects::on_found(Rc::new(move || {
         if let Some(tasks) = found_tasks.upgrade() {
             tasks.mark_changed();
+            tasks.projects_found();
         }
         if let Some(app) = found_app.upgrade() {
             app.project_found();

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod addressing;
 mod comment_targets;
+mod desking;
 mod holding;
 mod instance;
 mod merging;
@@ -73,7 +74,8 @@ pub struct Entry {
     pub hears: Hears,
     pub sent: Vec<Sent>,
     pub notes: Vec<Note>,
-    pub claim: Option<String>,
+    pub acted: Option<String>,
+    pub why: Option<String>,
     pub queued: Option<String>,
     pub merge_failed: Option<Value>,
     /// What its agent asked when Kanna hung it up without an answer, kept until it next starts.
@@ -166,7 +168,8 @@ impl Entry {
                 "hears": self.hears.to_value(),
                 "sent": Value::Array(self.sent.iter().map(Sent::to_value).collect()),
                 "notes": Note::values(&self.notes),
-                "claim": opt(self.claim.as_deref()),
+                "acted": opt(self.acted.as_deref()),
+                "why": opt(self.why.as_deref()),
                 "queued": opt(self.queued.as_deref()),
                 "mergeFailed": self.merge_failed.clone().unwrap_or(Value::Null),
                 "asked": self.asked.as_ref().map_or(Value::Null, Ask::to_value),
@@ -199,7 +202,8 @@ impl Entry {
             hears: Hears::from_value(row.doc.get("hears")),
             sent: Sent::list(row.doc.get("sent")),
             notes: Note::list(row.doc.get("notes")),
-            claim: text("claim"),
+            acted: text("acted"),
+            why: text("why"),
             queued: text("queued"),
             merge_failed: row.doc.get("mergeFailed").filter(|v| v.is_object()).cloned(),
             asked: Ask::from_value(row.doc.get("asked")),
@@ -994,7 +998,7 @@ impl Answer {
 
 struct Starting {
     entry: Entry,
-    app: Option<String>,
+    desk: bool,
     by: Option<String>,
     responder: Answer,
 }
@@ -1186,7 +1190,8 @@ pub struct Tasks {
     following: RefCell<HashSet<PathBuf>>,
     news: RefCell<News>,
     ending: RefCell<HashMap<String, Option<String>>>,
-    picking: RefCell<HashSet<String>>,
+    acting: RefCell<HashMap<String, Option<String>>>,
+    live: desking::Live,
     holding: RefCell<HashMap<String, Holding>>,
     contended: RefCell<Contended>,
     moving_instance: RefCell<Option<String>>,
@@ -1295,14 +1300,6 @@ impl Tasks {
         for row in &rows {
             match (row.place, &row.terminal) {
                 (Place::Desk, Some(pane)) => running.push(Running { pane: pane.clone(), entry: Entry::from_row(row), place: row.place }),
-                (Place::Desk, None) => {
-                    let entry = Entry::from_row(row);
-                    let back = Change::new("shelved").moved(row.place, Place::Shelf).by(Some("daemon"));
-                    if let Err(error) = db.put(&entry.row(Place::Shelf, None), Some(&back)) {
-                        log!("kanna-daemon: couldn't put {} back on the Shelf: {error}", entry.id);
-                    }
-                    insert_in_order(&mut entries, entry);
-                }
                 _ => insert_in_order(&mut entries, Entry::from_row(row)),
             }
         }
@@ -1401,7 +1398,8 @@ impl Tasks {
             following: RefCell::default(),
             news: RefCell::default(),
             ending: RefCell::default(),
-            picking: RefCell::default(),
+            acting: RefCell::default(),
+            live: desking::Live::default(),
             holding: RefCell::default(),
             contended: RefCell::default(),
             moving_instance: RefCell::default(),
@@ -1418,19 +1416,22 @@ impl Tasks {
     }
 
     fn viewed(&self) -> Value {
-        let tasks = self.entries.borrow().clone().iter().map(|e| self.described(e)).collect();
+        let (resting, waiting): (Vec<Entry>, Vec<Entry>) = self.entries.borrow().clone().into_iter().partition(|e| self.on_desk(e));
+        let tasks = waiting.iter().map(|e| self.described(e)).collect();
         let order = self.db.made_order().unwrap_or_default();
-        let mut running: Vec<(usize, Entry, String)> = self.running.borrow().iter().map(|r| (order.iter().position(|id| *id == r.entry.id).unwrap_or(usize::MAX), r.entry.clone(), r.pane.clone())).collect();
+        let nth = |id: &str| order.iter().position(|made| made == id).unwrap_or(usize::MAX);
+        let mut running: Vec<(usize, Entry, Option<String>)> = self.running.borrow().iter().map(|r| (nth(&r.entry.id), r.entry.clone(), Some(r.pane.clone()))).collect();
+        running.extend(resting.into_iter().map(|e| (nth(&e.id), e.clone(), e.held)));
         running.sort_by_key(|r| r.0);
         let desk = running
             .into_iter()
             .map(|(_, entry, pane)| {
-                let mut value = json!({ "id": entry.id, "pane": pane, "madeAt": num(entry.made_at) });
+                let mut value = json!({ "id": entry.id, "pane": opt(pane.as_deref()), "madeAt": num(entry.made_at) });
                 self.stack_fields(&entry, &mut value);
                 value
             })
             .collect();
-        json!({ "shelf": Value::Array(tasks), "desk": Value::Array(desk) })
+        json!({ "shelf": Value::Array(tasks), "desk": Value::Array(desk), "projects": self.projects(None) })
     }
 
     fn workspace_of(&self, reference: &str) -> Option<Result<String, KmuxError>> {
@@ -1454,15 +1455,11 @@ impl Tasks {
 
     fn sync_workspaces(&self, workspaces: &[Value]) {
         let of = |pane: &str| workspaces.iter().find(|w| w["dock"]["id"] == pane).and_then(|w| string(w, "id")).map(String::from);
-        let claim = |pane: &str| workspaces.iter().find(|w| w["dock"]["id"] == pane).and_then(|w| w["where"]["desk"].as_str()).map(|app| self.desk_of(app));
         let mut moved = vec![];
         if let Ok(mut running) = self.running.try_borrow_mut() {
             for r in running.iter_mut() {
-                let ws = of(&r.pane).filter(|ws| r.entry.workspace.as_ref() != Some(ws));
-                let desk = claim(&r.pane).filter(|desk| r.entry.claim.as_ref() != Some(desk));
-                if ws.is_some() || desk.is_some() {
-                    r.entry.workspace = ws.or(r.entry.workspace.take());
-                    r.entry.claim = desk.or(r.entry.claim.take());
+                if let Some(ws) = of(&r.pane).filter(|ws| r.entry.workspace.as_ref() != Some(ws)) {
+                    r.entry.workspace = Some(ws);
                     moved.push((r.entry.clone(), r.place, r.pane.clone()));
                 }
             }
@@ -1534,7 +1531,9 @@ impl Tasks {
 
     fn short(&self, id: &str) -> String {
         let (entries, running) = (self.entries.borrow(), self.running.borrow());
-        db::short_id(id, entries.iter().map(|e| e.id.as_str()).chain(running.iter().map(|r| r.entry.id.as_str())))
+        let replica = self.replica.try_borrow().ok();
+        let elsewhere = replica.iter().flat_map(|replica| replica.records()).filter(|r| r.text("state").is_some_and(|s| s != "done")).map(|r| r.task.as_str());
+        db::short_id(id, entries.iter().map(|e| e.id.as_str()).chain(running.iter().map(|r| r.entry.id.as_str())).chain(elsewhere))
     }
 
     fn pane_or(&self, reference: &str) -> String {
@@ -1761,7 +1760,8 @@ impl Tasks {
     }
 
     fn store(&self, entry: &Entry, place: Place, pane: Option<&str>, change: Option<Change>) -> Result<(), KmuxError> {
-        let staged = self.stage(entry, place);
+        let staged = self.stage(entry, place, pane);
+        let place = if place == Place::Shelf && pane.is_none() && self.rests_on_desk(entry) { Place::Desk } else { place };
         let mut replica = self.replica.borrow_mut();
         let saved = self.db.put_with(&entry.row(place, pane), change.as_ref(), |conn| match &staged {
             Some((birth, ops, permit)) => {
@@ -1794,6 +1794,7 @@ impl Tasks {
         self.replica.borrow_mut().set_device(if me.key.is_empty() { "this" } else { &me.key });
         self.hosting();
         self.publish_roles();
+        let placed = self.placed_on_desk();
         let mut held: Vec<(Entry, Place, Option<String>)> = self.entries.borrow().iter().map(|e| (e.clone(), Place::Shelf, e.held.clone())).collect();
         held.extend(self.running.borrow().iter().map(|r| (r.entry.clone(), r.place, Some(r.pane.clone()))));
         for (mut entry, place, pane) in held {
@@ -1811,16 +1812,18 @@ impl Tasks {
                 }
             }
         }
+        self.upgrade_desk(&placed);
     }
 
     /// The record writes that say what a task held here is now, and the permission to take if this machine has none for it yet.
-    fn stage(&self, entry: &Entry, place: Place) -> Option<(String, Vec<replica::Op>, Option<Permit>)> {
+    fn stage(&self, entry: &Entry, place: Place, pane: Option<&str>) -> Option<(String, Vec<replica::Op>, Option<Permit>)> {
         let birth = entry.birth.clone()?;
-        let mut replica = self.replica.borrow_mut();
-        if replica.me().is_empty() {
+        if self.replica.borrow().me().is_empty() {
             return None;
         }
-        let started = entry.folder.is_some() || entry.held.is_some() || place != Place::Shelf;
+        let clone = self.alone(&entry.repo);
+        let mut replica = self.replica.borrow_mut();
+        let started = entry.folder.is_some() || entry.held.is_some() || pane.is_some();
         let state = match place {
             Place::Done => "done",
             _ if started => "started",
@@ -1845,7 +1848,7 @@ impl Tasks {
             let was = known.as_ref().map_or(&Value::Null, |record| record.get(field));
             was != value && !(blank(was) && blank(value))
         };
-        let extra: Vec<(&str, Value)> = [("notes", Note::values(&entry.notes)), ("claim", opt(entry.claim.as_deref()))].into_iter().filter(|(field, value)| moved(field, value)).collect();
+        let extra: Vec<(&str, Value)> = [("notes", Note::values(&entry.notes)), ("queued", opt(entry.queued.as_deref())), ("acted", opt(entry.acted.as_deref())), ("why", opt(entry.why.as_deref())), ("clone", opt(clone.as_deref()))].into_iter().filter(|(field, value)| moved(field, value)).collect();
         ops.extend(replica.stage(&entry.id, &birth, &extra));
         Some((birth, ops, permit))
     }
@@ -1931,6 +1934,10 @@ impl Tasks {
 
     fn went_away(&self, peer: String) {
         let now = Instant::now();
+        if !self.is_offline(&peer) {
+            self.keep_heard(&peer);
+            self.live.retell.set(true);
+        }
         let (wait, since) = self.away.borrow().get(&peer).map_or((AWAY_WAIT, now), |away| ((away.wait * 2).min(AWAY_MAX), away.since));
         self.away.borrow_mut().insert(peer, Away { until: now + wait, wait, since, last: now });
     }
@@ -1955,7 +1962,9 @@ impl Tasks {
     }
 
     fn came_back(&self, peer: &str) {
-        self.away.borrow_mut().remove(peer);
+        if self.away.borrow_mut().remove(peer).is_some() {
+            self.live.retell.set(true);
+        }
     }
 
     fn sync_all(&self) {
@@ -1967,7 +1976,7 @@ impl Tasks {
                 continue;
             }
             self.syncing.borrow_mut().insert(peer.key.clone());
-            self.send_to(&peer.key, json!({ "action": "sync", "vector": vector }), Asked::Sync(peer.key.clone()));
+            self.send_to(&peer.key, json!({ "action": "sync", "vector": vector, "live": self.live_seen(&peer.key) }), Asked::Sync(peer.key.clone()));
         }
         if let Some(link) = self.cloud.borrow().clone() {
             link.report();
@@ -2003,6 +2012,7 @@ impl Tasks {
                         self.came_back(&peer);
                         self.synced.borrow_mut().insert(peer.clone(), Instant::now());
                         self.take_ops(replica::ops_of(&reply["ops"]));
+                        self.hear(&peer, reply.get("live"));
                         let ops = self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default();
                         if !ops.is_empty() {
                             self.send_to(&peer, json!({ "action": "ops", "ops": replica::ops_value(&ops) }), Asked::Ops);
@@ -2059,7 +2069,10 @@ impl Tasks {
         }
         match self.replica.borrow_mut().apply(&self.db, &ops) {
             Ok(0) => return,
-            Ok(_) => self.revised(),
+            Ok(_) => {
+                self.revised();
+                self.live.retell.set(true);
+            }
             Err(error) => return log!("kanna-daemon: couldn't save other machines' tasks in {}: {error}", db::FILE),
         }
         self.seek_workers();
@@ -2160,6 +2173,9 @@ impl Tasks {
         if !entry.on.is_empty() && !entry.on.contains(&name) {
             return refuse("not_there", format!("{task} runs on {}", entry.on.join(", ")));
         }
+        if self.on_desk(&entry) {
+            return refuse("on_desk", format!("{task} is on the Desk"));
+        }
         if self.ambiguous(task) {
             return refuse("ambiguous", format!("another machine made a task {task} too"));
         }
@@ -2216,7 +2232,10 @@ impl Tasks {
             "sync" => {
                 let replica = self.replica.borrow();
                 let ops = replica.ops_after(&self.db, &args["vector"]).map_err(|e| KmuxError::new("failed", e.to_string()))?;
-                Ok(Map::from_iter([("ops".to_string(), replica::ops_value(&ops)), ("vector".to_string(), replica.vector())]))
+                let mut reply = Map::from_iter([("ops".to_string(), replica::ops_value(&ops)), ("vector".to_string(), replica.vector())]);
+                drop(replica);
+                reply.extend(self.live_after(&args["live"]).map(|live| ("live".to_string(), live)));
+                Ok(reply)
             }
             "ops" => {
                 self.take_ops(replica::ops_of(&args["ops"]));
@@ -2267,7 +2286,7 @@ impl Tasks {
         let worktree = |e: &Entry| e.folder.clone().unwrap_or_else(|| Path::new(&e.repo).join(WORKTREES).join(&e.id).to_string_lossy().into_owned());
         let open = |e: &Entry, place: Place| kanna_log::TaskRef { id: e.id.clone(), name: e.name.clone(), place: place.as_str().into(), repo: e.repo.clone(), worktree: Some(worktree(e)), branch: None, tip: None };
         let mut refs: Vec<kanna_log::TaskRef> = self.running.borrow().iter().map(|r| open(&r.entry, r.place)).collect();
-        refs.extend(self.entries.borrow().iter().map(|e| open(e, Place::Shelf)));
+        refs.extend(self.entries.borrow().iter().map(|e| open(e, if self.on_desk(e) { Place::Desk } else { Place::Shelf })));
         let ended = self.db.ended_tips().unwrap_or_default();
         refs.extend(ended.into_iter().map(|(id, repo, name, branch, tip)| kanna_log::TaskRef { id, name, place: Place::Done.as_str().into(), repo, worktree: None, branch: Some(branch), tip: Some(tip) }));
         refs
@@ -2639,7 +2658,7 @@ impl Tasks {
         let over: Vec<(String, Status)> = self.turns.borrow().iter().filter(|(pane, _)| !(self.has_mail(pane) && self.ready.borrow().get(*pane).is_some_and(|r| r.at().is_some()))).filter(|(pane, _)| !self.setting_up.borrow().contains_key(*pane)).filter_map(|(pane, turn)| turn.ended(now).map(|why| (pane.clone(), why))).collect();
         for (pane, why) in over {
             let Some((_, entry)) = running.iter().find(|(p, _)| *p == pane) else { continue };
-            if self.picking.borrow().contains(&entry.id) {
+            if self.acting.borrow().contains_key(&entry.id) {
                 continue;
             }
             if runners(&config_files(Path::new(&entry.repo))) == 0 {
@@ -2663,7 +2682,11 @@ impl Tasks {
         if self.sync_at.get() <= now {
             self.sync_at.set(now + SYNC_EVERY);
             self.sync_all();
+            self.republish(now);
+            self.take_picked(now);
         }
+        self.follow_desk();
+        self.retell();
         let turns = self.turns.borrow().values().filter_map(Turn::due).min();
         let quits = self.quitting.borrow().values().filter(|q| !q.hung_up).flat_map(|q| [Some(q.by), q.next, q.look, q.rest.as_ref().map(|(_, at)| *at)]).flatten().min();
         let finishing = self.finishing.borrow().values().flat_map(|f| [Some(f.by), f.turn.due()]).flatten().min();
@@ -3141,7 +3164,7 @@ impl Tasks {
                 Candidate::Here(entry) => {
                     let (this, id) = (Rc::downgrade(self), entry.id.clone());
                     log!("kanna-daemon: {id} runs on the Shelf ({busy} of {total} here, {repo})");
-                    self.prepare(entry, None, Some("daemon".into()), Answer::Then(Box::new(move |result| {
+                    self.prepare(entry, false, Some("daemon".into()), Answer::Then(Box::new(move |result| {
                         if let (Err(error), Some(this)) = (result, this.upgrade()) {
                             log!("kanna-daemon: {id} couldn't run on the Shelf: {}", error.message);
                             if error.code != "conflict" {
@@ -3167,7 +3190,7 @@ impl Tasks {
                     self.adopt();
                     let Some(entry) = self.entries.borrow().iter().find(|e| e.id == task).cloned() else { continue };
                     let this = Rc::downgrade(self);
-                    self.prepare(entry, None, Some("daemon".into()), Answer::Then(Box::new(move |result| {
+                    self.prepare(entry, false, Some("daemon".into()), Answer::Then(Box::new(move |result| {
                         if let (Err(error), Some(this)) = (result, this.upgrade()) {
                             log!("kanna-daemon: {task} couldn't run on the Shelf: {}", error.message);
                             this.failed.borrow_mut().insert(task);
@@ -3186,6 +3209,8 @@ impl Tasks {
         let lost = |e: &Entry| e.stopped.is_none() && e.held.as_deref().is_some_and(|pane| core.pane(pane).is_some_and(|p| p.lost()));
         let resumed = mine.iter().filter(|e| lost(e) && e.queued.is_none() && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Resume((*e).clone())));
         let woken = mine.iter().filter(|e| !lost(e) && e.queued.is_none() && e.asked.is_none() && mail.contains(&e.id) && messages::AGENTS.contains(&program(&e.agent)) && (e.folder.is_some() || e.held.is_some()) && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && !e.held.as_deref().is_some_and(|pane| alive(core, pane) || self.ending(pane)) && self.moving_to(&e.id).is_none()).map(|e| (order(e), Candidate::Wake((*e).clone())));
+        let mine: Vec<&Entry> = mine.iter().copied().filter(|e| !self.on_desk(e)).collect();
+        let resumed = resumed.filter(|(_, c)| !matches!(c, Candidate::Resume(e) if self.on_desk(e)));
         let new = mine
             .iter()
             .filter(|e| e.folder.is_none() && e.held.is_none() && !starting.contains(&e.id) && !self.failed.borrow().contains(&e.id) && self.waits(e).is_empty() && allowed(&e.on, &machines.me.name) && !self.ambiguous(&e.id) && self.conflicted(e).is_none())
@@ -3203,6 +3228,8 @@ impl Tasks {
                 let owner = record.text("owner").unwrap_or_default();
                 let eligible = record.text("project") == Some(project.as_str())
                     && record.text("state") == Some("waiting")
+                    && record.text("clone").is_none()
+                    && !crate::desk::picked(record)
                     && !owner.is_empty()
                     && owner != replica.me()
                     && !self.is_open(&record.task)
@@ -3269,7 +3296,7 @@ impl Tasks {
                     }
                 });
             }),
-            None => self.prepare(Entry { held: None, ..entry }, None, Some("daemon".into()), Answer::Then(Box::new(move |result| {
+            None => self.prepare(Entry { held: None, ..entry }, false, Some("daemon".into()), Answer::Then(Box::new(move |result| {
                 if let Err(error) = result {
                     failed(error);
                 }
@@ -3606,7 +3633,7 @@ impl Tasks {
         let waiting = self.entries.borrow().iter().find(|e| e.id == id).map(|e| (e.clone(), Place::Shelf, e.held.clone()));
         let running = || self.running.borrow().iter().find(|r| r.entry.id == id).map(|r| (r.entry.clone(), r.place, Some(r.pane.clone())));
         let (entry, place, pane) = waiting.or_else(running).ok_or_else(|| KmuxError::new("not_found", format!("no task \"{id}\"")))?;
-        Ok(Map::from_iter([("task".to_string(), json!({ "id": entry.id, "short": self.short(&entry.id), "name": opt(entry.name.as_deref()), "place": place.as_str(), "pane": opt(pane.as_deref()) }))]))
+        Ok(Map::from_iter([("task".to_string(), json!({ "id": entry.id, "short": self.short(&entry.id), "name": opt(entry.name.as_deref()), "place": if self.on_desk(&entry) { Place::Desk } else { place }.as_str(), "pane": opt(pane.as_deref()) }))]))
     }
 
     fn events(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -4396,7 +4423,7 @@ impl Tasks {
         Ok(Map::from_iter([("task".to_string(), value)]))
     }
 
-    fn listed(&self, args: &Value, responder: Responder) {
+    fn listed(self: &Rc<Self>, args: &Value, responder: Responder) {
         let mut listed = self.list(args);
         if args.get("merged") != Some(&Value::Bool(true)) {
             return responder.reply(Ok(listed));
@@ -4410,11 +4437,17 @@ impl Tasks {
             .filter(|e| repo.is_none_or(|r| e.repo == r))
             .map(|e| (e.id.clone(), PathBuf::from(&e.repo), e.folder.as_ref().map_or_else(|| Path::new(&e.repo).join(WORKTREES).join(&e.id), PathBuf::from)))
             .collect();
-        std::thread::spawn(move || {
-            let merged: HashSet<String> = std::thread::scope(|scope| {
-                let checks: Vec<_> = worktrees.iter().map(|(id, repo, worktree)| scope.spawn(move || task_scripts::merged(repo, worktree).then(|| id.clone()))).collect();
-                checks.into_iter().filter_map(|check| check.join().ok().flatten()).collect()
+        let this = Rc::downgrade(self);
+        crate::runtime::spawn("which tasks are merged", async move {
+            let checking = worktrees.clone();
+            let look = move || std::thread::scope(|scope| {
+                let checks: Vec<_> = checking.iter().map(|(id, repo, worktree)| scope.spawn(move || task_scripts::merged(repo, worktree).then(|| id.clone()))).collect();
+                checks.into_iter().filter_map(|check| check.join().ok().flatten()).collect::<HashSet<String>>()
             });
+            let merged = crate::runtime::off_loop(look).await.unwrap_or_default();
+            if let Some(this) = this.upgrade() {
+                this.found_merged(&worktrees.into_iter().map(|(id, _, _)| id).collect(), &merged);
+            }
             for list in ["shelf", "desk"] {
                 for task in listed.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
                     let id = task["id"].as_str().unwrap_or_default().to_string();
@@ -4441,7 +4474,7 @@ impl Tasks {
         merging.sort_by_key(|v| v["queue"]["position"].as_u64().unwrap_or(u64::MAX));
         let tasks = entries
             .iter()
-            .filter(|e| repo.is_none_or(|r| e.repo == r) && e.queued.is_none())
+            .filter(|e| repo.is_none_or(|r| e.repo == r) && e.queued.is_none() && !self.on_desk(e))
             .map(|e| {
                 let mut value = self.described(e);
                 let pane = e.held.as_deref().zip(core.as_ref()).and_then(|(pane, core)| core.pane(pane).map(|p| (alive(core, pane), p)));
@@ -4452,15 +4485,16 @@ impl Tasks {
                 value
             })
             .collect();
-        let out = self
-            .running
-            .borrow()
+        let mut picked: Vec<(Entry, Option<String>)> = self.running.borrow().iter().map(|r| (r.entry.clone(), Some(r.pane.clone()))).collect();
+        picked.extend(entries.iter().filter(|e| self.on_desk(e)).map(|e| (e.clone(), e.held.clone())));
+        picked.sort_by_key(|(e, _)| order(e));
+        let out = picked
             .iter()
-            .filter(|r| repo.is_none_or(|repo| r.entry.repo == repo))
-            .map(|r| {
-                let mut value = json!({ "id": r.entry.id, "short": self.short(&r.entry.id), "pane": r.pane, "repo": r.entry.repo, "replied": replied.contains(&r.entry.id), "branch": opt(r.entry.folder.as_deref().and_then(branch_of).as_deref()) });
-                self.stack_fields(&r.entry, &mut value);
-                value["run"] = opt(self.run_stage(&r.entry.id).as_deref());
+            .filter(|(e, _)| repo.is_none_or(|repo| e.repo == repo))
+            .map(|(e, pane)| {
+                let mut value = json!({ "id": e.id, "short": self.short(&e.id), "pane": opt(pane.as_deref()), "repo": e.repo, "replied": replied.contains(&e.id), "branch": opt(e.folder.as_deref().and_then(branch_of).as_deref()) });
+                self.stack_fields(e, &mut value);
+                value["run"] = opt(self.run_stage(&e.id).as_deref());
                 value
             })
             .collect();
@@ -4475,38 +4509,15 @@ impl Tasks {
                 self.script_said(&r.entry, Some(&r.pane), running).map(|said| (r.pane.clone(), json!(said)))
             })
             .collect();
-        let project = repo.and_then(identity);
+        let projects = self.projects(repo);
         let machines = self.machines();
         let replica = self.replica.borrow();
-        let mut records: Vec<&replica::Record> = replica
-            .records()
-            .filter(|r| self.runs_elsewhere(r))
-            .filter(|r| repo.is_none() || (project.is_some() && r.text("project") == project.as_deref()))
-            .collect();
-        records.sort_by_key(|r| r.born());
-        let row = |r: &replica::Record| {
-            let mut value = r.to_value();
-            value["id"] = json!(r.task);
-            value["machine"] = json!(machines.name_of(r.text("owner").unwrap_or_default()));
-            value["madeAt"] = num(r.born().ms as f64 / 1000.0);
-            value
-        };
-        let (mine, others): (Vec<&replica::Record>, Vec<&replica::Record>) = records.into_iter().partition(|r| r.text("claim") == Some(machines.me.name.as_str()));
-        let elsewhere = others.into_iter().map(row).collect();
-        let claimed = mine
-            .into_iter()
-            .map(|r| {
-                let mut value = row(r);
-                value["leftAt"] = r.since("claim").map_or(Value::Null, |at| num((at.ms / 1000) as f64));
-                value
-            })
-            .collect();
         let twice: Map = replica
             .records()
             .filter(|r| r.runs().len() > 1 && r.text("state") != Some("done"))
             .map(|r| (r.task.clone(), json!(r.runs().into_iter().map(|device| machines.name_of(device)).collect::<Vec<_>>())))
             .collect();
-        let mut reply = Map::from_iter([("shelf".to_string(), Value::Array(tasks)), ("desk".to_string(), Value::Array(out)), ("script".to_string(), Value::Object(scripts)), ("agent".to_string(), json!(agent)), ("elsewhere".to_string(), Value::Array(elsewhere)), ("claimed".to_string(), Value::Array(claimed)), ("twice".to_string(), Value::Object(twice)), ("merging".to_string(), Value::Array(merging))]);
+        let mut reply = Map::from_iter([("shelf".to_string(), Value::Array(tasks)), ("desk".to_string(), Value::Array(out)), ("script".to_string(), Value::Object(scripts)), ("agent".to_string(), json!(agent)), ("projects".to_string(), Value::Array(projects)), ("machines".to_string(), json!(machines.peers.len() + 1)), ("twice".to_string(), Value::Object(twice)), ("merging".to_string(), Value::Array(merging))]);
         if args.get("done").and_then(Value::as_bool) == Some(true) {
             let done = self.db.done_tasks().unwrap_or_else(|error| {
                 eprintln!("kanna-daemon: can't read the done tasks in {}: {error}", db::FILE);
@@ -4988,42 +4999,6 @@ impl Tasks {
         });
     }
 
-    fn pick(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let Some(id) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
-        let app = string(args, "desk").map(|desk| self.app_of(desk)).or_else(|| string(args, "app").map(String::from)).unwrap_or_else(|| self.claimant.borrow().clone());
-        let Some(entry) = self.entries.borrow().iter().find(|e| e.id == id).cloned() else {
-            let on_desk = self.running.borrow().iter().find(|r| r.entry.id == id && r.place == Place::Desk).map(|r| (r.pane.clone(), r.entry.clone()));
-            let Some((pane, entry)) = on_desk else { return responder.reply(Err(not_found(id))) };
-            let desk = self.desk_of(&app);
-            if entry.claim.as_deref() == Some(desk.as_str()) {
-                return responder.reply(Ok(Self::reply_out(&entry.id, &pane, entry.folder.as_deref(), Some(&app))));
-            }
-            let mut args = args.clone();
-            args["desk"] = json!(desk);
-            return self.hold(pane, entry, Place::Desk, who(&args).map(String::from), false, move |this, held| match held {
-                Ok(_) => this.pick(&args, responder),
-                Err(error) => responder.reply(Err(error)),
-            });
-        };
-        if self.is_starting(&entry.id) {
-            let args = args.clone();
-            return self.once_started.borrow_mut().entry(entry.id).or_default().push(Box::new(move |this| this.pick(&args, responder)));
-        }
-        if let Err(error) = self.startable(&entry) {
-            return responder.reply(Err(error));
-        }
-        let freed = string(args, "room").map(String::from);
-        let (this, id) = (Rc::downgrade(self), entry.id.clone());
-        self.picking.borrow_mut().insert(id.clone());
-        let answer = Answer::Then(Box::new(move |result| {
-            if let Some(this) = this.upgrade() {
-                this.picking.borrow_mut().remove(&id);
-            }
-            responder.reply(result)
-        }));
-        self.room(entry, app, who(args).map(String::from), freed, answer);
-    }
-
     fn start(self: &Rc<Self>, args: &Value, responder: Responder) {
         let Some(core) = self.core.upgrade() else { return responder.reply(Err(gone())) };
         let Some(reference) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
@@ -5035,6 +5010,9 @@ impl Tasks {
             }
             if let Err(error) = self.startable(&entry) {
                 return responder.reply(Err(error));
+            }
+            if self.on_desk(&entry) {
+                return self.prepare(entry, true, by, Answer::To(responder));
             }
             let id = entry.id.clone();
             let this = Rc::downgrade(self);
@@ -5049,7 +5027,7 @@ impl Tasks {
                         responder.reply(result.map(|pane| started_here(&id, &pane, Place::Shelf.as_str())))
                     })
                 }),
-                None => self.prepare(Entry { held: None, ..entry }, None, by, Answer::To(responder)),
+                None => self.prepare(Entry { held: None, ..entry }, false, by, Answer::To(responder)),
             };
         }
         let this = Rc::downgrade(self);
@@ -5521,7 +5499,8 @@ impl Tasks {
         };
         let Some(pane) = pane else {
             task_scripts::forget_setup(&folder);
-            return self.prepare(Entry { held: None, ..entry }, None, who(args).map(String::from), Answer::To(responder));
+            let desk = self.on_desk(&entry);
+            return self.prepare(Entry { held: None, ..entry }, desk, who(args).map(String::from), Answer::To(responder));
         };
         task_scripts::forget_setup(&folder);
         let Some(command) = task.setup_command(&setup, scripts.timeout, Some(&then)) else { return responder.reply(Err(bad(format!("{} isn't a worktree", folder.display())))) };
@@ -5546,34 +5525,13 @@ impl Tasks {
         });
     }
 
-    fn room(self: &Rc<Self>, entry: Entry, app: String, by: Option<String>, freed: Option<String>, responder: Answer) {
-        let Some(core) = self.core.upgrade() else { return responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))) };
-        let this = Rc::downgrade(self);
-        let weak = self.core.clone();
-        core.handle(json!({ "cmd": "task", "args": { "action": "list", "app": app } }), move |reply| {
-            let Some(this) = this.upgrade() else { return };
-            if let Some(error) = failed(&reply) {
-                return responder.reply(Err(error));
-            }
-            let here = project(Some(&entry.repo));
-            let running = weak.upgrade().map_or(0, |core| {
-                let ids: Vec<String> = reply.get("tasks").and_then(Value::as_array).map_or(vec![], |l| l.iter().filter_map(|t| string(t, "id").map(String::from)).collect());
-                core.with_panes(|panes| ids.iter().filter_map(|id| panes.get(id)).filter(|p| project(p.cwd.as_deref()) == here).count())
-            });
-            if running + this.claims_elsewhere(&entry, &app, freed.as_deref()) >= TASKS_PER_PROJECT {
-                return responder.reply(Err(KmuxError::new("task_limit", format!("{} has {TASKS_PER_PROJECT} tasks on the Desk: move one to the Shelf with `kanna task shelve TASK` first", entry.repo))));
-            }
-            this.prepare(entry, Some(app), by, responder);
-        });
-    }
-
-    fn prepare(self: &Rc<Self>, mut entry: Entry, app: Option<String>, by: Option<String>, responder: Answer) {
-        if let (Some(pane), Some(app)) = (entry.held.clone(), app.clone()) {
-            return self.release(pane, entry, app, by, responder);
+    fn prepare(self: &Rc<Self>, mut entry: Entry, desk: bool, by: Option<String>, responder: Answer) {
+        if let Some(pane) = entry.held.clone().filter(|_| desk) {
+            return self.release(pane, entry, by, responder);
         }
         if let Some(folder) = entry.folder.clone() {
             if Path::new(&folder).is_dir() {
-                return self.resumed(entry, move |this, entry| this.launch(Starting { entry, app, by, responder }, folder, None));
+                return self.resumed(entry, move |this, entry| this.launch(Starting { entry, desk, by, responder }, folder, None));
             }
             (entry.folder, entry.session) = (None, None);
         }
@@ -5601,7 +5559,7 @@ impl Tasks {
             false => entry.id.clone(),
         };
         let (repo, this, bases) = (PathBuf::from(&entry.repo), Rc::downgrade(self), self.stack_of(&entry));
-        self.pending.borrow_mut().insert(token, Starting { entry, app, by, responder });
+        self.pending.borrow_mut().insert(token, Starting { entry, desk, by, responder });
         crate::runtime::spawn("a task's worktree", async move {
             let result = crate::runtime::off_loop(move || stacks::make(&repo, &name, bases)).await.unwrap_or_else(|| Err("making it stopped before it was done".to_string()));
             if let Some(this) = this.upgrade() {
@@ -5643,27 +5601,7 @@ impl Tasks {
         running.push(Running { pane: pane.to_string(), entry, place });
     }
 
-    /// Move to Shelf: takes a running task off its Desk and puts it back on its repo's Shelf,
-    /// its agent and tabs still running, so starting it again brings them back as they are.
-    fn shelve(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let Some(core) = self.core.upgrade() else { return responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))) };
-        let Some(reference) = string(args, "task") else { return responder.reply(Err(bad("say which running task"))) };
-        let Some(pane) = core.pane(&self.pane_or(reference)) else { return responder.reply(Err(KmuxError::new("not_found", format!("no running task \"{reference}\"")))) };
-        let recorded = self.running.borrow().iter().find(|r| r.pane == pane.id).map(|r| (r.entry.clone(), r.place));
-        let Some((entry, from)) = recorded else { return responder.reply(Err(KmuxError::new("not_found", format!("no running task \"{reference}\"")))) };
-        let by = who(args).map(String::from);
-        let id = pane.id.clone();
-        self.hold(id.clone(), entry, from, by, true, move |this, held| {
-            let value = match held {
-                Ok(entry) => entry.to_value(),
-                Err(error) => return responder.reply(Err(error)),
-            };
-            let running = this.core.upgrade().is_some_and(|core| alive(&core, &id));
-            responder.reply(Ok(Map::from_iter([("task".to_string(), value), ("pane".to_string(), json!(id)), ("running".to_string(), json!(running))])));
-        });
-    }
-
-    fn hold(self: &Rc<Self>, id: String, entry: Entry, from: Place, by: Option<String>, tell: bool, then: impl FnOnce(&Rc<Self>, Result<Entry, KmuxError>) + 'static) {
+    fn hold(self: &Rc<Self>, id: String, entry: Entry, from: Place, by: Option<String>, then: impl FnOnce(&Rc<Self>, Result<Entry, KmuxError>) + 'static) {
         let Some(core) = self.core.upgrade() else { return };
         let this = Rc::downgrade(self);
         core.handle(json!({ "cmd": "task", "args": { "action": "hold", "task": id } }), move |reply| {
@@ -5672,12 +5610,10 @@ impl Tasks {
                 return then(&this, Err(error));
             }
             this.running.borrow_mut().retain(|r| r.pane != id);
-            let entry = Entry { held: Some(id.clone()), claim: None, ..entry };
+            let acted = this.acting_on(&entry.id).unwrap_or_else(|| entry.acted.clone());
+            let entry = Entry { held: Some(id.clone()), acted, why: None, ..entry };
             let change = Change { from: Some(from), to: Some(Place::Shelf), ..Change::new("shelved") }.by(by.as_deref());
             let saved = this.store(&entry, Place::Shelf, Some(&id), Some(change));
-            if tell {
-                this.tell_planner(&entry, What::Shelved, by.as_deref());
-            }
             insert_in_order(&mut this.entries.borrow_mut(), entry.clone());
             this.changed();
             then(&this, saved.map(|_| entry));
@@ -5686,7 +5622,7 @@ impl Tasks {
 
     fn launch(self: &Rc<Self>, starting: Starting, folder: String, branch: Option<String>) {
         let Some(core) = self.core.upgrade() else { return starting.responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))) };
-        let Starting { entry, app, by, responder } = starting;
+        let Starting { entry, desk, by, responder } = starting;
         self.launching.borrow_mut().insert(entry.id.clone());
         let name = entry.name.clone().filter(|n| core.pane(n).is_none());
         let session = (agent(&entry.agent).is_some_and(|a| a.named.is_some()) && entry.session.is_none()).then(uuid).and_then(Result::ok);
@@ -5697,7 +5633,7 @@ impl Tasks {
         if let Some(name) = &name {
             args["name"] = json!(name);
         }
-        if app.is_none() {
+        if !desk {
             args["shelf"] = json!(true);
         }
         let this = Rc::downgrade(self);
@@ -5727,10 +5663,10 @@ impl Tasks {
             if let Some(now) = renamed {
                 ran.name = now;
             }
-            let out = Self::reply_out(&ran.id, &pane, Some(&folder), app.as_deref());
-            let published = match &app {
-                Some(app) => this.started(&pane, ran, app, by.as_deref()),
-                None => this.running_here(&pane, ran, turn, by.as_deref()),
+            let out = Self::reply_out(&ran.id, &pane, Some(&folder), desk);
+            let published = match desk {
+                true => this.started(&pane, ran, by.as_deref()),
+                false => this.running_here(&pane, ran, turn, by.as_deref()),
             };
             this.with_branch(published.map(|_| out), &folder, branch, responder);
         });
@@ -5738,7 +5674,7 @@ impl Tasks {
 
     /// Brings a task held on the Shelf back to the Desk, its agent and tabs as they were, or starts it again
     /// in its worktree when its agent's pane is gone.
-    fn release(self: &Rc<Self>, pane: String, entry: Entry, app: String, by: Option<String>, responder: Answer) {
+    fn release(self: &Rc<Self>, pane: String, entry: Entry, by: Option<String>, responder: Answer) {
         let Some(core) = self.core.upgrade() else { return responder.reply(Err(KmuxError::new("app_gone", "the daemon is stopping"))) };
         let this = Rc::downgrade(self);
         let weak = self.core.clone();
@@ -5748,7 +5684,7 @@ impl Tasks {
                 if weak.upgrade().is_some_and(|core| core.pane(&pane).is_some()) {
                     return responder.reply(Err(error));
                 }
-                return this.prepare(Entry { held: None, ..entry }, Some(app), by, responder);
+                return this.prepare(Entry { held: None, ..entry }, true, by, responder);
             }
             let entry = Entry { held: None, ..entry };
             let folder = entry.folder.clone().unwrap_or_default();
@@ -5756,8 +5692,8 @@ impl Tasks {
             let quitting = live && this.quitting_now(&pane);
             if quitting {
                 let id = entry.id.clone();
-                let picked = this.started(&pane, entry, &app, by.as_deref()).map(|_| app.clone());
-                log!("kanna-daemon: {id} is on {app}'s Desk while its agent quits, so it starts again once it has");
+                let picked = this.started(&pane, entry, by.as_deref());
+                log!("kanna-daemon: {id} is on the Desk while its agent quits, so it starts again once it has");
                 let again = Rc::downgrade(&this);
                 return this.after_quit(&pane.clone(), move |session| {
                     let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
@@ -5772,12 +5708,12 @@ impl Tasks {
             let place = move |this: &Rc<Tasks>, entry: Entry| {
                 let command = (!live).then(|| this.again(&entry));
                 let id = entry.id.clone();
-                let picked = this.started(&pane, entry, &app, by.as_deref());
+                let picked = this.started(&pane, entry, by.as_deref());
                 let Some(command) = command else {
-                    return this.with_branch(picked.map(|_| Self::reply_out(&id, &pane, Some(&folder), Some(&app))), &folder, None, responder);
+                    return this.with_branch(picked.map(|_| Self::reply_out(&id, &pane, Some(&folder), true)), &folder, None, responder);
                 };
-                log!("kanna-daemon: {id} is on {app}'s Desk, and its agent and tabs start");
-                this.start_on_desk(pane, id, folder, picked.map(|_| app), command, responder);
+                log!("kanna-daemon: {id} is on the Desk, and its agent and tabs start");
+                this.start_on_desk(pane, id, folder, picked, command, responder);
             };
             match live {
                 true => place(&this, entry),
@@ -5800,7 +5736,7 @@ impl Tasks {
         then(None)
     }
 
-    fn start_on_desk(self: &Rc<Self>, pane: String, id: String, folder: String, picked: Result<String, KmuxError>, command: String, responder: Answer) {
+    fn start_on_desk(self: &Rc<Self>, pane: String, id: String, folder: String, picked: Result<(), KmuxError>, command: String, responder: Answer) {
         let again = Rc::downgrade(self);
         self.after_this_turn(move || {
             let Some(this) = again.upgrade() else { return responder.reply(Err(gone())) };
@@ -5811,18 +5747,15 @@ impl Tasks {
                     Ok(_) => log!("kanna-daemon: {id}'s agent and tabs started"),
                     Err(error) => log!("kanna-daemon: {id} is on the Desk, but its agent didn't start: {}", error.message),
                 }
-                let out = picked.and_then(|app| result.map(|pane| Self::reply_out(&id, &pane, Some(&folder), Some(&app))));
+                let out = picked.and_then(|_| result.map(|pane| Self::reply_out(&id, &pane, Some(&folder), true)));
                 this.with_branch(out, &folder, None, responder);
             });
         });
     }
 
-    fn reply_out(id: &str, pane: &str, folder: Option<&str>, app: Option<&str>) -> Map {
+    fn reply_out(id: &str, pane: &str, folder: Option<&str>, desk: bool) -> Map {
         let mut out = Map::from_iter([("task".to_string(), json!(id)), ("pane".to_string(), json!(pane)), ("folder".to_string(), json!(folder))]);
-        match app {
-            Some(app) => out.insert("app".to_string(), json!(app)),
-            None => out.insert("place".to_string(), json!(Place::Shelf.as_str())),
-        };
+        out.insert("place".to_string(), json!(if desk { Place::Desk } else { Place::Shelf }.as_str()));
         out
     }
 
@@ -5864,12 +5797,16 @@ impl Tasks {
         saved
     }
 
-    fn started(&self, pane: &str, ran: Entry, app: &str, by: Option<&str>) -> Result<(), KmuxError> {
+    fn started(&self, pane: &str, ran: Entry, by: Option<&str>) -> Result<(), KmuxError> {
         self.take(&ran.id);
         self.turns.borrow_mut().remove(pane);
-        let ran = Entry { stopped: None, claim: Some(self.desk_of(app)), ..ran };
-        let saved = self.store(&ran, Place::Desk, Some(pane), Some(Change::new("picked").moved(Place::Shelf, Place::Desk).by(by).with("app", json!(app))));
-        self.tell_planner(&ran, What::Picked, by);
+        let acted = self.acting_on(&ran.id).unwrap_or_else(|| ran.acted.clone());
+        let change = match self.db.task(&ran.id).ok().flatten().is_some_and(|row| row.place == Place::Desk) {
+            true => Change::new("started"),
+            false => Change::new("picked").moved(Place::Shelf, Place::Desk),
+        };
+        let ran = Entry { stopped: None, acted, why: None, ..ran };
+        let saved = self.store(&ran, Place::Desk, Some(pane), Some(change.by(by)));
         self.record(pane, ran, Place::Desk);
         self.changed();
         saved
@@ -5878,6 +5815,10 @@ impl Tasks {
 
 impl Tasks {
     fn alter(&self, id: &str, change: Change, edit: impl Fn(&mut Entry)) -> Option<Entry> {
+        self.amend(id, Some(change), edit)
+    }
+
+    fn amend(&self, id: &str, change: Option<Change>, edit: impl Fn(&mut Entry)) -> Option<Entry> {
         let shelf = self.entries.borrow_mut().iter_mut().find(|e| e.id == id).map(|e| {
             edit(e);
             (e.clone(), Place::Shelf, e.held.clone())
@@ -5889,7 +5830,7 @@ impl Tasks {
             })
         });
         let (entry, place, pane) = found?;
-        let _ = self.store(&entry, place, pane.as_deref(), Some(change));
+        let _ = self.store(&entry, place, pane.as_deref(), change);
         Some(entry)
     }
 
@@ -7141,7 +7082,7 @@ esac"#, protocol.display()));
 
     #[test]
     fn entries_round_trip_through_the_db() {
-        let entry = Entry { asked: Some(Ask { kind: "question".into(), what: Some("Which?".into()) }), notes: vec![], claim: None, id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
+        let entry = Entry { asked: Some(Ask { kind: "question".into(), what: Some("Which?".into()) }), notes: vec![], acted: Some("9.0.k".into()), why: Some("no clone".into()), id: "task-0000c0de".into(), name: Some("Fix it".into()), message: None, repo: "/r".into(), by: Some("p2".into()), made_at: 5.0, agent: "codex".into(), folder: Some("/r/.kanna-worktrees/task-0000c0de".into()), session: Some("s".into()), held: Some("p3".into()), after: vec!["task-00000002".into()], stopped: Some("needs-you".into()), workspace: None, claimed: Some(Mark { head: "abc".into(), branch: "fix-it".into(), at: 7.0, queue: Some("queue-1".into()) }), bases: vec![Base { id: "task-00000002".into(), branch: "b".into(), head: "def".into() }], stale: vec!["task-00000002".into()], conflict: Some(Conflict { heads: vec!["def".into()], why: "x".into() }), birth: Some("5000.0.k".into()), on: vec!["vm".into()], hears: Hears::default(), sent: vec![Sent { event: "main-conflicts".into(), message: 3, about: Some("b a".into()), at: 8.0 }], queued: Some("queue-1".into()), merge_failed: Some(json!({ "why": "test failed" })) };
         assert_eq!(Entry::from_row(&entry.row(Place::Shelf, Some("p3"))), entry);
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).held, None, "a task on the Shelf isn't held");
         assert_eq!(Entry::from_row(&entry.row(Place::Desk, Some("p3"))).stopped, None, "nor stopped by the Shelf");
@@ -8691,7 +8632,7 @@ esac"#, protocol.display()));
         assert!(tasks.startable(&entry(&z)).is_ok(), "both blockers are ready");
         let result = Rc::new(RefCell::new(None));
         let seen = result.clone();
-        tasks.pending.borrow_mut().insert(1, Starting { entry: entry(&z), app: None, by: None, responder: Answer::Then(Box::new(move |r| *seen.borrow_mut() = Some(r))) });
+        tasks.pending.borrow_mut().insert(1, Starting { entry: entry(&z), desk: false, by: None, responder: Answer::Then(Box::new(move |r| *seen.borrow_mut() = Some(r))) });
         let bases = tasks.stack_of(&entry(&z));
         tasks.worktree_made(1, stacks::make(&state, &z, bases));
         assert_eq!(result.borrow_mut().take().unwrap().unwrap_err().code, "conflict");
@@ -9808,7 +9749,7 @@ esac"#, protocol.display()));
             std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(answer["pane"], agent.as_str());
-        assert_eq!(answer["app"], MAC_APP);
+        assert_eq!((&answer["place"], &answer["starts"]), (&json!("desk"), &json!(false)));
         assert!(answer.contains_key("branch"));
     }
 }

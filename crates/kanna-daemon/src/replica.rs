@@ -94,10 +94,6 @@ impl Record {
         self.fields.iter().filter(|(_, (_, value))| !value.is_null()).filter_map(|(field, _)| field.strip_prefix(prefix)).collect()
     }
 
-    pub fn since(&self, field: &str) -> Option<&Hlc> {
-        self.fields.get(field).map(|(at, _)| at)
-    }
-
     pub fn born(&self) -> Hlc {
         Hlc::parse(&self.birth).unwrap_or(Hlc { ms: 0, n: 0, device: self.birth.clone() })
     }
@@ -271,6 +267,10 @@ impl Replica {
         let current = self.record(task, birth).cloned().unwrap_or_default();
         let changed: Vec<(&str, Value)> = fields.iter().filter(|(field, value)| current.fields.get(*field).is_none_or(|(_, v)| v != value)).cloned().collect();
         changed.into_iter().map(|(field, value)| Op { at: self.tick(), task: task.to_string(), birth: birth.to_string(), field: field.to_string(), value }).collect()
+    }
+
+    pub fn restate(&mut self, task: &str, birth: &str, field: &str, value: Value) -> Op {
+        Op { at: self.tick(), task: task.to_string(), birth: birth.to_string(), field: field.to_string(), value }
     }
 
     pub fn commit(&mut self, conn: &Connection, ops: &[Op]) -> rusqlite::Result<usize> {

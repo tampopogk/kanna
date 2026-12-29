@@ -430,7 +430,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func claimed(_ workspace: JSON, as place: String) -> Bool {
-        workspace["where"]?[place]?.string == claimName(workspace["machine"]?.string)
+        place == "desk" ? workspace["where"]?.string == place : workspace["where"]?[place]?.string == claimName(workspace["machine"]?.string)
     }
 
     var windows: [JSON] {
@@ -611,7 +611,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         var args = args
-        if machine != nil, cmd == "tasks", ["pick", "plan"].contains(args["action"]?.string), args["app"] == nil {
+        if machine != nil, cmd == "tasks", args["action"]?.string == "plan", args["app"] == nil {
             args["app"] = .string(claimName(machine))
         }
         link.request(cmd, args, reply: reply, sent: sent)
