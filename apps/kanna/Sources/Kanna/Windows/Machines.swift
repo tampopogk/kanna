@@ -102,9 +102,8 @@ extension AppController {
     }
 
     func staleText(_ id: String?) -> String? {
-        guard let machine = id.flatMap(MachineIDs.machine(of:)), offline(machine) else { return nil }
-        let since = lastSeen[machine].map { " \(DeskTask.ago($0.timeIntervalSince1970))" } ?? ""
-        return "Last received\(since) · input is unavailable · reconnecting"
+        guard let id, let machine = MachineIDs.machine(of: id) else { return nil }
+        return offlineText(machine, since: deskEntry(of: id)?.awaySince)
     }
 
     func seen(_ machine: String?) {
