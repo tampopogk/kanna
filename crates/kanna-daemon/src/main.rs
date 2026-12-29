@@ -79,6 +79,7 @@ mod terminals;
 mod traffic;
 mod transfer;
 mod toasts;
+mod viewers;
 mod wire;
 
 use app_link::{AppLink, Outbox, APP_ASK, APP_PREFIX, HELLO};
