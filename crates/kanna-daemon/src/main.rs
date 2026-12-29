@@ -21,6 +21,7 @@ mod ios_apps;
 mod tasks;
 mod db;
 mod exits;
+mod desk;
 mod desk_news;
 mod host;
 mod keeper;

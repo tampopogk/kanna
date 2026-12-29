@@ -8,7 +8,7 @@ const DONE_LATELY: usize = 5;
 
 const WORDS_AGAIN: [Duration; 2] = [Duration::ZERO, Duration::from_secs(2)];
 
-const PROJECT: &str = "project:";
+pub const PROJECT: &str = "project:";
 
 const PROJECT_BIRTH: &str = "project";
 

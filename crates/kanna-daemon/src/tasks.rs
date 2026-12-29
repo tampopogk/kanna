@@ -40,7 +40,7 @@ pub use workers::{Offer, Placed};
 use holding::{Contended, Holding, YIELDED};
 
 pub use instance::MoveHooks;
-pub use phone::{Note, ProjectRecord};
+pub use phone::{Note, ProjectRecord, PROJECT};
 
 pub const WORKTREES: &str = ".kanna-worktrees";
 
