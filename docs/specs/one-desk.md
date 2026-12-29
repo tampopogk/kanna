@@ -1,6 +1,6 @@
 # One Desk
 
-**Status:** proposed, for the user's review; nothing built · **Mockup:** [`references/mockups/one-desk.html`](../../references/mockups/one-desk.html) (two Macs that work: move tasks on either, cut the link, join it again) · **Builds on:** [tasks across machines](machine-tasks.md), [one link per machine](machine-links.md), [remote workspaces](remote-workspaces.md), [pane sizes](pane-sizes.md), [planner move](planner-move.md) · **Changes:** [each app's Desks](app-desk.md), [Desk](desk.md), [Desk view](desk-view.md), [Desks across machines](machines-app.md), [Desk news](desk-news.md), [phone Shelf](mobile-shelf.md) · **Beside:** one merge queue per project (`merge-queue-machines.md`, on the branch `merge-queue-one-machine`)
+**Status:** approved by the user (29 Dec 2026), not built yet · **Mockup:** [`references/mockups/one-desk.html`](../../references/mockups/one-desk.html) (two Macs that work: move tasks on either, cut the link, join it again) · **Builds on:** [tasks across machines](machine-tasks.md), [one link per machine](machine-links.md), [remote workspaces](remote-workspaces.md), [pane sizes](pane-sizes.md), [planner move](planner-move.md) · **Changes:** [each app's Desks](app-desk.md), [Desk](desk.md), [Desk view](desk-view.md), [Desks across machines](machines-app.md), [Desk news](desk-news.md), [phone Shelf](mobile-shelf.md) · **Beside:** one merge queue per project (`merge-queue-machines.md`, on the branch `merge-queue-one-machine`)
 
 A project has **one Desk**, shared by all your machines: those signed in to your Kanna Cloud account and those you paired. It is one list, the same on every machine, and each row says which machine runs the task. Any machine can open any row.
 
@@ -10,7 +10,7 @@ A project has **one Desk**, shared by all your machines: those signed in to your
 
 ## Contents
 
-1. [Decisions to review](#1-decisions-to-review)
+1. [Decisions](#1-decisions)
 2. [What is shared, and what is each Mac's](#2-what-is-shared-and-what-is-each-macs)
 3. [Pick, shelve and the limit](#3-pick-shelve-and-the-limit)
 4. [Opening a task that runs elsewhere](#4-opening-a-task-that-runs-elsewhere)
@@ -22,9 +22,9 @@ A project has **one Desk**, shared by all your machines: those signed in to your
 10. [Tests](#10-tests)
 11. [Rejected](#11-rejected)
 
-## 1. Decisions to review
+## 1. Decisions
 
-| | Proposed | The other choice |
+| | Decided | The other choice |
 |---|---|---|
 | **The limit** | 3 per project, all machines together. It protects your attention, and a second Mac doesn't add any | 3 per machine added up, so 6 with two Macs |
 | **Where a picked task runs** | where it already is; a pick never moves the work | a task that hasn't started starts on the Mac you picked it from |
