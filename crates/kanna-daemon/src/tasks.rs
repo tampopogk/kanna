@@ -1012,7 +1012,17 @@ struct Starting {
 struct Hearing {
     launched: bool,
     ended: Option<Result<(), String>>,
+    reachable: bool,
+    by: Option<Instant>,
 }
+
+enum Door {
+    Open,
+    Coming,
+    Never,
+}
+
+const DOOR_EVERY: Duration = Duration::from_millis(500);
 
 type HearMain = Rc<dyn Fn(String, Option<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>>;
 
@@ -1185,6 +1195,7 @@ pub struct Tasks {
     pub queue_hook: RefCell<Option<Rc<dyn Fn(&str, &Value) -> Result<Map, KmuxError>>>>,
     pub hear_main: RefCell<Option<HearMain>>,
     hearing: RefCell<HashMap<String, Hearing>>,
+    door_at: Cell<Option<Instant>>,
     told_main: RefCell<HashMap<String, String>>,
     landed_there: RefCell<HashMap<String, tokio::sync::oneshot::Receiver<()>>>,
     cancels: RefCell<HashMap<String, String>>,
@@ -1404,6 +1415,7 @@ impl Tasks {
             queue_hook: RefCell::default(),
             hear_main: RefCell::default(),
             hearing: RefCell::default(),
+            door_at: Cell::default(),
             told_main: RefCell::default(),
             landed_there: RefCell::default(),
             cancels: RefCell::default(),
@@ -2588,6 +2600,7 @@ impl Tasks {
         let now = Instant::now();
         let core = self.core.upgrade()?;
         self.hear_again(&core);
+        let doors = self.say_heard(now);
         let running = self.running_on_shelf(&core);
         self.waiting_on_you.borrow_mut().retain(|pane, _| running.iter().any(|(p, _)| p == pane));
         {
@@ -2698,7 +2711,7 @@ impl Tasks {
         let workers = self.tick_workers();
         let planners = self.tick_planner_moves(now);
         let asks = self.next_ask(now);
-        [turns, quits, finishing, setups, self.fill_at.get(), events, mail, news, workers, planners, asks, Some(self.sync_at.get())].into_iter().flatten().min()
+        [turns, quits, finishing, setups, doors, self.fill_at.get(), events, mail, news, workers, planners, asks, Some(self.sync_at.get())].into_iter().flatten().min()
     }
 
     fn look_for_background(&self, now: Instant) {
@@ -5676,16 +5689,11 @@ impl Tasks {
             if let Err(why) = &ended {
                 log!("kanna-daemon: {id} starts from main as last heard: {why}");
             }
-            let launched = match this.hearing.borrow_mut().get_mut(&id) {
-                Some(hearing) => {
-                    hearing.ended = Some(ended);
-                    hearing.launched
-                }
-                None => false,
-            };
-            if launched {
-                this.say_main(&id);
+            if let Some(hearing) = this.hearing.borrow_mut().get_mut(&id) {
+                hearing.ended = Some(ended);
             }
+            this.door_at.set(None);
+            this.say_heard(Instant::now());
         });
     }
 
@@ -5710,13 +5718,59 @@ impl Tasks {
     }
 
     fn launched(self: &Rc<Self>, id: &str) {
-        let ended = self.hearing.borrow_mut().get_mut(id).is_some_and(|hearing| {
+        if let Some(hearing) = self.hearing.borrow_mut().get_mut(id) {
             hearing.launched = true;
-            hearing.ended.is_some()
-        });
-        if ended {
-            self.say_main(id);
         }
+        self.door_at.set(None);
+        self.say_heard(Instant::now());
+    }
+
+    fn door(&self, id: &str, now: Instant) -> Door {
+        let Some(core) = self.core.upgrade() else { return Door::Coming };
+        let desk = self.running.borrow().iter().find(|r| r.entry.id == id).map(|r| r.pane.clone());
+        let Some(pane) = desk.or_else(|| self.known(id).and_then(|e| e.held)).filter(|pane| alive(&core, pane)) else { return Door::Never };
+        if self.setting_up.borrow().contains_key(&pane) {
+            return Door::Coming;
+        }
+        if let Some(channel) = self.channel(&pane) {
+            return match self.undeliverable(&channel) {
+                None => Door::Open,
+                Some(_) if self.coming_up(&pane, &channel).is_some() => Door::Coming,
+                Some(_) => Door::Never,
+            };
+        }
+        let mut hearing = self.hearing.borrow_mut();
+        let by = hearing.get_mut(id).map_or(now, |hearing| *hearing.by.get_or_insert(now + messages::GRACE));
+        if by > now { Door::Coming } else { Door::Never }
+    }
+
+    fn say_heard(self: &Rc<Self>, now: Instant) -> Option<Instant> {
+        if let Some(at) = self.door_at.get().filter(|at| *at > now) {
+            return Some(at);
+        }
+        self.door_at.set(None);
+        let launched: Vec<(String, bool)> = self.hearing.borrow().iter().filter(|(_, h)| h.launched).map(|(id, h)| (id.clone(), h.reachable)).collect();
+        for (id, was) in launched {
+            let door = if was { Door::Open } else { self.door(&id, now) };
+            let ended = self.hearing.borrow().get(&id).is_some_and(|h| h.ended.is_some());
+            match door {
+                Door::Open => {
+                    if let Some(hearing) = self.hearing.borrow_mut().get_mut(&id) {
+                        hearing.reachable = true;
+                    }
+                    if ended {
+                        self.say_main(&id);
+                    }
+                }
+                Door::Never if ended => {
+                    log!("kanna-daemon: {id}'s agent takes no messages, so it isn't told that fetching main ended");
+                    self.hearing.borrow_mut().remove(&id);
+                    self.alter(&id, Change::new("heard main").by(Some("daemon")), |e| e.fetching = false);
+                }
+                Door::Never | Door::Coming => self.door_at.set(Some(now + DOOR_EVERY)),
+            }
+        }
+        self.door_at.get()
     }
 
     fn say_main(self: &Rc<Self>, id: &str) {
@@ -5749,7 +5803,7 @@ impl Tasks {
             if self.hearing.borrow().contains_key(&entry.id) || !alive(core, &pane) {
                 continue;
             }
-            self.hearing.borrow_mut().insert(entry.id.clone(), Hearing { launched: true, ended: None });
+            self.hearing.borrow_mut().insert(entry.id.clone(), Hearing { launched: true, ..Hearing::default() });
             self.hear_for(entry.id, entry.repo, std::future::ready(true));
         }
     }
@@ -9082,6 +9136,7 @@ esac"#, protocol.display()));
 
     struct Fetching {
         t: Stopping,
+        door: Rc<RefCell<Channel>>,
         runtime: tokio::runtime::Runtime,
         local: tokio::task::LocalSet,
         repo: String,
@@ -9100,7 +9155,10 @@ esac"#, protocol.display()));
                 asked.borrow_mut().push(end);
                 Box::pin(async move { ended.await.unwrap() })
             }));
-            Fetching { runtime: crate::runtime::build(), local: tokio::task::LocalSet::new(), repo: state.join("repo").to_string_lossy().into_owned(), t, ends }
+            let door = Rc::new(RefCell::new(Channel::Claude(Ok(state.join("door")))));
+            let opened = door.clone();
+            *t.tasks.channel.borrow_mut() = Some(Box::new(move |_| Some(opened.borrow().clone())));
+            Fetching { door, runtime: crate::runtime::build(), local: tokio::task::LocalSet::new(), repo: state.join("repo").to_string_lossy().into_owned(), t, ends }
         }
 
         fn run(&self, test: impl FnOnce()) {
@@ -9231,6 +9289,34 @@ esac"#, protocol.display()));
             held.borrow_mut().remove(0).send(Ok(())).unwrap();
             f.rest();
             assert!(f.told(&id).is_empty() && !f.fetching(&id));
+        });
+    }
+
+    #[test]
+    fn an_agent_with_no_door_is_never_left_mail_that_would_hold_or_wake_it() {
+        let f = Fetching::new("door");
+        let closed = || Channel::Claude(Err("no messaging socket".into()));
+        let age = Rc::new(Cell::new(Duration::ZERO));
+        let aged = age.clone();
+        *f.t.tasks.age.borrow_mut() = Some(Box::new(move |_| Some(aged.get())));
+        f.run(|| {
+            *f.door.borrow_mut() = closed();
+            let id = f.task("codex");
+            f.start(&id);
+            f.end(Ok(()));
+            f.rest();
+            assert!(f.told(&id).is_empty() && f.fetching(&id), "its door may still open");
+            *f.door.borrow_mut() = Channel::Claude(Ok(f.t.state.join("door")));
+            f.until("its end", || !f.told(&id).is_empty());
+
+            *f.door.borrow_mut() = closed();
+            let id = f.task("codex");
+            f.start(&id);
+            f.end(Ok(()));
+            age.set(messages::GRACE);
+            f.until("giving up", || !f.fetching(&id));
+            f.rest();
+            assert!(f.told(&id).is_empty(), "{:?}", f.told(&id));
         });
     }
 

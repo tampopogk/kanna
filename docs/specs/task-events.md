@@ -77,7 +77,7 @@ sequenceDiagram
 - **One fetch is shared** by tasks starting together, and one under 30 seconds old is used again. It's the merge queue's own fetch ([merging to origin's main](merge-queue-origin.md)), signed in as terminals are.
 - **No fetch** for a task stacked on other tasks' branches, one that starts again in its worktree, or a repo with no origin.
 - **Origin away or refusing never fails a start,** and shows in the Merge queue tab only when the repo has something in the queue.
-- **An agent that takes no messages** (not Claude or Codex) isn't told of a fetch still running.
+- **An agent that takes no messages** (not Claude or Codex) isn't told of a fetch still running. A Claude or Codex whose message socket never opens gets no message either: one it can't take would hold its Shelf runner, or start it again for nothing. The opening words say to run `git fetch origin` when no message has come.
 - **Stopped or done meanwhile:** a done task hears nothing. One the user stopped isn't woken for it, and hears when it's started again. One that ended its turn to wait is woken. A daemon restart fetches again for the tasks still owed the message.
 
 ## 3. One waiting

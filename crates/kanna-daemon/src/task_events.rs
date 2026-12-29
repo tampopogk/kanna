@@ -453,7 +453,7 @@ impl MainHeard {
 }
 
 pub fn fetching_text(at: &str) -> String {
-    format!("Origin's main is being fetched: your worktree is at {}, main as last heard. A message from {KANNA} says when the fetch is done and how to take what came: read and plan until then, and take it before your first edit or commit.", short(at))
+    format!("Origin's main is being fetched: your worktree is at {}, main as last heard. A message from {KANNA} says when the fetch is done and how to take what came: read and plan until then, and take it before your first edit or commit. If none has come when you've nothing left to read, run `git fetch origin` and take main yourself.", short(at))
 }
 
 pub fn main_heard(repo: &Path, folder: &Path, failed: Option<&str>) -> MainHeard {
