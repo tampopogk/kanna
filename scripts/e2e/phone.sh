@@ -158,8 +158,8 @@ print([t["pane"] for t in json.load(sys.stdin)["desk"] if t["id"].startswith(sys
   local one; one="$(task_of Later "First words of the brief")"
   [[ -n "$one" ]] || { echo "phone_shelf: no task"; return 1; }
   local full; full="$(phone tasks repo)"
-  check test "$(shelf "$one" name)" == Later && check test "$(shelf "$one" status)" == waiting && check test "$(shelf "$one" desk)" == None || { echo "phone_shelf: the list said $full"; return 1; }
-  check test "$(field desks.0.machine <<<"$full")" == "$me" && check test "$(field desks.0.open <<<"$full")" == False || { echo "phone_shelf: the Desks: $full"; return 1; }
+  check test "$(shelf "$one" name)" == Later && check test "$(shelf "$one" status)" == waiting && check test "$(shelf "$one" desk)" == False || { echo "phone_shelf: the list said $full"; return 1; }
+  check test "$(shelf "$one" machine)" == "$me" && check test "$(field machines <<<"$full")" == 1 && check test "$(field limit <<<"$full")" == 3 && ! grep -q '"desks"' <<<"$full" || { echo "phone_shelf: one Desk: $full"; return 1; }
   local told; told="$(phone tell "$one" n1 "mind the gap")"
   check test "$(field state <<<"$told")" == waiting || { echo "phone_shelf: a note wasn't taken: $told"; return 1; }
   phone tell "$one" n1 "mind the gap" >/dev/null || { echo "phone_shelf line $LINENO"; return 1; }
@@ -170,10 +170,10 @@ print([t["pane"] for t in json.load(sys.stdin)["desk"] if t["id"].startswith(sys
   phone listen 6 >"$KANNA_STATE_DIR/notices" &
   local listening=$!
   sleep 1
-  phone pick "$one" "$me" >/dev/null || { echo "phone_shelf: the pick was refused: $(phone pick "$one" "$me" 2>&1)"; return 1; }
+  phone pick "$one" >/dev/null || { echo "phone_shelf: the pick was refused: $(phone pick "$one" 2>&1)"; return 1; }
   wait "$listening"
   grep -q '"notice":"tasks"' "$KANNA_STATE_DIR/notices" || { echo "phone_shelf: no tasks notice"; return 1; }
-  check test "$(shelf "$one" desk)" == "$me" || { echo "phone_shelf: the pick isn't on $me's Desk: $(phone tasks repo)"; return 1; }
+  check test "$(shelf "$one" desk)" == True || { echo "phone_shelf: the pick isn't on the Desk: $(phone tasks repo)"; return 1; }
   local agent; agent="$(pane_of "$one")"
   check wait_for 10 unwrapped "$agent" "[message from phone] mind the gap" || { echo "phone_shelf: the note didn't go with the first message"; kanna read "$agent"; return 1; }
   unwrapped "$agent" "First words of the brief" || { echo "phone_shelf: the first message changed"; kanna read "$agent"; return 1; }
@@ -207,11 +207,11 @@ print([r["desk"]["on"] and r["desk"]["by"]["who"] for r in json.load(sys.stdin)[
   check test "$(phone task "$one" | field items.1.doc.chosen)" == Left || { echo "phone_shelf: the choice wasn't kept"; return 1; }
   check wait_for 8 eval '[[ "$(shelf "$one" status)" == idle ]]' || { echo "phone_shelf: answered, status $(shelf "$one" status)"; return 1; }
   local two three four; two="$(task_of Two "b")" three="$(task_of Three "c")" four="$(task_of Four "d")"
-  phone pick "$two" "$me" >/dev/null && phone pick "$three" "$me" >/dev/null || { echo "phone_shelf line $LINENO"; return 1; }
-  local refused; refused="$(phone pick "$four" "$me")"
+  phone pick "$two" >/dev/null && phone pick "$three" >/dev/null || { echo "phone_shelf line $LINENO"; return 1; }
+  local refused; refused="$(phone pick "$four")"
   [[ "$refused" == *task_limit* ]] || { echo "phone_shelf: a fourth pick: $refused"; return 1; }
-  phone pick "$four" "$me" "$three" | grep -q '"ok":true' || { echo "phone_shelf: a pick that makes room was refused: $(phone tasks repo)"; return 1; }
-  check test "$(shelf "$four" desk)" == "$me" && check test "$(shelf "$three" desk)" == None || { echo "phone_shelf: the Desk after making room: $(phone tasks repo)"; return 1; }
+  phone pick "$four" "$three" | grep -q '"ok":true' || { echo "phone_shelf: a pick that makes room was refused: $(phone tasks repo)"; return 1; }
+  check test "$(shelf "$four" desk)" == True && check test "$(shelf "$three" desk)" == False || { echo "phone_shelf: the Desk after making room: $(phone tasks repo)"; return 1; }
   kill -0 "$daemon_pid" 2>/dev/null
 }
 
