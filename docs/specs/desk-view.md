@@ -1,8 +1,8 @@
 # Desk view
 
-**Status:** built · **Mockup:** [`references/mockups/desk-view.html`](../../references/mockups/desk-view.html) · **Changes:** [desk](desk.md), [tasks](tasks.md), [each app's Desks](app-desk.md) and the specs below
+**Status:** built · **Mockup:** [`references/mockups/desk-view.html`](../../references/mockups/desk-view.html) · **Changes:** [desk](desk.md), [tasks](tasks.md), [the app and the Desk](app-desk.md) and the specs below · **See also:** [one Desk](one-desk.md)
 
-Kanna's task words say where a task is from the user's side. The **Desk** holds up to three of a project's tasks, one of them **active**. The **Shelf** holds the tasks Kanna has brought in that wait, run a few at a time in the background. The **Desk view** shows the planning agent, the Desk's tasks and the Shelf; **⌘.** toggles between it and the active task. Only the names changed, and ⌘., which became a toggle: layouts, limits and what each view shows stayed as they were.
+Kanna's task words say where a task is from the user's side. The **Desk** holds up to three of a project's tasks, the same on [all your machines](one-desk.md), one of them **active** on each Mac. The **Shelf** holds the tasks Kanna has brought in that wait, run a few at a time in the background. The **Desk view** shows the planning agent, the Desk's tasks and the Shelf; **⌘.** toggles between it and the active task. Only the names changed, and ⌘., which became a toggle: layouts, limits and what each view shows stayed as they were.
 
 | Desk view | The active task |
 |---|---|
@@ -49,7 +49,8 @@ stateDiagram-v2
 - **⌘. toggles.** From the active task it shows the Desk view, on the tab it showed last ([the Desk view's tab](desk-view-tab.md)); the task stays active and running, its tabs, focus and zoom as they were. From the Desk view it shows the active task again. Task menu: **Show Desk** / **Show Active Task** (⌘.), named for where it goes.
 - **"Pull back the task parked last" becomes "the active task".** With none active (it was Done or moved to the Shelf), ⌘. makes the Desk's ⌘1 task active: the one left last. That was the old "task parked last", so the key does what it did.
 - **Making a task active** (click, ⌘1, ⌘2, `kanna task activate`) leaves the one active before on the Desk, not active, as pulling parked it before. It counts as left then, even when the Desk view was showing, so it becomes ⌘1.
-- **The Desk's tasks are listed oldest first**, by when each task was made, as the Shelf sorts ([tasks](tasks.md)). The active task stays in its place in that order; only its row's highlight marks it. A task that needs you stays in its place too: its status dot shows it.
+- **The Desk's tasks are listed oldest first**, by when each task was made, as the Shelf sorts ([tasks](tasks.md)), whichever machine runs them, so the order is the same on every Mac. The heading counts them, `2 of 3 tasks`. The active task stays in its place in that order; only its row's highlight marks it. A task that needs you stays in its place too: its status dot shows it.
+- **A row names its task's machine** (`working · on jeremys-mac-studio · claude · fix-login`), on the Desk and the Shelf, once you have more than one machine. With that machine away, the row says since when and the last known state: `offline since 14:02 · was working · on jeremys-mac-studio`. A picked task that didn't start says why.
 - **⌘1 and ⌘2 pick among the Desk's tasks other than the active one** by recency, not by place: ⌘1 the one left most recently, ⌘2 the one left longest ago. ⌘1 pressed again goes back to the task you came from; ⌘2 pressed again cycles through the Desk whatever its number of tasks: through all three, or, with two, back and forth (with one other task ⌘1 and ⌘2 both go to it). With no task active they work the same over the Desk's tasks. Those two cover a full Desk, so there's no ⌘3. The Task menu has Desk Task 1 and 2, each enabled whenever its key does something.
 - **A task shows the key that's uniquely its own,** the same in the strip and in the Desk view: ⌘1 on the task left last, ⌘2 on the one left longest ago when that's another task. With two tasks the other shows ⌘1; with no task active and three on the Desk, the middle one has no key. The Desk view's rows are oldest first, so their keys aren't in numeric order there.
 - **Hover hints.** A row shows its hint only while hovered or selected: "⌘N · Make active →", or the active task's "⌘. · Back to it", beside the keys of [the Desk view's selection](desk-keys.md).
@@ -61,13 +62,13 @@ stateDiagram-v2
 - **The agent header's Park button** stays, with the tooltip "Desk view (⌘.)".
 - **The encouraging line** moves on each time the Desk view shows (before: each time the Desk was cleared).
 - **Closing a Desk window** leaves its tasks on the Desk, none active (before: it parked its task).
-- **How the order is built.** The daemon's `tasks` notice to the app lists the Desk's tasks under `desk` (`id`, `pane`, `madeAt`) beside the Shelf's under `shelf`, oldest first, two made in the same second in the order they were made, as the Shelf breaks ties. The app lists rows in that order, and strip items in key order, and numbers keys from its own record of which task was left last (`KannaWindows/DeskOrder.swift`; tested in `DeskOrderTests`, the daemon's `the_view_lists_the_desk_s_tasks_with_when_each_was_made` and e2e `desk_shelf`).
+- **How the order is built.** The `tasks` notice from this Mac's daemon has each project's Desk and Shelf under `projects`, oldest first by the records' births, ties by task ID ([the app and the Desk §3](app-desk.md#3-commands)). The app lists rows in that order, and strip items in key order, and numbers keys from its own record of which task was left last on this Mac (`KannaWindows/DeskOrder.swift`; tested in `DeskOrderTests`, the daemon's `desk::tests` and e2e `desk_shelf`).
 
 ## 3. CLI verbs
 
 | Old | New | Does |
 |---|---|---|
-| `kanna task shelve TASK` | `kanna task pick TASK` | Pick a task off the Shelf onto the Desk, starting it if it's stopped; three per project |
+| `kanna task shelve TASK` | `kanna task pick TASK` | Pick a task off the Shelf onto the Desk, starting it on its own machine if it's stopped; three per project, all machines together |
 | `kanna task defer [TASK]` | `kanna task shelve [TASK]` | Desk → Shelf, as it is, running or stopped |
 | `kanna task pull TASK` | `kanna task activate TASK` | Make a Desk task active and show it (relayed to the app) |
 | `kanna task park [TASK]` | `kanna task park [TASK]` | ⌘.: show the Desk view of TASK's Desk; TASK stays active |
@@ -107,7 +108,7 @@ stateDiagram-v2
 
 | Term | Meaning |
 |---|---|
-| **Desk** | A project's window, and the up to three tasks it holds |
+| **Desk** | A project's up to three tasks you're working on, the same on all your machines, and the window an app shows them in |
 | **Active task** | The Desk task shown with its agent and tabs; stays active while the Desk view shows |
 | **Desk view** | The planning agent, the Desk's tasks and the Shelf, in the Desk window |
 | **Strip** | The line under the active task |
