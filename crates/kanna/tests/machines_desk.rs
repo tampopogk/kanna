@@ -410,6 +410,9 @@ fn two_local_clones_with_one_first_commit_stay_two_projects() {
     let mut found: Vec<(Value, usize)> = projects().iter().map(|p| (p["folder"].clone(), p["desk"].as_array().unwrap().len())).collect();
     found.sort_by_key(|(folder, _)| folder.to_string());
     assert_eq!(found, [(json!(one), 3), (json!(two), 1)]);
+    let mut names: Vec<Value> = projects().iter().map(|p| p["name"].clone()).collect();
+    names.sort_by_key(Value::to_string);
+    assert_eq!(names, ["one", "two"], "a project with no origin is named for its folder");
     let text = a.kanna_in(&two, &["task", "list"]).ok();
     assert!(text.starts_with("Desk · 1 of 3\n") && !text.contains("on mbp"), "one machine isn't named: {text}");
 }

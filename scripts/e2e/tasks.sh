@@ -191,7 +191,7 @@ move_to_shelf() {
   kanna open --name mine --window new >/dev/null || { echo "move_to_shelf line $LINENO"; return 1; }
   local refused; refused="$(kanna task shelve mine 2>&1)" && { echo "move_to_shelf: a pane that isn't a task was shelved: $refused"; return 1; }
   [[ "$refused" == *'no task "mine"'* ]] || { echo "move_to_shelf: shelving a pane that isn't a task should say why: $refused"; return 1; }
-  [[ "$(kanna task shelve nothing 2>&1)" == *'no running task "nothing"'* ]] || { echo "move_to_shelf line $LINENO"; return 1; }
+  [[ "$(kanna task shelve nothing 2>&1)" == *'no task "nothing"'* ]] || { echo "move_to_shelf line $LINENO"; return 1; }
 }
 
 scenario drag_to_shelf M4
@@ -545,7 +545,7 @@ while time.monotonic() - start < 10:
             listed = "no answer"
         place, row = "", []
         for line in listed.splitlines():
-            place = line.strip() if line.strip() in ("Desk", "Shelf") else place
+            place = line.split()[0] if line.split()[:1] in (["Desk"], ["Shelf"]) else place
             row += [place + "  " + line] if "Line tables" in line else []
         print(took, round((time.monotonic() - asked) * 1000), *(row or [listed])); sys.exit(0)
     time.sleep(0.005)

@@ -2358,6 +2358,7 @@ impl Tasks {
     }
 
     pub fn exited(self: &Rc<Self>, pane: &str, code: i32) {
+        self.revised();
         self.record_status(pane, "exited");
         let setting = self.setting_up.borrow_mut().remove(pane);
         if let Some(setting) = setting {

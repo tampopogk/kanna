@@ -591,6 +591,7 @@ pub fn one_desk(reply: &mut Value, found: &Value) {
                 }
                 if list == "desk" && here && row["pane"].is_string() {
                     task["id"] = row["pane"].clone();
+                    task.as_object_mut().map(|t| t.remove("short"));
                 }
                 out.push(task);
             }
@@ -1117,6 +1118,7 @@ mod list_tests {
         assert_eq!((&mbp["tasks"][0]["id"], &mbp["tasks"][0]["task"]), (&json!("t1"), &json!("t1")), "a pane's ID is only given for a task here: {mbp}");
         assert_eq!((&mbp["tasks"][1]["id"], &mbp["tasks"][1]["task"], &mbp["tasks"][1]["tabs"], &mbp["tasks"][1]["branch"]), (&json!("term-1"), &json!("t2"), &json!(2), &json!("newer")));
         assert_eq!(list("studio", None).0, text);
+        assert!(!output::shorts(&mbp).iter().any(|(id, _)| id == "term-1"), "a pane's ID never prints as its task's: {mbp}");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
         let (away, _) = list("mbp", Some(now - 300.0));
         assert!(away.contains("needs you  on studio, away (seen 5m ago)"), "{away}");

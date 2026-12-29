@@ -6,6 +6,7 @@ pub(super) const UPGRADE: &str = "upgrade";
 const QUEUE: &str = "queue";
 const CHECKED_BEFORE: &str = "commit:";
 const LOOK_EVERY: Duration = Duration::from_secs(10);
+const SURVEY_EVERY: Duration = Duration::from_secs(3);
 const LIVE: &str = "live:";
 const GONE: &str = "gone:";
 const FACTS: [&str; 14] = ["agent", "branch", "waits", "bases", "stale", "conflict", "mergeFailed", "merge", "mainConflicts", "asked", "script", "holding", "stopped", "queue"];
@@ -584,7 +585,7 @@ impl Tasks {
 
     fn survey(&self) {
         let revision = self.revision.get();
-        if self.live.looked.get().is_some_and(|(at, seen)| seen == revision && at.elapsed() < LOOK_EVERY) {
+        if self.live.looked.get().is_some_and(|(at, seen)| seen == revision && at.elapsed() < SURVEY_EVERY) {
             return;
         }
         if self.live.epoch.get() == 0 {
@@ -697,6 +698,7 @@ impl Tasks {
     }
 
     pub(super) fn projects(&self, only: Option<&str>) -> Vec<Value> {
+        self.live.looked.set(None);
         self.survey();
         let only = only.map(|repo| (repo.to_string(), self.desk_key(repo)));
         let mut projects = self.seen();
@@ -726,6 +728,9 @@ impl Tasks {
             let key = string(project, "project").unwrap_or_default().to_string();
             let folder = clones.get(&key).cloned().or_else(|| key.strip_prefix(&own).map(String::from));
             project["folder"] = opt(folder.as_deref());
+            if let Some(folder) = folder.as_deref().filter(|_| !key.starts_with("url:") && string(project, "name") == Some(&desk::name_of(&key))) {
+                project["name"] = json!(desk::name_of(folder));
+            }
             for list in ["desk", "shelf", "merging"] {
                 for row in project[list].as_array_mut().into_iter().flatten() {
                     let id = string(row, "id").unwrap_or_default().to_string();
