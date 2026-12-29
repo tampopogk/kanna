@@ -1,4 +1,5 @@
 use crate::db::Db;
+use crate::desk;
 use kanna_mux::json::{json, Map, Value};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
@@ -107,10 +108,14 @@ impl Record {
     }
 
     fn see(&mut self, op: &Op) -> bool {
-        match self.fields.get(&op.field) {
+        let (field, value) = match op.field.as_str() {
+            "claim" => ("desk", desk::of_claim(op)),
+            field => (field, op.value.clone()),
+        };
+        match self.fields.get(field) {
             Some((at, _)) if *at >= op.at => false,
             _ => {
-                self.fields.insert(op.field.clone(), (op.at.clone(), op.value.clone()));
+                self.fields.insert(field.to_string(), (op.at.clone(), value));
                 true
             }
         }

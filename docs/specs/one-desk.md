@@ -152,7 +152,7 @@ flowchart TB
 - **The write is local:** pick and shelve go to the daemon of the machine you're on, which checks, writes and syncs. The task's machine acts on each change once, by its clock stamp: it sets the workspace's place, starts the task after a pick, and keeps Shelf runners off it.
 - **A workspace's place** is `desk` or `shelf`, with no app's name. An app shows a task's own windows only while the task is active there, as today.
 - **The phone** loses its *Which Desk?* sheet and lists one Desk.
-- **Upgrade:** every task with a claim becomes `desk.on`. Two full Desks join as 6 of 3, and nothing moves. The [protocol](machine-versions.md#2-protocols) goes up, so your machines must be updated together; one that isn't shows as Incompatible, with its tasks as last known.
+- **Upgrade:** every task with a claim is `desk.on`, dated when it was claimed. Each machine reads the claims in its own copy that way, so a machine that is away keeps its tasks on the Desk, and any later change to one wins. Two full Desks join as 6 of 3, and nothing moves. The [protocol](machine-versions.md#2-protocols) goes up, so your machines must be updated together; one that isn't shows as Incompatible, with its tasks as last known.
 - **Order:** the record, the reader and the CLI on two daemons first; then the app; then toasts and news; then the phone.
 
 **What it costs:** claims run through the daemon, app, CLI and phone, and all four change. The alternative, an Other Desks section, is far smaller, but it keeps two limits and a pick that takes from the other Mac.

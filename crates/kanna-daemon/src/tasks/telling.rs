@@ -199,7 +199,7 @@ impl Tasks {
         let planners = self.planners();
         let mine = |by: &Value| {
             let who = string(by, "who").unwrap_or_default();
-            who == desking::UPGRADE || by["machine"] == me.as_str() && planners.iter().any(|p| p == who) && self.planner_terminal(repo, &[who.to_string()]).is_some()
+            who == crate::desk::UPGRADE || by["machine"] == me.as_str() && planners.iter().any(|p| p == who) && self.planner_terminal(repo, &[who.to_string()]).is_some()
         };
         let mut items = vec![];
         for record in self.desk_records(repo) {

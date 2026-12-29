@@ -1,4 +1,4 @@
-use crate::replica::{Hlc, Peer, Record};
+use crate::replica::{Hlc, Op, Peer, Record};
 use crate::tasks::PROJECT;
 use kanna_mux::TASKS_PER_PROJECT;
 use serde_json::{json, Value};
@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 pub const LEFT: usize = 5;
 pub const ALONE: &str = "local:";
+pub const UPGRADE: &str = "upgrade";
 
 pub type Away<'a> = &'a dyn Fn(&str) -> Option<Option<f64>>;
 
@@ -25,8 +26,23 @@ pub fn on_desk(record: &Record) -> bool {
     picked(record) && record.text("queued").is_none() && record.text("state").is_some_and(|s| s != "done")
 }
 
+pub fn of_claim(claim: &Op) -> Value {
+    match claim.value.as_str().is_some_and(|desk| !desk.is_empty()) {
+        true => json!({ "on": true, "by": { "machine": claim.at.device, "who": UPGRADE } }),
+        false => Value::Null,
+    }
+}
+
+pub fn placed(record: &Record) -> bool {
+    !record.get("desk").is_null()
+}
+
+pub fn asked(record: &Record) -> Option<&Hlc> {
+    record.written("desk").filter(|_| placed(record) && record.get("desk")["by"]["who"] != UPGRADE)
+}
+
 pub fn unacted(record: &Record) -> Option<Hlc> {
-    let stamp = record.written("desk")?;
+    let stamp = asked(record)?;
     let acted = record.text("acted").and_then(Hlc::parse);
     acted.is_none_or(|acted| *stamp > acted).then(|| stamp.clone())
 }
@@ -119,7 +135,7 @@ pub fn view(records: &[&Record], peers: &[Peer], me: &Peer, away: Away) -> Vec<V
 }
 
 fn left<'a>(record: &'a Record, state: &str, mine: bool) -> Option<(&'static str, Option<&'a Hlc>)> {
-    let desk = record.written("desk")?;
+    let desk = record.written("desk").filter(|_| placed(record))?;
     let queued = record.text("queued").is_some();
     match (state == "done", queued, picked(record)) {
         (true, true, _) => Some(("landed", record.written("state"))),
@@ -137,7 +153,6 @@ fn left<'a>(record: &'a Record, state: &str, mine: bool) -> Option<(&'static str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::replica::Op;
 
     const PROJECT_KEY: &str = "url:github.com/x/y";
 
@@ -222,6 +237,20 @@ mod tests {
         assert_eq!(ids(&rig.one()["shelf"]), ["task-1"]);
         rig.desk("a", "task-1", 1, true);
         assert_eq!(ids(&rig.one()["desk"]), ["task-1"]);
+    }
+
+    #[test]
+    fn a_claim_is_a_place_on_the_desk_from_when_it_was_made_and_asks_nothing_of_its_machine() {
+        let mut rig = Rig::new();
+        rig.task("b", "task-1", 1).set("b", "task-1", 1, &[("claim", json!("studio"))]);
+        rig.task("b", "task-2", 2).set("b", "task-2", 2, &[("claim", json!("studio")), ("claim", Value::Null)]);
+        let seen = rig.one();
+        assert_eq!((ids(&seen["desk"]), ids(&seen["shelf"]), &seen["left"]), (vec!["task-1"], vec!["task-2"], &json!([])));
+        assert_eq!((&seen["count"], &seen["desk"][0]["starts"]), (&json!(1), &json!(false)));
+        let claim = Op { at: hlc(rig.clock, "b"), task: "task-1".into(), birth: hlc(1, "a").text(), field: "claim".into(), value: json!("studio") };
+        rig.desk("a", "task-1", 1, false);
+        rig.replica.applied(&[claim]);
+        assert_eq!(ids(&rig.one()["shelf"]), ["task-1", "task-2"], "a claim that arrives after a later change leaves it");
     }
 
     #[test]

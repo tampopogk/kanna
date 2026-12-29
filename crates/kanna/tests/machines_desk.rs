@@ -478,6 +478,32 @@ fn two_full_desks_of_claims_join_as_six_of_three_and_nothing_moves() {
 }
 
 #[test]
+fn an_upgrade_with_a_machine_away_keeps_its_claims_and_a_shelve_made_meanwhile() {
+    let mut two = two(machine);
+    let (kept, off) = (two.on_b("Stays on the Desk"), two.on_b("Shelved while away"));
+    two.both_know(&[&kept, &off]);
+    picked(&two.b, &kept);
+    picked(&two.b, &off);
+    within(30, "the mbp to know both work", || runs(&two.a, &kept) && runs(&two.a, &off));
+    two.agree("both on the Desk", &[&kept, &off]);
+    saved_then_stopped(&mut two.a);
+    saved_then_stopped(&mut two.b);
+    back_to_claims(&two.a, "studio");
+    back_to_claims(&two.b, "studio");
+
+    two.a.restart();
+    let before = project(&two.a);
+    assert_eq!((ids(&before["desk"]), &before["count"]), (vec![kept.clone(), off.clone()], &json!(2)), "{before}");
+    assert!([&kept, &off].iter().all(|t| row(&two.a, t)["starts"] == false), "nothing is asked of the studio");
+    shelved(&two.a, &off);
+    two.b.restart();
+    within(30, "the studio to shelve it", || events(&two.b, &off, "shelved") == 1);
+    two.agree("the shelve to hold on both", &[&kept]);
+    assert!(runs(&two.b, &kept) && runs(&two.b, &off));
+    assert_eq!((events(&two.b, &kept, "picked"), events(&two.b, &kept, "shelved")), (1, 0));
+}
+
+#[test]
 fn two_local_clones_with_one_first_commit_stay_two_projects() {
     let a = machine("mbp");
     let folder = a.dir.join("home/.kanna-v4/repos/local");

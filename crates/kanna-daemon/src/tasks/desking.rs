@@ -2,7 +2,6 @@ use super::*;
 use crate::desk;
 use crate::replica::{Peer, Record, Roster};
 
-pub(super) const UPGRADE: &str = "upgrade";
 const QUEUE: &str = "queue";
 const CHECKED_BEFORE: &str = "commit:";
 const LOOK_EVERY: Duration = Duration::from_secs(10);
@@ -72,7 +71,7 @@ impl Tasks {
         }
         let said = {
             let replica = self.replica.borrow();
-            entry.birth.as_deref().and_then(|birth| replica.record(&entry.id, birth)).filter(|r| r.written("desk").is_some()).map(desk::picked)
+            entry.birth.as_deref().and_then(|birth| replica.record(&entry.id, birth)).filter(|r| desk::placed(r)).map(desk::picked)
         };
         said.unwrap_or_else(|| self.running.borrow().iter().any(|r| r.entry.id == entry.id))
     }
@@ -85,7 +84,7 @@ impl Tasks {
 
     fn owes(entry: &Entry, record: &Record) -> bool {
         let acted = entry.acted.as_deref().and_then(Hlc::parse);
-        record.written("desk").is_some_and(|stamp| acted.is_none_or(|acted| *stamp > acted))
+        desk::asked(record).is_some_and(|stamp| acted.is_none_or(|acted| *stamp > acted))
     }
 
     pub(super) fn alone(&self, repo: &str) -> Option<String> {
@@ -533,15 +532,15 @@ impl Tasks {
     pub(super) fn upgrade_desk(&self, placed: &HashSet<String>) {
         for entry in self.open_tasks() {
             let Some(birth) = entry.birth.clone() else { continue };
-            let claimed = {
+            let unsaid = {
                 let replica = self.replica.borrow();
                 let Some(record) = replica.record(&entry.id, &birth) else { continue };
-                record.written("desk").is_none() && entry.queued.is_none() && (placed.contains(&entry.id) || record.text("claim").is_some())
+                !desk::placed(record) && entry.queued.is_none() && placed.contains(&entry.id)
             };
-            if !claimed {
+            if !unsaid {
                 continue;
             }
-            let Ok(stamps) = self.write_desk(&[(&entry.id, &birth, true)], UPGRADE) else { continue };
+            let Ok(stamps) = self.write_desk(&[(&entry.id, &birth, true)], desk::UPGRADE) else { continue };
             self.amend(&entry.id, None, |e| e.acted = stamps.first().cloned());
             log!("kanna-daemon: {} was on a Desk, so it's on the project's one Desk", entry.id);
         }
