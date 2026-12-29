@@ -105,7 +105,7 @@ extension AppController {
     }
 
     private func leftNote(_ workspace: String) -> String? {
-        guard manyMachines, let task = taskWorkspaces.first(where: { $0.value == workspace })?.key else { return nil }
+        guard manyMachines, let task = taskWorkspaces.first(where: { $0.value == workspace })?.key, !deskEntriesByAge.contains(where: { $0.task == task }) else { return nil }
         let id = MachineIDs.bare(task)
         guard let left = (projects ?? []).lazy.flatMap(\.left).first(where: { $0["id"]?.string == id }),
               let how = left["how"]?.string, let machine = left["machine"]?.string, machine != links?.name else { return nil }

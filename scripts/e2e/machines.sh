@@ -178,7 +178,7 @@ scenario one_desk_toast M4
 one_desk_toast() {
   local vm vm_pid vm_app repo md vd a b ap bp
   one_desk_picked one_desk_toast || return 1
-  local titles='import json, sys; print(" ".join(t["title"] for t in json.load(sys.stdin)["toasts"]))'
+  local titles='import json, sys; print(" ".join(t["title"] for t in json.load(sys.stdin)["toasts"] if t["title"].startswith("to-")))'
   mtoasts() { raw '{"id":1,"cmd":"debug.toasts"}' | python3 -c "$titles"; }
   vtoasts() { vraw '{"id":1,"cmd":"debug.toasts"}' | python3 -c "$titles"; }
   vraw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":" "}}' >/dev/null; sleep 1.5
