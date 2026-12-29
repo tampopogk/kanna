@@ -224,10 +224,10 @@ fn the_terminal_a_planner_left_on_a_desk_says_where_it_went_and_brings_it_back()
     pair(&mbp.daemon, &vm.daemon);
     let (here, there) = (clone(&mbp), clone(&vm));
     let (pane, session) = started_for(&mbp, &here, "a-desk");
-    let left = Instant::now();
     mbp.daemon.kanna_as(&pane, &["planner", "move", "vm"]).ok();
     within(60, "the planner to run on vm", &[&mbp, &vm], || runs(&vm, &session));
-    assert!(left.elapsed() < Duration::from_secs(9), "the agent's quit is heard, not waited out: {:?}", left.elapsed());
+    let log = std::fs::read_to_string(mbp.daemon.dir.join("daemon.log")).unwrap();
+    assert!(!log.contains(&format!("claude in {pane} didn't")), "the agent's quit is heard, not waited out: {log}");
     within(20, "mbp's terminal to say where it went", &[&mbp], || screen(&mbp, &pane).contains("planner moved to vm at"));
     let page = screen(&mbp, &pane);
     assert!(page.contains("1  Bring it back here") && page.contains("2  Start a new planner here"), "{page}");
