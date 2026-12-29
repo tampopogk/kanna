@@ -293,7 +293,17 @@ fn a_task_both_machines_ran_while_apart_is_listed_as_ran_twice_on_both() {
 
 fn phone(daemon: &Daemon, request: &str, mut args: Value) -> Value {
     args["request"] = json!(request);
+    args["stream"] = json!(2);
     ask(daemon, "phone", args)
+}
+
+fn older_phone(daemon: &Daemon, request: &str, mut args: Value) -> Value {
+    args["request"] = json!(request);
+    ask(daemon, "phone", args)
+}
+
+fn on_the_desk(tasks: &Value) -> Vec<String> {
+    tasks["tasks"].as_array().unwrap().iter().filter(|t| t["desk"] == true).map(|t| t["id"].as_str().unwrap().to_string()).collect()
 }
 
 fn listed(tasks: &Value, id: &str) -> Value {
@@ -317,10 +327,10 @@ fn a_phone_reads_and_steers_tasks_on_other_machines_through_its_planner_machine(
 
     let shelf = phone(&studio, "tasks.list", json!({ "repo": repo }));
     assert_eq!(listed(&shelf, &tasks[0])["machine"], "vm", "{shelf}");
-    assert!(listed(&shelf, &tasks[0])["unreachable"].is_null(), "live from the machine that has it: {shelf}");
+    assert!(listed(&shelf, &tasks[0])["awaySince"].is_null(), "live from the machine that has it: {shelf}");
+    assert_eq!(listed(&shelf, &tasks[0])["desk"], false, "{shelf}");
     assert_eq!(listed(&shelf, &tasks[0])["status"], "waiting");
-    let desks: Vec<&str> = shelf["desks"].as_array().unwrap().iter().filter_map(|d| d["machine"].as_str()).collect();
-    assert_eq!(desks, ["studio", "vm"], "both are Macs, neither open: {shelf}");
+    assert_eq!((&shelf["desks"], &shelf["machines"], &shelf["limit"]), (&Value::Null, &json!(2), &json!(3)), "one Desk: {shelf}");
     assert_eq!(phone(&studio, "task.read", json!({ "task": spare }))["task"]["message"], "spare");
 
     assert_eq!(phone(&studio, "task.send", json!({ "task": spare, "id": "n1", "text": "and this" }))["state"], "waiting");
@@ -328,23 +338,34 @@ fn a_phone_reads_and_steers_tasks_on_other_machines_through_its_planner_machine(
     assert_eq!(phone(&studio, "task.read", json!({ "task": spare }))["thread"][0]["text"], "and this");
 
     for task in &tasks {
-        let picked = phone(&studio, "task.pick", json!({ "task": task, "desk": "studio" }));
+        let picked = phone(&studio, "task.pick", json!({ "task": task }));
         assert_eq!(picked["ok"], true, "{picked}");
     }
     within(15, "vm to start them", || tasks.iter().all(|task| record(&studio, task)["state"] == "started"));
-    assert_eq!(listed(&phone(&studio, "tasks.list", json!({ "repo": repo })), &tasks[0])["desk"], "vm", "the machine that runs it");
+    let shelf = phone(&studio, "tasks.list", json!({ "repo": repo }));
+    assert_eq!(on_the_desk(&shelf), tasks, "one Desk, oldest first: {shelf}");
+    assert_eq!(listed(&shelf, &tasks[0])["machine"], "vm", "the machine that runs it");
+    let older = older_phone(&studio, "tasks.list", json!({ "repo": repo }));
+    assert_eq!(older["desks"], json!([{ "machine": "studio", "open": false }]), "a phone from before one Desk has one to pick for: {older}");
+    assert_eq!((&listed(&older, &tasks[0])["desk"], &listed(&older, &mine)["desk"]), (&json!("studio"), &Value::Null), "{older}");
+    assert_eq!(older_phone(&studio, "task.read", json!({ "task": tasks[0] }))["task"]["desk"], "studio");
+    assert_eq!(phone(&studio, "task.read", json!({ "task": tasks[0] }))["task"]["desk"], true);
 
-    let full = phone(&studio, "task.pick", json!({ "task": mine, "desk": "studio" }));
+    let full = phone(&studio, "task.pick", json!({ "task": mine }));
     assert_eq!(full["error"]["code"], "task_limit", "three on another machine fill the Desk: {full}");
-    let made_room = phone(&studio, "task.pick", json!({ "task": mine, "desk": "studio", "room": tasks[2] }));
+    let made_room = phone(&studio, "task.pick", json!({ "task": mine, "room": tasks[2] }));
     assert_eq!(made_room["ok"], true, "{made_room}");
     assert_eq!(record(&studio, &tasks[2])["desk"]["on"], false, "shelved in the same write");
+    let shelf = phone(&studio, "tasks.list", json!({ "repo": repo }));
+    assert_eq!(on_the_desk(&shelf), [tasks[0].clone(), tasks[1].clone(), mine.clone()], "tasks on two machines on one Desk: {shelf}");
+    assert_eq!(listed(&shelf, &mine)["machine"], "studio", "{shelf}");
 
     let moved = spare.clone();
     set_runners(&there, 0);
     vm.stop();
+    within(30, "studio to see vm away", || listed(&phone(&studio, "tasks.list", json!({ "repo": repo })), &moved)["awaySince"].is_number());
     let last = phone(&studio, "tasks.list", json!({ "repo": repo }));
-    assert_eq!(listed(&last, &moved)["unreachable"], true, "as last known: {last}");
+    assert_eq!(listed(&older_phone(&studio, "tasks.list", json!({ "repo": repo })), &moved)["unreachable"], true);
     assert_eq!(listed(&last, &moved)["name"], "Spare");
     assert_eq!(phone(&studio, "task.read", json!({ "task": moved }))["task"]["message"], "spare", "the record, with vm away");
 
@@ -352,6 +373,38 @@ fn a_phone_reads_and_steers_tasks_on_other_machines_through_its_planner_machine(
     within(60, "studio to take vm's task over and run it", || started(&studio).contains(&moved));
     let pane = ask(&studio, "tasks", json!({ "action": "list" }))["shelf"].as_array().unwrap().iter().find(|t| t["id"] == moved).and_then(|t| t["held"].as_str().map(String::from)).unwrap();
     within(15, "a note granted away to go with the first message", || studio.kanna(&["read", &pane]).ok().replace(['\n', '\r'], "").contains("[message from phone] and this"));
+}
+
+#[test]
+fn a_phone_shows_an_away_machine_s_tasks_as_last_known_and_a_pick_of_one_waits_for_it() {
+    let (studio, mut vm) = (machine("studio"), machine("vm"));
+    pair(&studio, &vm);
+    let (here, there) = (clone(&studio, 0), clone(&vm, 0));
+    let far = agent(&vm);
+    ask(&studio, "projects", json!({ "action": "touch", "folder": here }));
+    ask(&vm, "projects", json!({ "action": "touch", "folder": there }));
+    let repo = phone(&studio, "hello", json!({}))["projects"][0]["repo"].as_str().unwrap().to_string();
+    let busy = new_task(&vm, &there, &["Busy", "work 600", "--agent", &far]);
+    let later = new_task(&vm, &there, &["Later", "work 600", "--agent", &far]);
+    within(15, "studio to know vm's tasks", || record(&studio, &later)["state"] == "waiting");
+    let seen = |task: &str| listed(&phone(&studio, "tasks.list", json!({ "repo": repo })), task);
+    assert_eq!(phone(&studio, "task.pick", json!({ "task": busy }))["ok"], true);
+    within(60, "it to work on vm", || seen(&busy)["status"] == "working");
+    let state = |task: &str| ask(&studio, "tasks", json!({ "action": "list" }))["projects"].as_array().unwrap().iter().flat_map(|p| p["desk"].as_array().unwrap().clone()).find(|t| t["id"] == task).map(|t| t["state"].clone());
+    within(30, "studio to keep that state", || state(&busy) == Some(json!("working")));
+
+    vm.stop();
+    within(30, "studio to see vm away", || seen(&busy)["awaySince"].is_number());
+    let last = seen(&busy);
+    assert_eq!((&last["status"], &last["desk"], &last["machine"], &last["starts"]), (&json!("working"), &json!(true), &json!("vm"), &json!(false)), "its row stays, as last known: {last}");
+    assert!(last["branch"].is_string() && last["agent"].is_string(), "{last}");
+
+    let picked = phone(&studio, "task.pick", json!({ "task": later }));
+    assert_eq!((&picked["ok"], &picked["starts"], &picked["away"]), (&json!(true), &json!(true), &json!(true)), "{picked}");
+    let waits = seen(&later);
+    assert_eq!((&waits["status"], &waits["desk"], &waits["starts"]), (&json!("waiting"), &json!(true), &json!(true)), "on the Desk at once: {waits}");
+    let read = phone(&studio, "task.read", json!({ "task": later }));
+    assert_eq!((&read["task"]["desk"], &read["task"]["starts"], &read["task"]["message"]), (&json!(true), &json!(true), &json!("work 600")), "{read}");
 }
 
 #[test]
