@@ -20,6 +20,7 @@ final class FixtureBackend: Backend {
     private var crowded = 0
     private let slowDial = UserDefaults.standard.bool(forKey: "slowDial")
     private let outdated = UserDefaults.standard.bool(forKey: "outdated")
+    private let olderMac = UserDefaults.standard.bool(forKey: "olderMac")
     private var slowAnswer = UserDefaults.standard.bool(forKey: "slowAnswer")
     private var connects = 0
     private var missed = false
@@ -96,7 +97,7 @@ final class FixtureBackend: Backend {
             let planner = planners[repo] ?? "studio"
             return Project(repo: repo, name: names[repo] ?? repo, planner: planner, plannerKey: "key-\(planner)", status: planner == linked ? statuses[repo] ?? "idle" : nil, since: Date().timeIntervalSince1970)
         }
-        return Hello(name: linked, key: "key-\(linked)", addrs: [], projects: projects, machines: Self.names.map(Self.reach))
+        return Hello(name: linked, key: "key-\(linked)", addrs: [], projects: projects, machines: Self.names.map(Self.reach), stream: olderMac ? nil : Hello.oneDesk)
     }
 
     func connect(to machine: Reach?) async throws -> Hello {
@@ -111,8 +112,9 @@ final class FixtureBackend: Backend {
         let name = machine?.name ?? "studio"
         guard ups[name] == true else { throw Refused(code: "unreachable", message: "Can't reach \(name)") }
         linked = name
-        paired?.known = helloNow().machines
-        return helloNow()
+        let hello = try helloNow().spoken()
+        paired?.known = hello.machines
+        return hello
     }
 
     func hello() async throws -> Hello { helloNow() }
@@ -358,27 +360,27 @@ final class FixtureBackend: Backend {
         return item
     }
 
-    private static func task(_ name: String, _ status: String, desk: String? = nil, machine: String? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil, queue: QueueSpot? = nil, failed: String? = nil) -> ShelfTask {
-        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message, queue: queue, failed: failed)
+    private static func task(_ name: String, _ status: String, desk: Bool = false, machine: String = "studio", away: Double? = nil, agent: String = "claude", ago: Double = 0, branch: String? = nil, after: String? = nil, message: String? = nil, queue: QueueSpot? = nil, failed: String? = nil) -> ShelfTask {
+        ShelfTask(id: name, name: name, status: status, since: Date().timeIntervalSince1970 - ago * 60, desk: desk, machine: machine, agent: agent, branch: branch, after: after.map { [Named(id: $0, name: $0)] } ?? [], message: message, awaySince: away.map { Date().timeIntervalSince1970 - $0 * 60 }, starts: false, queue: queue, failed: failed)
     }
 
     private var shelf = ShelfPage(tasks: [
-        task("Keep terminal output", "working", desk: "studio", machine: "dev-1", ago: 12, branch: "terminal-output", message: "Keep each terminal's scrollback through a daemon restart, up to the 10,000 line limit."),
-        task("Review build output", "needs", desk: "studio", machine: "tests-1", agent: "codex", ago: 40),
-        task("Restore task tabs", "idle", desk: "mbp", machine: "mbp", ago: 120, message: "Bring a task's tabs back in their order after a relaunch."),
-        task("Fix the page_comments pinch", "idle", desk: "mbp", machine: "mbp", ago: 180, message: "A pinch over a comment shouldn't zoom the page's comments away."),
-        task("Shelf trailing edge", "working", desk: "mbp", machine: "mbp", ago: 1, message: "The Shelf's last row is cut off at some widths."),
+        task("Keep terminal output", "working", desk: true, machine: "dev-1", ago: 12, branch: "terminal-output", message: "Keep each terminal's scrollback through a daemon restart, up to the 10,000 line limit."),
+        task("Review build output", "needs", desk: true, machine: "mbp", agent: "codex", ago: 40),
+        task("Restore task tabs", "idle", desk: true, machine: "mbp", ago: 120, message: "Bring a task's tabs back in their order after a relaunch."),
+        task("Fix the page_comments pinch", "idle", machine: "mbp", ago: 180, message: "A pinch over a comment shouldn't zoom the page's comments away."),
+        task("Shelf trailing edge", "working", machine: "mbp", ago: 1, message: "The Shelf's last row is cut off at some widths."),
         task("Stats in local time", "merging", machine: "studio", ago: 3, branch: "stats-timezone", message: "Show the Stats tab's days in the viewer's timezone.", queue: QueueSpot(stage: "testing", position: 1)),
         task("Phone status bar", "merging", machine: "studio", ago: 1, branch: "phone-status-bar", message: "Tapping the status bar goes to the top of the chat.", queue: QueueSpot(stage: "queued", position: 2, after: "Stats in local time")),
         task("Quiz score badge", "failed", machine: "dev-1", ago: 25, branch: "quiz-badge", message: "Show the round's score on the Quiz tab.", failed: "test failed: quiz_rounds"),
         task("Polish project search", "working", machine: "studio", ago: 4, branch: "project-search", message: "Rank a project's exact name above a fuzzy match."),
         task("Agent prompts setting", "idle", machine: "dev-1", after: "Task events", message: "Let a project set the prompts its agents start with."),
         task("Pane titles in tooltips", "stale", machine: "dev-1", after: "Restore task tabs", message: "Show a pane's whole title in its tab's tooltip."),
-        task("Document reconnect behavior", "stopped", machine: "dev-1", ago: 1500, message: "Write down what the app does while the daemon restarts."),
+        task("Document reconnect behavior", "stopped", machine: "tests-1", away: 40, message: "Write down what the app does while the daemon restarts."),
         task("Native diff viewer", "waiting", message: "Show a task's branch diff in a tab, side by side, with comments like doc markup."),
         task("Check tab restoration", "blocked", agent: "codex", after: "Restore task tabs", message: "Reopen a project after a crash and check every tab comes back in its place, with its scroll and zoom."),
         task("Schedule history page", "waiting", message: "A page with every schedule's firings and replies, and an export of them."),
-    ], desks: [Desk(machine: "studio", open: true), Desk(machine: "mbp", open: false)], done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"], landed: ["Schedules tab", "Task events"])
+    ], machines: 5, limit: 3, done: ["Schedules tab", "Task events", "Stats headings", "Fix pinch anchor", "CLI split by command"], landed: ["Schedules tab", "Task events"])
 
     private var threads: [String: [ThreadLine]] = [
         "Keep terminal output": [
@@ -411,7 +413,7 @@ final class FixtureBackend: Backend {
 
     func tasks(repo: String) async throws -> ShelfPage {
         guard planners[repo] == linked else { throw Refused(code: "unknown_repo", message: "not here") }
-        return repo == "kanna" ? shelf : ShelfPage(tasks: [], desks: shelf.desks, done: [])
+        return repo == "kanna" ? shelf : ShelfPage(tasks: [], machines: 5, limit: 3, done: [])
     }
 
     func task(_ id: String) async throws -> TaskPage {
@@ -464,15 +466,16 @@ final class FixtureBackend: Backend {
         changed()
     }
 
-    func pick(task: String, desk: String, room: String?) async throws {
+    func pick(task: String, room: String?) async throws {
         await wait(0.9)
-        if let room { set(room) { $0.desk = nil } }
-        guard shelf.tasks.filter({ $0.desk == desk }).count < 3 else { throw Refused(code: "task_limit", message: "\(desk)'s Desk is full") }
-        threads[task] = threads[task]?.map { var line = $0; line.read = line.read ?? Date().timeIntervalSince1970; return line }
+        guard shelf.tasks.filter({ $0.desk && $0.id != room }).count < 3 else { throw Refused(code: "task_limit", message: "The Desk is full") }
+        if let room { set(room) { $0.desk = false } }
+        let away = shelf.tasks.first { $0.id == task }?.awaySince != nil
+        if !away { threads[task] = threads[task]?.map { var line = $0; line.read = line.read ?? Date().timeIntervalSince1970; return line } }
         set(task) { t in
-            t.desk = desk
-            t.machine = t.machine ?? desk
-            if t.status == "waiting" || t.status == "stopped" {
+            t.desk = true
+            t.starts = away
+            if !away, t.status == "waiting" || t.status == "stopped" {
                 t.status = "working"
                 t.since = Date().timeIntervalSince1970
             }

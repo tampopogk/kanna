@@ -16,6 +16,8 @@ const CLONE: &str = "clone:";
 
 const RAN: &str = "ran:";
 
+const LISTS: [&str; 3] = ["desk", "shelf", "merging"];
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectRecord {
     pub repo: String,
@@ -251,7 +253,10 @@ impl Tasks {
 
     fn queue_of(&self, entry: &Entry) -> Option<Value> {
         entry.queued.as_ref()?;
-        let q = self.queue_info(entry);
+        Some(Self::queue_spot(&self.queue_info(entry)))
+    }
+
+    fn queue_spot(q: &Value) -> Value {
         let needs = q["needs"].as_str().filter(|_| q["state"] == "testing");
         let stage = match q["state"].as_str() {
             Some("testing") if needs.is_some() => "needs you",
@@ -260,7 +265,7 @@ impl Tasks {
             _ => "queued",
         };
         let why = needs.or_else(|| q["why"].as_str().filter(|_| q["state"] == "landing"));
-        Some(json!({ "stage": stage, "position": q["position"], "after": q["afterName"].as_str().or(q["after"].as_str()), "why": why, "since": q["since"] }))
+        json!({ "stage": stage, "position": q["position"], "after": q["afterName"].as_str().or(q["after"].as_str()), "why": why, "since": q["since"] })
     }
 
     fn status_of(&self, entry: &Entry, pane: Option<&str>) -> (String, f64) {
@@ -310,22 +315,21 @@ impl Tasks {
         (status, since)
     }
 
-    fn item(&self, entry: &Entry, pane: Option<&str>, desk: Option<String>) -> Value {
-        let desk = desk.filter(|_| entry.queued.is_none());
+    fn item(&self, entry: &Entry, pane: Option<&str>) -> Value {
         let (status, since) = self.phone_status(entry, pane);
         json!({
             "id": entry.id,
             "name": entry.name.clone().unwrap_or_else(|| self.short(&entry.id)),
             "status": status,
             "since": num(since),
-            "desk": opt(desk.as_deref()),
+            "desk": self.on_desk(entry),
             "machine": self.me(),
             "agent": program(&entry.agent).rsplit('/').next().unwrap_or_default(),
             "branch": opt(entry.folder.as_deref().and_then(branch_of).as_deref()),
             "after": self.after_of(entry),
             "madeAt": num(entry.made_at),
             "queue": self.queue_of(entry).unwrap_or(Value::Null),
-            "failed": entry.merge_failed.as_ref().map_or(Value::Null, |f| f.get("why").cloned().unwrap_or_else(|| json!("the queue didn't say why"))),
+            "failed": entry.merge_failed.as_ref().map_or(Value::Null, |f| Self::failed_why(&json!(f))),
         })
     }
 
@@ -333,10 +337,10 @@ impl Tasks {
         let here = |repo: &str| identity(repo).as_deref() == Some(project);
         let mut tasks: Vec<Value> = vec![];
         for r in self.running.borrow().iter().filter(|r| here(&r.entry.repo)) {
-            tasks.push(self.item(&r.entry, Some(&r.pane), Some(self.me())));
+            tasks.push(self.item(&r.entry, Some(&r.pane)));
         }
         for e in self.entries.borrow().iter().filter(|e| here(&e.repo)) {
-            tasks.push(self.item(e, e.held.as_deref(), self.on_desk(e).then(|| self.me())));
+            tasks.push(self.item(e, e.held.as_deref()));
         }
         tasks
     }
@@ -362,18 +366,86 @@ impl Tasks {
         busy.into_iter().map(|(project, (working, needs))| (project, json!({ "working": working, "needs": needs }))).collect()
     }
 
-    pub fn shelf_records(&self, project: &str, shown: &HashSet<String>) -> Vec<Value> {
-        let machines = self.machines();
-        let replica = self.replica.borrow();
-        let mut records: Vec<&replica::Record> = replica.records().filter(|r| r.text("project") == Some(project) && r.text("state").is_some_and(|s| s != "done") && !shown.contains(&r.task)).collect();
-        records.sort_by_key(|r| r.born());
-        records
-            .into_iter()
-            .map(|r| {
-                let status = if r.text("state") == Some("waiting") { "waiting" } else { "stopped" };
-                json!({ "id": r.task, "name": r.text("name").unwrap_or(&r.task), "status": status, "since": num(r.born().ms as f64 / 1000.0), "desk": opt(crate::desk::on_desk(r).then(|| machines.name_of(r.text("owner").unwrap_or_default())).as_deref()), "machine": machines.name_of(r.text("owner").unwrap_or_default()), "agent": program(r.text("agent").unwrap_or(DEFAULT_AGENT)).rsplit('/').next().unwrap_or_default(), "branch": Value::Null, "after": [], "madeAt": num(r.born().ms as f64 / 1000.0), "unreachable": true })
-            })
-            .collect()
+    fn failed_why(failed: &Value) -> Value {
+        match failed {
+            Value::Object(f) => f.get("why").cloned().unwrap_or_else(|| json!("the queue didn't say why")),
+            _ => Value::Null,
+        }
+    }
+
+    fn last_known(&self, list: &str, row: &Value) -> Value {
+        let id = string(row, "id").unwrap_or_default();
+        let live = &row["live"];
+        let (unstarted, agent, after) = {
+            let replica = self.replica.borrow();
+            let births = replica.births(id);
+            let record = births.iter().find(|r| r.text("state").is_some_and(|s| s != "done"));
+            (record.is_some_and(|r| r.text("state") == Some("waiting")), record.and_then(|r| r.text("agent")).unwrap_or(DEFAULT_AGENT).to_string(), record.map(|r| r.list("after")).unwrap_or_default())
+        };
+        let named = |id: &String| {
+            let record = self.replica.borrow().births(id).first().and_then(|r| r.text("name").map(String::from));
+            json!({ "id": id, "name": opt(record.as_deref()) })
+        };
+        let unheard: Vec<Value> = if live.is_null() && unstarted { after.iter().filter(|id| self.open_anywhere(id)).map(named).collect() } else { vec![] };
+        let waits = ["waits", "stale", "bases"].iter().filter_map(|key| live[*key].as_array()).find(|list| !list.is_empty());
+        let status = match string(row, "state").unwrap_or("stopped") {
+            _ if list == "merging" => "merging",
+            "merge-failed" => "failed",
+            "needs-you" => "needs",
+            known @ ("working" | "blocked" | "ready" | "stale" | "conflicts") => known,
+            _ if !unheard.is_empty() => "blocked",
+            _ if unstarted => "waiting",
+            _ if live["running"] == true => "idle",
+            _ => "stopped",
+        };
+        json!({
+            "id": id,
+            "name": string(row, "name").unwrap_or(id),
+            "status": status,
+            "since": row["born"],
+            "agent": program(string(live, "agent").unwrap_or(&agent)).rsplit('/').next().unwrap_or_default(),
+            "branch": live["branch"],
+            "after": waits.cloned().unwrap_or(unheard),
+            "madeAt": row["born"],
+            "queue": if live["queue"].is_object() { Self::queue_spot(&live["queue"]) } else { Value::Null },
+            "failed": Self::failed_why(&live["mergeFailed"]),
+        })
+    }
+
+    fn placed_row(&self, list: &str, row: &Value, live: Option<Value>) -> Value {
+        let mut item = live.unwrap_or_else(|| self.last_known(list, row));
+        item["desk"] = json!(list == "desk");
+        for field in ["machine", "awaySince", "starts", "why"] {
+            item[field] = row[field].clone();
+        }
+        item
+    }
+
+    pub fn one_desk(&self, repo: &str, live: Vec<Value>) -> (Vec<Value>, Value) {
+        let mut live: HashMap<(String, String), Value> = live.into_iter().filter_map(|item| Some(((string(&item, "machine")?.to_string(), string(&item, "id")?.to_string()), item))).collect();
+        let mut tasks = vec![];
+        let projects = self.projects(Some(repo));
+        for project in &projects {
+            for list in LISTS {
+                for row in project[list].as_array().into_iter().flatten() {
+                    let heard = string(row, "machine").zip(string(row, "id")).and_then(|(machine, id)| live.remove(&(machine.to_string(), id.to_string())));
+                    tasks.push(self.placed_row(list, row, heard));
+                }
+            }
+        }
+        (tasks, projects.first().map_or(Value::Null, |p| p["limit"].clone()))
+    }
+
+    pub fn placed_item(&self, item: &mut Value) {
+        let id = string(item, "id").unwrap_or_default().to_string();
+        for project in self.projects(None) {
+            for list in LISTS {
+                if let Some(row) = project[list].as_array().into_iter().flatten().find(|row| row["id"] == id.as_str()) {
+                    *item = self.placed_row(list, row, Some(item.take()));
+                    return;
+                }
+            }
+        }
     }
 
     pub fn project_records(&self) -> Vec<ProjectRecord> {
@@ -449,10 +521,10 @@ impl Tasks {
 
     pub fn task_here(&self, task: &str) -> Result<Map, KmuxError> {
         let id = self.resolve(task)?.ok_or_else(|| not_found(task))?;
-        let running = self.running.borrow().iter().find(|r| r.entry.id == id).map(|r| (r.entry.clone(), Some(r.pane.clone()), Some(self.me())));
-        let found = running.or_else(|| self.entries.borrow().iter().find(|e| e.id == id).map(|e| (e.clone(), e.held.clone(), self.on_desk(e).then(|| self.me()))));
-        let (entry, pane, desk) = found.ok_or_else(|| not_found(task))?;
-        let mut item = self.item(&entry, pane.as_deref(), desk);
+        let running = self.running.borrow().iter().find(|r| r.entry.id == id).map(|r| (r.entry.clone(), Some(r.pane.clone())));
+        let found = running.or_else(|| self.entries.borrow().iter().find(|e| e.id == id).map(|e| (e.clone(), e.held.clone())));
+        let (entry, pane) = found.ok_or_else(|| not_found(task))?;
+        let mut item = self.item(&entry, pane.as_deref());
         item["message"] = opt(entry.message.as_deref());
         let you = |sender: &str| sender == USER || sender == PHONE;
         let from = |sender: &str| match sender {
@@ -474,13 +546,13 @@ impl Tasks {
     }
 
     pub fn task_record(&self, task: &str) -> Option<Map> {
-        let shown = HashSet::new();
-        let replica = self.replica.borrow();
-        let record = replica.births(task).into_iter().find(|r| r.text("state").is_some_and(|s| s != "done"))?;
-        let project = record.text("project")?.to_string();
-        let message = record.text("message").map(String::from);
-        drop(replica);
-        let mut item = self.shelf_records(&project, &shown).into_iter().find(|t| t["id"] == task)?;
+        let message = {
+            let replica = self.replica.borrow();
+            let record = replica.births(task).into_iter().find(|r| r.text("state").is_some_and(|s| s != "done"))?;
+            record.text("message").map(String::from)
+        };
+        let (list, row) = self.projects(None).into_iter().find_map(|project| LISTS.into_iter().find_map(|list| project[list].as_array()?.iter().find(|row| row["id"] == task).map(|row| (list, row.clone()))))?;
+        let mut item = self.placed_row(list, &row, None);
         item["message"] = opt(message.as_deref());
         Some(Map::from_iter([("task".to_string(), item), ("thread".to_string(), json!([])), ("said".to_string(), json!([])), ("items".to_string(), json!([]))]))
     }

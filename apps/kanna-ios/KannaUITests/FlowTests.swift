@@ -130,10 +130,11 @@ final class FlowTests: XCTestCase {
 
     func testShelfListsTheRepoSTasks() {
         shelf()
-        see("studio's Desk")
-        see("2 of 3")
+        see("Desk")
+        see("3 of 3")
         see("Review build output")
-        see("needs you")
+        see("needs you · 40m · mbp")
+        see("working · 12m · dev-1")
         app.swipeUp()
         see("blocked by Restore task tabs")
         see("not started")
@@ -159,25 +160,49 @@ final class FlowTests: XCTestCase {
         shot("landed")
     }
 
+    private func find(_ task: String) {
+        let field = app.textFields["Find a task"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(task)
+        tap(task)
+    }
+
     func testPickThroughAFullDesk() {
         shelf()
-        app.swipeUp()
-        tap("Native diff viewer")
+        find("Native diff viewer")
         app.buttons["pick"].tap()
-        tap("mbp")
-        see("mbp's Desk is full")
+        see("The Desk is full")
+        XCTAssertFalse(app.staticTexts["Which Desk?"].exists)
+        see("Keep terminal output")
+        see("Review build output")
         shot("full")
         tap("Restore task tabs")
-        see("On mbp's Desk", 8)
-        see("shows when it next opens")
+        see("On the Desk", 8)
         see("Working")
         shot("picked")
+    }
+
+    func testAnAwayTaskKeepsItsRowAndAPickOfItWaitsForItsMachine() {
+        shelf()
+        find("Document reconnect behavior")
+        see("tests-1 is away")
+        see("It starts when tests-1 is back")
+        shot("away")
+        app.buttons["pick"].tap()
+        see("The Desk is full")
+        tap("Restore task tabs")
+        see("On the Desk · starts when tests-1 is back", 8)
+        see("Stopped")
+        shot("away-picked")
+        app.navigationBars.buttons.firstMatch.tap()
+        see("stopped · starts when tests-1 is back")
     }
 
     func testPickShowsOnlyForShelfTasks() {
         shelf()
         tap("Keep terminal output")
-        see("On studio's Desk")
+        see("On the Desk")
         XCTAssertFalse(app.buttons["pick"].exists)
         see("Merged, and the test passes")
     }
@@ -231,7 +256,7 @@ final class FlowTests: XCTestCase {
         see("A page with every schedule's firings")
         shot("waits")
         app.buttons["pick"].tap()
-        tap("studio")
+        tap("Restore task tabs")
         see("Read", 8)
         see("Working")
     }
@@ -500,6 +525,13 @@ final class FlowTests: XCTestCase {
         shot("outdated")
     }
 
+    func testAMacTooOldForItsPhoneSaysToUpdate() {
+        chip("lan", more: ["-olderMac", "YES"])
+        see("Kanna versions don't match")
+        see("update Kanna on studio")
+        shot("older-mac")
+    }
+
     func testADayOldMessageAsksBeforeItGoes() {
         chip("lan", more: ["-dayOld", "kanna"])
         see("A day old, not sent")
@@ -599,7 +631,7 @@ final class FlowTests: XCTestCase {
         see("Have kanna")
         see("studio")
         see("Planner")
-        see("Desk 2 of 3")
+        see("2 on the Desk")
         see("dev-1")
         see("Relayed")
         see("tests-1")
@@ -678,9 +710,9 @@ final class FlowTests: XCTestCase {
         wait(for: [expectation(for: shown, evaluatedWith: app.staticTexts["Earlier note 40 of 40."])], timeout: 5)
         tabBar("Shelf")
         tap("Keep terminal output")
-        see("On studio's Desk")
+        see("On the Desk")
         tabBar("Shelf")
-        see("2 of 3")
+        see("3 of 3")
     }
 
     func testTheRepoSwitcherMovesTheLink() {

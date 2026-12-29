@@ -122,11 +122,12 @@ final class DeviceTests: XCTestCase {
             XCTAssertTrue(seen("Waits until it starts").waitForExistence(timeout: 15) || seen("Read").waitForExistence(timeout: 30))
             shot("told")
         }
-        if let desk = environment["KANNA_DESK"] {
+        if environment["KANNA_PICK"] != nil {
             app.buttons["pick"].tap()
-            let choice = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", desk)).firstMatch
-            if choice.waitForExistence(timeout: 3) { choice.tap() }
-            XCTAssertTrue(seen("On \(desk)'s Desk").waitForExistence(timeout: 30), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+            if seen("The Desk is full").waitForExistence(timeout: 3), let room = environment["KANNA_ROOM"] {
+                app.buttons.containing(NSPredicate(format: "label CONTAINS %@", room)).firstMatch.tap()
+            }
+            XCTAssertTrue(seen("On the Desk").waitForExistence(timeout: 30), app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
             shot("picked")
         }
     }
