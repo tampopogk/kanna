@@ -59,14 +59,16 @@ fn an_unpaired_machine_is_a_placement_error() {
 }
 
 #[test]
-fn the_repo_s_own_pipelines_run_on_a_machine_with_no_peers() {
+fn the_repo_s_own_pipelines_need_no_peer_but_the_one_the_merge_queue_lands_on() {
     let mut alone = Context { machines: vec![], ..context() };
     for offered in ["merge-resolve", "merge-judge"] {
         alone.prompts.entry(offered.into()).or_default();
     }
     for entry in std::fs::read_dir(repo().join(".kanna/pipelines")).unwrap() {
         let path = entry.unwrap().path();
-        let errors = load(&std::fs::read_to_string(&path).unwrap(), &alone).err().unwrap_or_default();
+        let text = std::fs::read_to_string(&path).unwrap();
+        alone.machines = parse(&text).unwrap().lands.map(|l| l.on).into_iter().collect();
+        let errors = load(&text, &alone).err().unwrap_or_default();
         let said: Vec<String> = errors.iter().map(|e| e.at(&path.file_name().unwrap().to_string_lossy())).collect();
         assert_eq!(said, Vec::<String>::new());
     }
