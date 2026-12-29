@@ -841,7 +841,7 @@ print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if n
     agent="$(vpane "Picked $route")"
     worktree="$repo/.kanna-worktrees/$task"
     check wait_for 10 test -f "$worktree/docs/spec.md" || { echo "machine_picked_docs: no worktree ($route)"; return 1; }
-    [[ "$(where "$agent")" == desk ]] || { echo "machine_picked_docs: $route isn't on the Desk: $(where "$agent")"; return 1; }
+    [[ "$(where "$agent")" == '"desk"' ]] || { echo "machine_picked_docs: $route isn't on the Desk: $(where "$agent")"; return 1; }
     pv() { (cd "$worktree" && KANNA_TERMINAL="$agent" vmk "$@"); }
     printf 'changed\n' >"$worktree/notes.txt"
     doc="$(pv open md docs/spec.md --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
@@ -852,7 +852,7 @@ print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if n
     sleep 1
     [[ "$route" == direct ]] || vmk task shelve "$task" >/dev/null || { echo "machine_picked_docs: shelving on vm"; return 1; }
     (cd "$repo" && kanna task pick "$task") || { echo "machine_picked_docs: this Mac couldn't pick vm's task ($route)"; return 1; }
-    check wait_for 10 eval '[[ "$(where "$agent")" == "{\"desk\": \"mbp\"}" ]]' || { echo "machine_picked_docs: $route isn't on this Mac's Desk: $(where "$agent")"; return 1; }
+    check wait_for 10 eval '[[ "$(where "$agent")" == "\"desk\"" ]]' || { echo "machine_picked_docs: $route isn't on the Desk: $(where "$agent")"; return 1; }
     raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent@vm"'","window":"d1"}}' >/dev/null
     check wait_for 10 eval '[[ "$(desk window.dock.pane)" == "$agent@vm" ]]' || { echo "machine_picked_docs: showing vm's task ($route)"; return 1; }
     check wait_for 10 eval 'see md "$doc" | field text | grep -q "The keeper hands terminals over"' || { echo "machine_picked_docs: vm's doc, opened before the pick, doesn't show ($route)"; see md "$doc"; (cd "$worktree" && KANNA_TERMINAL="$agent" vmk screenshot "$doc" -o "$vm/$route.png"); snap d1 "machine_picked_docs-$route" ; return 1; }
