@@ -500,7 +500,7 @@ machine_remote_messages() {
   ! heard "peer: \[message from task-[0-9a-f]*[^]]*\] from a prompting task" || { echo "machine_remote_messages: vm's Claude read a message it should hold"; return 1; }
   local list; check wait_for 10 eval 'list="$(kanna task messages "$short")"; grep -q "held .*from a prompting task" <<<"$list"' || { echo "machine_remote_messages: task messages doesn't say it's held: $list"; return 1; }
   [[ "$list" == *"held for "*": Claude holds it for your approval in its terminal: its sender runs prompting"* ]] || { echo "machine_remote_messages: task messages doesn't say why: $list"; return 1; }
-  [[ "$(grep -c delivered <<<"$list")" == 3 ]] || { echo "machine_remote_messages: the three it read aren't delivered: $list"; return 1; }
+  [[ "$(grep -cE "delivered .*from (a task|you|the planner) on this Mac" <<<"$list")" == 3 ]] || { echo "machine_remote_messages: the three it read aren't delivered: $list"; return 1; }
 }
 
 scenario project_import M4
