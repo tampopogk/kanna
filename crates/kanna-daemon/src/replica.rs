@@ -187,11 +187,12 @@ pub struct Replica {
     clock: (i64, i64),
     seen: HashMap<String, (i64, i64)>,
     records: BTreeMap<(String, String), Record>,
+    revision: u64,
 }
 
 impl Replica {
     pub fn empty() -> Replica {
-        Replica { me: String::new(), clock: (0, 0), seen: HashMap::new(), records: BTreeMap::new() }
+        Replica { me: String::new(), clock: (0, 0), seen: HashMap::new(), records: BTreeMap::new(), revision: 0 }
     }
 
     pub fn open(db: &Db) -> rusqlite::Result<Replica> {
@@ -232,7 +233,13 @@ impl Replica {
         *seen = (*seen).max((op.at.ms, op.at.n));
         self.clock = self.clock.max((op.at.ms, op.at.n));
         let record = self.records.entry((op.task.clone(), op.birth.clone())).or_insert_with(|| Record { task: op.task.clone(), birth: op.birth.clone(), ..Default::default() });
-        record.see(op)
+        let news = record.see(op);
+        self.revision += u64::from(news);
+        news
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn record(&self, task: &str, birth: &str) -> Option<&Record> {

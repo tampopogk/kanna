@@ -124,8 +124,8 @@ impl Tasks {
     }
 
     pub(super) fn write_desk(&self, changes: &[(&str, &str, bool)], who: &str) -> Result<Vec<String>, KmuxError> {
+        let by = self.made_by(who);
         let mut replica = self.replica.borrow_mut();
-        let by = json!({ "machine": replica.me(), "who": who });
         let ops: Vec<Op> = changes.iter().map(|(task, birth, on)| replica.restate(task, birth, "desk", json!({ "on": on, "by": by }))).collect();
         self.db.atomically(|conn| replica.commit(conn, &ops)).map_err(|error| KmuxError::new("failed", format!("couldn't save the Desk in {}: {error}", db::FILE)))?;
         replica.applied(&ops);
@@ -256,14 +256,6 @@ impl Tasks {
         !target.birth.is_empty() && target.record.is_some() && !self.replica.borrow().me().is_empty()
     }
 
-    fn said_of(&self, target: &Target) -> Entry {
-        target.here.clone().unwrap_or_else(|| {
-            let record = target.record.clone().unwrap_or_default();
-            let repo = record.text("project").filter(|_| record.text("clone").is_none()).and_then(|project| self.clone_of(project)).unwrap_or_default();
-            Entry { id: target.id.clone(), name: record.text("name").map(String::from), repo, ..Default::default() }
-        })
-    }
-
     fn away_reply(&self, target: &Target, starts: bool) -> Map {
         Map::from_iter([
             ("task".to_string(), json!(target.id)),
@@ -310,10 +302,6 @@ impl Tasks {
         if let Err(error) = self.write_desk(&changes, who) {
             return responder.reply(Err(error));
         }
-        if let Some(room) = &room {
-            self.tell_planner(&self.said_of(room), What::Shelved, Some(who));
-        }
-        self.tell_planner(&self.said_of(&target), What::Picked, Some(who));
         if let Some(room) = room.filter(|room| room.here.is_some()) {
             self.act(&room.id, false, Answer::Then(Box::new(|_| {})));
         }
@@ -343,7 +331,6 @@ impl Tasks {
                 return responder.reply(Err(error));
             }
         }
-        self.tell_planner(&self.said_of(&target), What::Shelved, Some(who));
         if target.here.is_some() {
             return self.act(&target.id, false, Answer::To(responder));
         }

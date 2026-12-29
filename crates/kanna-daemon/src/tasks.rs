@@ -1,7 +1,7 @@
 use crate::agent_programs::Lookup;
 use crate::db::{self, Change, Comment, Db, Message, Place, Row};
 use addressing::{Origin, Sending};
-use crate::desk_news::{self, Merge, News, What};
+use crate::desk_news::{self, Merge, What};
 use crate::messages::{self, Channel, Ready, PHONE, PLANNER, USER};
 use crate::replica::{self, Grant, Hlc, Op, Permit, Replica, Roster};
 use crate::project_import;
@@ -32,6 +32,7 @@ mod moving;
 mod phone;
 mod planner_moving;
 mod queue_view;
+mod telling;
 pub use merging::Candidate as MergeCandidate;
 pub(crate) use moving::{valid_branch, valid_task};
 pub(crate) use phone::tail;
@@ -1188,7 +1189,7 @@ pub struct Tasks {
     merges: RefCell<HashMap<String, task_events::Check>>,
     heads: RefCell<Option<std::sync::mpsc::Sender<stacks::Heads>>>,
     following: RefCell<HashSet<PathBuf>>,
-    news: RefCell<News>,
+    news: telling::News,
     ending: RefCell<HashMap<String, Option<String>>>,
     acting: RefCell<HashMap<String, Option<String>>>,
     live: desking::Live,
@@ -1396,7 +1397,7 @@ impl Tasks {
             listen_again: Cell::new(false),
             heads: RefCell::default(),
             following: RefCell::default(),
-            news: RefCell::default(),
+            news: telling::News::default(),
             ending: RefCell::default(),
             acting: RefCell::default(),
             live: desking::Live::default(),
@@ -1760,7 +1761,7 @@ impl Tasks {
     }
 
     fn store(&self, entry: &Entry, place: Place, pane: Option<&str>, change: Option<Change>) -> Result<(), KmuxError> {
-        let staged = self.stage(entry, place, pane);
+        let staged = self.stage(entry, place, pane, change.as_ref());
         let place = if place == Place::Shelf && pane.is_none() && self.rests_on_desk(entry) { Place::Desk } else { place };
         let mut replica = self.replica.borrow_mut();
         let saved = self.db.put_with(&entry.row(place, pane), change.as_ref(), |conn| match &staged {
@@ -1816,12 +1817,13 @@ impl Tasks {
     }
 
     /// The record writes that say what a task held here is now, and the permission to take if this machine has none for it yet.
-    fn stage(&self, entry: &Entry, place: Place, pane: Option<&str>) -> Option<(String, Vec<replica::Op>, Option<Permit>)> {
+    fn stage(&self, entry: &Entry, place: Place, pane: Option<&str>, change: Option<&Change>) -> Option<(String, Vec<replica::Op>, Option<Permit>)> {
         let birth = entry.birth.clone()?;
         if self.replica.borrow().me().is_empty() {
             return None;
         }
         let clone = self.alone(&entry.repo);
+        let said = change.and_then(|change| self.said_in_record(entry, change));
         let mut replica = self.replica.borrow_mut();
         let started = entry.folder.is_some() || entry.held.is_some() || pane.is_some();
         let state = match place {
@@ -1850,6 +1852,7 @@ impl Tasks {
         };
         let extra: Vec<(&str, Value)> = [("notes", Note::values(&entry.notes)), ("queued", opt(entry.queued.as_deref())), ("acted", opt(entry.acted.as_deref())), ("why", opt(entry.why.as_deref())), ("clone", opt(clone.as_deref()))].into_iter().filter(|(field, value)| moved(field, value)).collect();
         ops.extend(replica.stage(&entry.id, &birth, &extra));
+        ops.extend(replica.stage(&entry.id, &birth, said.as_slice()));
         Some((birth, ops, permit))
     }
 
@@ -1971,6 +1974,7 @@ impl Tasks {
         let machines = self.machines();
         let now = Instant::now();
         self.away.borrow_mut().retain(|peer, _| machines.peers.iter().any(|p| p.key == *peer));
+        self.part_with_strangers(&machines);
         let vector = self.replica.borrow().vector();
         for peer in &machines.peers {
             if self.syncing.borrow().contains(&peer.key) || self.is_away(&peer.key, now) {
@@ -2012,6 +2016,7 @@ impl Tasks {
                     Ok(reply) => {
                         self.came_back(&peer);
                         self.synced.borrow_mut().insert(peer.clone(), Instant::now());
+                        self.met(&peer, &reply["vector"]);
                         self.take_ops(replica::ops_of(&reply["ops"]));
                         self.hear(&peer, reply.get("live"));
                         let ops = self.replica.borrow().ops_after(&self.db, &reply["vector"]).unwrap_or_default();
@@ -2231,6 +2236,7 @@ impl Tasks {
         let birth = string(args, "birth").unwrap_or_default();
         match action {
             "sync" => {
+                self.met(peer, &args["vector"]);
                 let replica = self.replica.borrow();
                 let ops = replica.ops_after(&self.db, &args["vector"]).map_err(|e| KmuxError::new("failed", e.to_string()))?;
                 let mut reply = Map::from_iter([("ops".to_string(), replica::ops_value(&ops)), ("vector".to_string(), replica.vector())]);
@@ -3319,7 +3325,6 @@ impl Tasks {
             self.running.borrow_mut().retain(|x| x.pane != r.pane);
             let by = self.ending.borrow_mut().remove(&r.pane).flatten().unwrap_or_else(|| "daemon".into());
             let _ = self.store(&r.entry, Place::Done, None, Some(Change::new("done").moved(r.place, Place::Done).by(Some(&by)).with("pane", json!(r.pane)).with("branch", opt(r.entry.folder.as_deref().and_then(branch_of).as_deref()))));
-            self.tell_planner(&r.entry, What::Ended { on_desk: true }, Some(&by));
             self.setting_up.borrow_mut().remove(&r.pane);
             self.tearing_down.borrow_mut().remove(&r.pane);
             self.finish(&r.entry);
@@ -3569,6 +3574,7 @@ impl Tasks {
                     sessions.kept.push(format!("{}: {error}", db::FILE));
                 }
             }
+            self.news.forget();
             self.relocate_entries(&plan);
             core.edit_panes(|pane| {
                 let mut edited = false;
@@ -4419,7 +4425,6 @@ impl Tasks {
         self.store(&entry, Place::Shelf, None, Some(Change { to: Some(Place::Shelf), ..Change::new("made") }.by(entry.by.as_deref().or(who(args)))))?;
         let value = self.described(&entry);
         insert_in_order(&mut self.entries.borrow_mut(), entry.clone());
-        self.tell_made(&entry);
         self.changed();
         self.refill();
         Ok(Map::from_iter([("task".to_string(), value)]))
@@ -4672,8 +4677,6 @@ impl Tasks {
         if let Err(error) = self.store(&entry, Place::Done, None, Some(Change::new("done").moved(Place::Shelf, Place::Done).by(by.as_deref()).with("branch", opt(entry.folder.as_deref().and_then(branch_of).as_deref())))) {
             return responder.reply(Err(error));
         }
-        let resolved = entry.queued.as_ref().and_then(|_| self.resolved_landing(&entry.id)).map(|merge| format!("its conflicts with main resolved by the queue{}", if merge.is_empty() { String::new() } else { format!(" in {}", &merge[..merge.len().min(8)]) }));
-        self.tell_planner_saying(&entry, if entry.queued.is_some() { What::Landed } else { What::Ended { on_desk: false } }, by.as_deref(), resolved);
         let short = self.short(&entry.id);
         self.take(&entry.id);
         if let Some(pane) = &entry.held {
@@ -5323,10 +5326,6 @@ impl Tasks {
         (id, changes)
     }
 
-    pub fn merged(&self, task: &str, merge: Merge) {
-        self.news.borrow_mut().merged(task, merge);
-    }
-
     fn planner_of(&self, repo: &str, planners: &[String]) -> Option<String> {
         match self.gone_to(repo) {
             Some(_) => None,
@@ -5340,68 +5339,10 @@ impl Tasks {
         planners.iter().cloned().find(|pane| alive(&core, pane) && core.pane(pane).and_then(|p| project(p.cwd.as_deref())).is_some_and(|r| same_folder(&r, repo)))
     }
 
-    fn news_for(&self, entry: &Entry, what: What, by: Option<&str>) -> Option<desk_news::Item> {
-        let planners = self.planners();
-        if !self.planner_hears(&entry.repo, &planners) {
-            return None;
-        }
-        if by.is_some_and(|by| planners.iter().any(|p| p == by) && self.planner_of(&entry.repo, &[by.to_string()]).is_some()) {
-            return None;
-        }
-        Some(desk_news::Item::new(&entry.repo, &entry.id, &self.short(&entry.id), entry.name.as_deref(), what, Instant::now()))
-    }
-
-    fn tell_planner(&self, entry: &Entry, what: What, by: Option<&str>) {
-        self.tell_planner_saying(entry, what, by, None);
-    }
-
-    pub(crate) fn tell_planner_saying(&self, entry: &Entry, what: What, by: Option<&str>, detail: Option<String>) {
-        if let Some(item) = self.news_for(entry, what, by) {
-            self.news.borrow_mut().add(item.saying(detail));
-        }
-    }
-
     pub(crate) fn resolved_landing(&self, task: &str) -> Option<String> {
         let rows = self.db.queued(false).ok()?;
         let row = rows.iter().rev().find(|q| q.task == task && q.state == "landed")?;
         (row.doc.get("resolved") == Some(&Value::Bool(true))).then(|| row.doc.get("merge").and_then(Value::as_str).unwrap_or("").to_string())
-    }
-
-    fn tell_made(&self, entry: &Entry) {
-        let Some(item) = self.news_for(entry, What::Made, entry.by.as_deref()) else { return };
-        let after = entry.after.iter().map(|id| self.label(id)).collect();
-        self.news.borrow_mut().add(item.made(&self.maker(entry.by.as_deref()), after));
-    }
-
-    fn maker(&self, by: Option<&str>) -> String {
-        let Some(pane) = by else { return "you".into() };
-        let cwd = self.core.upgrade().and_then(|core| core.pane(pane)).and_then(|p| p.cwd);
-        let task = self.task_of(pane).or_else(|| cwd.as_deref().and_then(|cwd| self.task_in_folder(Path::new(cwd))).map(|e| e.id));
-        if let Some(task) = task {
-            return self.label(&task);
-        }
-        match project(cwd.as_deref()).filter(|_| self.planners().iter().any(|p| p == pane)) {
-            Some(repo) => format!("the planner of {}", repo.file_name().map_or_else(|| repo.to_string_lossy(), |n| n.to_string_lossy())),
-            None => "you".into(),
-        }
-    }
-
-    fn tell_planners(&self, now: Instant) -> Option<Instant> {
-        let due = self.news.borrow_mut().due(now);
-        if !due.is_empty() {
-            let planners = self.planners();
-            for (repo, text) in due {
-                if !self.planner_hears(&repo, &planners) {
-                    log!("kanna-daemon: no planner runs for {repo}, so its Desk news is dropped");
-                    continue;
-                }
-                let text = self.news_from_here(&repo, text);
-                if let Err(error) = self.post(PLANNER, Some(&repo), desk_news::SENDER, &text) {
-                    log!("kanna-daemon: couldn't tell {repo}'s planner about its Desk: {}", error.message);
-                }
-            }
-        }
-        self.news.borrow().next()
     }
 
     fn looked_at(&self, args: &Value) -> Result<Map, KmuxError> {
@@ -7183,10 +7124,16 @@ esac"#, protocol.display()));
         let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
         tasks.entries.borrow_mut().push(Entry { id: "task-b914aaaa".into(), name: Some("Fix login".into()), repo: repo.clone(), agent: "claude".into(), held: Some("term-2".into()), ..Default::default() });
         let made = |by: Option<&str>, name: &str, after: Option<&str>| tasks.add(&json!({ "repo": repo, "name": name, "by": by, "after": after.map(|a| vec![a]) })).unwrap()["task"]["id"].as_str().unwrap().to_string();
-        let told = || tasks.news.borrow_mut().due(Instant::now() + Duration::from_secs(60)).into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+        tasks.join();
+        let told = || {
+            tasks.tell_planners(Instant::now());
+            tasks.tell_planners(Instant::now() + Duration::from_secs(60));
+            tasks.waiting.borrow_mut().drain(..).map(|m| m.text).collect::<Vec<_>>()
+        };
         made(Some("term-2"), "No planner", None);
         assert!(told().is_empty(), "no planner, no news");
         *tasks.planners.borrow_mut() = Some(Box::new(|| vec!["term-1".to_string()]));
+        assert!(told().is_empty(), "what was there before the planner isn't news");
         made(Some("term-1"), "The planner's", None);
         assert!(told().is_empty(), "the planner isn't told what it made");
         let by_task = made(Some("term-2"), "By a task", None);
