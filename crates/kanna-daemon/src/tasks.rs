@@ -1446,14 +1446,19 @@ impl Tasks {
 
     pub fn view(&self) -> Value {
         let started = Instant::now();
-        let view = self.viewed();
+        let shelf = self.described_shelf();
+        self.survey_from(&shelf);
+        let view = self.view_of(shelf);
         crate::perf::since("tasks.view", started);
         view
     }
 
-    fn viewed(&self) -> Value {
-        let (resting, waiting): (Vec<Entry>, Vec<Entry>) = self.entries.borrow().clone().into_iter().partition(|e| self.on_desk(e));
-        let tasks = waiting.iter().map(|e| self.described(e)).collect();
+    fn described_shelf(&self) -> Vec<Value> {
+        self.entries.borrow().clone().iter().filter(|e| !self.on_desk(e)).map(|e| self.described(e)).collect()
+    }
+
+    fn view_of(&self, shelf: Vec<Value>) -> Value {
+        let resting: Vec<Entry> = self.entries.borrow().iter().filter(|e| self.on_desk(e)).cloned().collect();
         let order = self.db.made_order().unwrap_or_default();
         let nth = |id: &str| order.iter().position(|made| made == id).unwrap_or(usize::MAX);
         let mut running: Vec<(usize, Entry, Option<String>)> = self.running.borrow().iter().map(|r| (nth(&r.entry.id), r.entry.clone(), Some(r.pane.clone()))).collect();
@@ -1468,7 +1473,7 @@ impl Tasks {
                 value
             })
             .collect();
-        json!({ "shelf": Value::Array(tasks), "desk": Value::Array(desk), "projects": self.projects(None) })
+        json!({ "shelf": Value::Array(shelf), "desk": Value::Array(desk), "projects": self.projects_surveyed(None) })
     }
 
     fn workspace_of(&self, reference: &str) -> Option<Result<String, KmuxError>> {
@@ -1673,7 +1678,8 @@ impl Tasks {
             value["queue"] = self.queue_info(entry);
         }
         value["holding"] = self.holding_of(entry).unwrap_or(Value::Null);
-        if entry.asked.is_none() && running {
+        let needs_you = || entry.held.as_deref().zip(self.core.upgrade()).and_then(|(pane, core)| core.pane(pane)).is_some_and(|p| p.status().and_then(Status::parse) == Some(Status::NeedsYou));
+        if entry.asked.is_none() && running && needs_you() {
             let live = entry.held.as_deref().and_then(|pane| self.asking_now.borrow().as_ref().and_then(|asking| asking(pane)));
             value["asked"] = live.map_or(Value::Null, |asked| asked.to_value());
         }
@@ -2386,9 +2392,7 @@ impl Tasks {
     pub(crate) fn changed(&self) {
         self.revised();
         self.follow();
-        if let Some(on_change) = self.on_change.borrow().as_ref() {
-            on_change(self.view());
-        }
+        self.tell_app();
     }
 
     pub fn prime_projects(&self) {
@@ -4533,7 +4537,7 @@ impl Tasks {
         let replied: HashSet<String> = self.waiting.borrow().iter().filter(|m| m.recipient == PLANNER).map(|m| m.sender.clone()).collect();
         let mut merging: Vec<Value> = entries.iter().filter(|e| e.queued.is_some() && repo.is_none_or(|r| e.repo == r)).map(|e| self.described(e)).collect();
         merging.sort_by_key(|v| v["queue"]["position"].as_u64().unwrap_or(u64::MAX));
-        let tasks = entries
+        let tasks: Vec<Value> = entries
             .iter()
             .filter(|e| repo.is_none_or(|r| e.repo == r) && e.queued.is_none() && !self.on_desk(e))
             .map(|e| {
@@ -4573,7 +4577,8 @@ impl Tasks {
                 self.script_said(&r.entry, Some(&r.pane), running).map(|said| (r.pane.clone(), json!(said)))
             })
             .collect();
-        let projects = self.projects(repo);
+        self.survey_from(&tasks);
+        let projects = self.projects_surveyed(repo);
         let machines = self.machines();
         let replica = self.replica.borrow();
         let twice: Map = replica
@@ -7450,6 +7455,31 @@ esac"#, protocol.display()));
         assert_eq!(view["shelf"].as_array().map(Vec::len), Some(1), "the Shelf's tasks");
         let desk: Vec<(&str, f64)> = view["desk"].as_array().unwrap().iter().map(|t| (t["pane"].as_str().unwrap(), t["madeAt"].as_f64().unwrap())).collect();
         assert_eq!(desk, vec![("p8", 20.0), ("p9", 20.0), ("p7", 30.0)], "oldest first, a tie in the order they were made");
+        fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn a_change_is_told_once_and_the_next_look_tells_only_what_came_after() {
+        let state = std::env::temp_dir().join(format!("kanna-told-once-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let core = kanna_mux::Core::default();
+        let tasks = Tasks::open(Rc::new(Db::open(&state).unwrap()), &state, core.weak(), crate::runtime::channel().0);
+        let views: Rc<RefCell<Vec<Value>>> = Rc::default();
+        let heard = Rc::clone(&views);
+        *tasks.on_change.borrow_mut() = Some(Box::new(move |view| heard.borrow_mut().push(view)));
+        tasks.entries.borrow_mut().push(Entry { id: "task-1dfb12c2".into(), name: Some("One".into()), repo: "/r".into(), agent: "claude".into(), ..Default::default() });
+        tasks.changed();
+        assert_eq!(views.borrow().len(), 1);
+        tasks.retell();
+        assert_eq!(views.borrow().len(), 1, "the change was told already");
+        tasks.found_merged(&HashSet::from(["task-1dfb12c2".to_string()]), &HashSet::from(["task-1dfb12c2".to_string()]));
+        tasks.retell();
+        assert_eq!(views.borrow().len(), 2, "what changed since is told");
+        tasks.live.retell.set(true);
+        tasks.retell();
+        tasks.retell();
+        assert_eq!(views.borrow().len(), 3, "another machine's news is told, once");
         fs::remove_dir_all(&state).unwrap();
     }
 

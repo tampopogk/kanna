@@ -405,10 +405,7 @@ fn run() -> Result<(), String> {
     *tasks.agent_programs.borrow_mut() = agent_programs::Lookup::new(terminals.env());
     let planners = Rc::downgrade(&layout);
     *tasks.planners.borrow_mut() = Some(Box::new(move || {
-        let Some(layout) = planners.upgrade() else { return vec![] };
-        let view = layout.view();
-        let workspaces = view["workspaces"].as_array().cloned().unwrap_or_default();
-        workspaces.iter().filter(|w| w["where"].get("planner").is_some()).filter_map(|w| w["dock"]["pane"].as_str().map(String::from)).collect()
+        planners.upgrade().map_or(vec![], |layout| layout.planners())
     }));
     let planners = Rc::downgrade(&layout);
     *tasks.windowless.borrow_mut() = Some(Box::new(move || {

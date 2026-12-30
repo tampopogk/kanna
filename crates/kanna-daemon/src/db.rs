@@ -1475,7 +1475,7 @@ impl Db {
     }
 
     pub fn agent_since(&self, task: &str) -> rusqlite::Result<Option<(Status, f64)>> {
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare_cached(
             "select what, at, json_extract(doc, '$.status') from task_events
              where task = ?1 and what in ('status', 'stopped', 'started') order by at desc, id desc",
         )?;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::desk;
 use crate::replica::{Peer, Record, Roster};
+use std::borrow::Cow;
 
 const QUEUE: &str = "queue";
 const CHECKED_BEFORE: &str = "commit:";
@@ -132,6 +133,7 @@ impl Tasks {
         drop(replica);
         self.sync_at.set(Instant::now());
         self.revised();
+        self.live.retell.set(true);
         Ok(ops.iter().map(|op| op.at.text()).collect())
     }
 
@@ -452,7 +454,8 @@ impl Tasks {
             log!("kanna-daemon: {id} is on the Desk, but it didn't start: {why}");
         }
         let kept = why.clone().filter(|_| on);
-        if self.known(id).is_some_and(|e| e.acted != stamp || e.why != kept) {
+        let unsaved = self.known(id).is_some_and(|e| e.acted != stamp || e.why != kept);
+        if unsaved {
             let change = kept.as_ref().map(|why| Change::new("didn't start").moved(Place::Shelf, Place::Desk).by(Some("daemon")).with("why", json!(why)));
             self.amend(id, change, |e| {
                 e.acted = stamp.clone();
@@ -460,7 +463,11 @@ impl Tasks {
             });
         }
         self.settled(id);
-        self.changed();
+        if unsaved || self.live.retell.get() {
+            self.changed();
+        } else if on {
+            self.revised();
+        }
         self.refill();
         let reply = match result {
             Ok(out) => Ok(self.with_machine(out, None)),
@@ -513,15 +520,26 @@ impl Tasks {
     }
 
     pub(super) fn retell(&self) {
-        self.survey();
-        let rev = self.live.rev.get();
-        if !self.live.retell.take() && self.live.told.replace(rev) == rev {
-            return;
+        let described = self.survey_due().then(|| self.described_shelf());
+        if let Some(described) = &described {
+            self.survey_from(described);
         }
+        if self.live.retell.get() || self.live.told.get() != self.live.rev.get() {
+            self.tell_app_with(|| described.map_or_else(|| self.view(), |described| self.view_of(described)));
+        }
+    }
+
+    pub(super) fn tell_app(&self) {
+        self.tell_app_with(|| self.view());
+    }
+
+    fn tell_app_with(&self, view: impl FnOnce() -> Value) {
         if let Some(on_change) = self.on_change.borrow().as_ref() {
-            on_change(self.view());
+            let view = view();
+            self.live.retell.set(false);
+            self.live.told.set(self.live.rev.get());
+            on_change(view);
         }
-        self.live.told.set(self.live.rev.get());
     }
 
     pub fn projects_found(&self) {
@@ -566,8 +584,8 @@ impl Tasks {
         word.to_string()
     }
 
-    fn facts(&self, entry: &Entry, pane: Option<&str>, replied: &HashSet<String>) -> Value {
-        let described = self.described(&Entry { held: pane.map(String::from), ..entry.clone() });
+    fn facts(&self, entry: &Entry, pane: Option<&str>, replied: &HashSet<String>, moving: Option<&str>, described: Option<&Value>) -> Value {
+        let described = described.map_or_else(|| Cow::Owned(self.described(&Entry { held: pane.map(String::from), ..entry.clone() })), Cow::Borrowed);
         let mut facts = Map::new();
         for key in FACTS {
             if let Some(value) = described.get(key).filter(|v| !v.is_null() && **v != json!([])) {
@@ -583,7 +601,7 @@ impl Tasks {
             ("status", opt(status)),
             ("idleSince", self.idle_since(&entry.id, status).map_or(Value::Null, num)),
             ("run", opt(self.run_stage(&entry.id).as_deref())),
-            ("moving", opt(self.moving_to(&entry.id).as_deref())),
+            ("moving", opt(moving)),
             ("replied", if replied.contains(&entry.id) { json!(true) } else { Value::Null }),
             ("merged", if self.live.merged.borrow().contains(&entry.id) { json!(true) } else { Value::Null }),
         ];
@@ -601,18 +619,26 @@ impl Tasks {
         }
     }
 
+    fn survey_due(&self) -> bool {
+        self.live.looked.get().is_none_or(|(at, seen)| seen != self.revision.get() || at.elapsed() >= SURVEY_EVERY)
+    }
+
     fn survey(&self) {
-        let revision = self.revision.get();
-        if self.live.looked.get().is_some_and(|(at, seen)| seen == revision && at.elapsed() < SURVEY_EVERY) {
-            return;
+        if self.survey_due() {
+            self.survey_from(&[]);
         }
+    }
+
+    pub(super) fn survey_from(&self, described: &[Value]) {
         if self.live.epoch.get() == 0 {
             self.live.epoch.set(replica::wall());
         }
         let replied: HashSet<String> = self.waiting.borrow().iter().filter(|m| m.recipient == PLANNER).map(|m| m.sender.clone()).collect();
         let mut open: Vec<(Entry, Option<String>)> = self.entries.borrow().iter().map(|e| (e.clone(), e.held.clone())).collect();
         open.extend(self.running.borrow().iter().map(|r| (r.entry.clone(), Some(r.pane.clone()))));
-        let now: Vec<(String, Value)> = open.iter().map(|(e, pane)| (e.id.clone(), self.facts(e, pane.as_deref(), &replied))).collect();
+        let described: HashMap<&str, &Value> = described.iter().filter_map(|task| Some((task["id"].as_str()?, task))).collect();
+        let moving = self.moving_out();
+        let now: Vec<(String, Value)> = open.iter().map(|(e, pane)| (e.id.clone(), self.facts(e, pane.as_deref(), &replied, moving.get(&e.id).map(String::as_str), described.get(e.id.as_str()).copied()))).collect();
         let mut mine = self.live.mine.borrow_mut();
         mine.retain(|id, _| now.iter().any(|(open, _)| open == id));
         let next = self.live.rev.get() + 1;
@@ -622,7 +648,7 @@ impl Tasks {
                 mine.insert(id, (next, facts));
             }
         }
-        self.live.looked.set(Some((Instant::now(), revision)));
+        self.live.looked.set(Some((Instant::now(), self.revision.get())));
     }
 
     pub(super) fn live_after(&self, seen: &Value) -> Option<Value> {
@@ -716,8 +742,11 @@ impl Tasks {
     }
 
     pub(super) fn projects(&self, only: Option<&str>) -> Vec<Value> {
-        self.live.looked.set(None);
-        self.survey();
+        self.survey_from(&[]);
+        self.projects_surveyed(only)
+    }
+
+    pub(super) fn projects_surveyed(&self, only: Option<&str>) -> Vec<Value> {
         let only = only.map(|repo| (repo.to_string(), self.desk_key(repo)));
         let mut projects = self.seen();
         if let Some((repo, Some(key))) = &only {

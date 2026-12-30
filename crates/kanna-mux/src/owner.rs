@@ -133,6 +133,10 @@ impl LayoutOwner {
         }
     }
 
+    pub fn planners(&self) -> Vec<String> {
+        self.model.workspaces().iter().filter(|ws| matches!(ws.place, Where::Planner(_))).map(|ws| ws.dock.pane.clone()).collect()
+    }
+
     pub fn saved_planners(&self) -> HashSet<String> {
         let workspaces = self.saved.as_ref().and_then(|saved| saved.get("workspaces")).and_then(Value::as_array).into_iter().flatten();
         workspaces.filter(|ws| matches!(Where::read(ws.get("where")), Some(Where::Planner(_)))).filter_map(|ws| ws.get("dock")?.get("pane")?.as_str().map(String::from)).collect()
@@ -899,6 +903,7 @@ mod tests {
         assert_eq!(command(&mut owner, "task", json!({ "action": "claim", "task": "ws-1" }))["error"]["code"], "not_found");
         assert_eq!(command(&mut owner, "task", json!({ "action": "planner", "task": "ws-1", "app": "daemon" }))["was"], json!({ "planner": "mac" }));
         assert_eq!(owner.view()["workspaces"][0]["where"], json!({ "planner": "daemon" }));
+        assert_eq!(owner.planners(), ["p1"], "the planners' panes, without the tasks'");
         assert_eq!(command(&mut owner, "task", json!({ "action": "planner", "task": "ws-1", "app": "mac" }))["was"], json!({ "planner": "daemon" }));
         assert_eq!(command(&mut owner, "move", json!({ "pane": "p1", "dock": "right" }))["error"]["code"], "not_a_task");
 

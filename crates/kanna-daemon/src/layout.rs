@@ -91,6 +91,10 @@ impl DaemonLayout {
         Value::Object(self.owner.borrow().view())
     }
 
+    pub fn planners(&self) -> Vec<String> {
+        self.owner.borrow().planners()
+    }
+
     pub fn flush(&self) {
         if self.panes_changed.take() {
             let table = self.core.borrow().as_ref().and_then(WeakCore::upgrade).map(|core| core.with_panes(pane_table));

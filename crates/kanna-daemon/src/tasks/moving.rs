@@ -150,8 +150,11 @@ impl Tasks {
     }
 
     pub(super) fn moving_to(&self, task: &str) -> Option<String> {
-        let saved = transfer::under_way(&self.db, OUT).into_iter().find(|t| t.task == task)?;
-        Some(saved.text("to").unwrap_or("another machine").to_string())
+        self.moving_out().remove(task)
+    }
+
+    pub(super) fn moving_out(&self) -> HashMap<String, String> {
+        transfer::under_way(&self.db, OUT).into_iter().rev().map(|t| (t.task.clone(), t.text("to").unwrap_or("another machine").to_string())).collect()
     }
 
     pub(super) fn move_task(self: &Rc<Self>, args: &Value, responder: Responder) {
