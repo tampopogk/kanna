@@ -245,7 +245,7 @@ do_report() {
     stray=0; for pair in $(strays "$wt"); do s="$(kb "$wt/${pair%%:*}")"; stray=$((stray + s)); done
     [[ "$wt" == "$main" ]] && [[ -n "$(local_store)" ]] && stray=$((stray + $(kb "$main/target/_shared")))
     t_whole=$((t_whole + whole)); t_here=$((t_here + here)); t_stray=$((t_stray + stray))
-    [[ "$state" == ended ]] && t_ended=$((t_ended + here))
+    [[ "$state" == ended ]] && t_ended=$((t_ended + $(kb "$wt/target" $(for pair in $(kanna_build_dirs); do kanna_build_dir "$wt" "$pair"; done))))
     note="$(strays "$wt" | sed -e 's/:.*//' -e 's#^target/##' | tr '\n' ' ')"
     rows="$rows$whole	$(human "$whole")	$(human "$here")	$(human "$stray")	$state	${wt#"$main/"}	$note
 "
@@ -262,7 +262,7 @@ do_report() {
   echo "STRAY: build folders that belong on the targets root, [named]; move takes them there"
   echo "TASK: live (on the Desk, the Shelf or merging), ended (sweep removes its build output), - (not a task's), ? (kanna didn't answer)"
   echo
-  say "$(echo "$all" | grep -c .) checkouts: $(human "$t_whole") on this disk, $(human "$t_here") of it in target/, $(human "$t_stray") stray, $(human "$t_ended") in target/ of ended tasks"
+  say "$(echo "$all" | grep -c .) checkouts: $(human "$t_whole") on this disk, $(human "$t_here") of it in target/, $(human "$t_stray") stray, $(human "$t_ended") of it ended tasks' build output (sweep removes it)"
   if [[ -z "$root" ]]; then say "targets isn't set in $(kanna_targets_config "$main"): builds stay in target/"
   elif [[ -z "$mounted" ]]; then say "The volume $(kanna_targets_unmounted "$root") isn't mounted"; fi
 }
