@@ -4,6 +4,8 @@ import KannaWindows
 struct DeskEntry {
     let task: String
     let name: String?
+    let message: String?
+    let born: Double?
     let machine: String
     let here: Bool
     let pane: String?
@@ -23,6 +25,8 @@ struct DeskEntry {
         self.machine = machine
         self.here = here
         name = row["name"]?.string
+        message = row["message"]?.string
+        born = row["born"]?.number
         pane = row["pane"]?.string
         workspace = row["workspace"]?.string
         awaySince = row["awaySince"]?.number
@@ -178,7 +182,7 @@ extension AppController {
             let running = entry["running"]?.bool == true && pane.flatMap { agentStatuses.statuses[$0] } != "exited"
             let status = offline(row.link) ? nil : entry["running"]?.bool == true ? pane.flatMap { agentStatuses.statuses[$0] } ?? entry["status"]?.string : ShelfTask.last(stopped: entry["stopped"]?.string)
             let waits = (entry["waits"]?.array ?? []).compactMap { $0["name"]?.string ?? $0["id"]?.string }
-            return ShelfTask(id: row.task, name: name, message: entry["message"]?.string, from: entry["by"]?.string.flatMap(taskName), madeAt: entry["madeAt"]?.number, waits: waits,
+            return ShelfTask(id: row.task, name: name, message: entry["message"]?.string ?? row.message, from: entry["by"]?.string.flatMap(taskName), madeAt: entry["madeAt"]?.number ?? row.born, waits: waits,
                              agent: ShelfTask.program(entry["agent"]?.string), pane: pane, branch: entry["branch"]?.string, stack: ShelfTask.stack(entry), status: status, queue: QueueSpot(entry["queue"]) ?? (merging ? QueueSpot(["state": "waiting"]) : nil),
                              failed: entry["mergeFailed"]?["why"]?.string, running: running, failedEntry: entry["mergeFailed"]?["queue"]?.string, holding: ShelfTask.holding(entry, running: running, status: status),
                              machine: many ? row.machine : nil, offline: away, state: row.state)

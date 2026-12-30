@@ -91,6 +91,7 @@ pub fn view(records: &[&Record], peers: &[Peer], me: &Peer, away: Away) -> Vec<V
         let row = json!({
             "id": record.task,
             "name": record.get("name"),
+            "message": record.text("message"),
             "machine": machine,
             "here": owner == me.key,
             "pane": null,
@@ -217,6 +218,15 @@ mod tests {
         assert_eq!((ids(&a["desk"]), ids(&a["shelf"])), (ids(&b["desk"]), ids(&b["shelf"])));
         assert_eq!((&a["count"], &a["limit"], &a["project"], &a["name"]), (&json!(3), &json!(3), &json!(PROJECT_KEY), &json!("y")));
         assert_eq!((&a["desk"][0]["machine"], &a["desk"][0]["here"], &b["desk"][0]["here"]), (&json!("studio"), &json!(false), &json!(true)));
+    }
+
+    #[test]
+    fn a_task_carries_its_first_message_on_every_machine() {
+        let mut rig = Rig::new();
+        rig.task("b", "task-1", 1).set("b", "task-1", 1, &[("message", json!("Fix the needle"))]);
+        for me in ["a", "b"] {
+            assert_eq!(rig.seen_by(me, &|_| None)[0]["shelf"][0]["message"], "Fix the needle");
+        }
     }
 
     #[test]

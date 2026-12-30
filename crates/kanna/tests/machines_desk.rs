@@ -269,6 +269,27 @@ fn edits_made_apart_join_and_going_over_the_limit_moves_nothing_off() {
 }
 
 #[test]
+fn a_search_finds_another_machines_task_by_its_first_message_while_that_is_there_and_away() {
+    let mut two = two(machine);
+    let make = |name: &str, message: &str| new_task(&two.b, &two.there, &[name, message, "--agent", &agent(&two.b)]);
+    let (on, off) = (make("On the Desk", "work 600 uniqueneedle"), make("On the Shelf", "work 600 uniqueneedle"));
+    let other = make("Another", "work 600");
+    two.both_know(&[&on, &off, &other]);
+    picked(&two.a, &on);
+    let finds = |daemon: &Daemon, repo: &Path| {
+        let text = daemon.kanna_in(repo, &["task", "list", "UNIQUEneedle"]).ok();
+        assert!(text.contains("On the Desk") && text.contains("On the Shelf") && !text.contains("Another"), "{text}");
+    };
+    within(30, "the studio to start it", || runs(&two.a, &on));
+    finds(&two.b, &two.there);
+    finds(&two.a, &two.here);
+
+    saved_then_stopped(&mut two.b);
+    within(60, "the mbp to see the studio is away", || row(&two.a, &on)["awaySince"].is_number());
+    finds(&two.a, &two.here);
+}
+
+#[test]
 fn a_pick_and_a_shelve_made_while_its_machine_is_away_are_each_acted_on_once() {
     let mut two = two(machine);
     let (task, off) = (two.on_b("Picked while away"), two.on_b("Shelved while away"));

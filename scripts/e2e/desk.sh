@@ -1155,9 +1155,16 @@ row_motion() {
   sleep 0.5
   n="$(new_task arriving)" || return 1
   check wait_for 5 eval '[[ "$(desk shelf)" == "[\"$n\"]" ]]' || { moved "the new task isn't on the Shelf"; return 1; }
-  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$n\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { moved "the arriving row couldn't be clicked"; return 1; }
-  check test "$(desk motion.deskView.arrived)" == "[\"shelf/$n\"]" || { moved "the arrival wasn't the last update"; return 1; }
-  check test "$(desk motion.deskView.why)" == animated || { moved "one row arriving didn't animate"; return 1; }
+  local seen; seen="$(python3 -c 'import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect(sys.argv[1]); lines = s.makefile()
+def ask(cmd, **args):
+    s.sendall((json.dumps({"id": 1, "cmd": cmd, "args": {"window": "d1", **args}}) + "\n").encode())
+    return json.loads(lines.readline())
+motion = ask("debug.desk")["motion"]["deskView"]
+print(json.dumps({"motion": motion, "clicked": ask("debug.click", shelf=sys.argv[2]).get("ok")}))' "$KANNA_SOCKET" "$n")"
+  check test "$(echo "$seen" | field clicked)" == True || { moved "the arriving row couldn't be clicked: $seen"; return 1; }
+  check test "$(echo "$seen" | field motion.arrived)" == "[\"shelf/$n\"]" || { moved "the arrival wasn't the last update before the click: $seen"; return 1; }
+  check test "$(echo "$seen" | field motion.why)" == animated || { moved "one row arriving didn't animate: $seen"; return 1; }
   check wait_for 5 eval '[[ "$(ws "$n" where)" == desk ]]' || { moved "clicking the row as it arrived didn't move it to the Desk"; state; return 1; }
   check wait_for 5 eval '[[ "$(desk tasks | count)" == 3 && "$(desk shelf)" == "[]" ]]' || { moved "the row didn't end on the Desk"; return 1; }
   check test "$(desk motion.deskView.why)" == animated || { moved "a row moving from the Shelf to the Desk didn't animate"; return 1; }

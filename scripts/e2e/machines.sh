@@ -173,8 +173,11 @@ scenario one_desk_away M4
 one_desk_away() {
   local vm vm_pid vm_app repo md vd a b ap bp
   one_desk_picked one_desk_away || return 1
-  local c; c="$(cd "$repo" && vmk --json task new "Later" "hello" | field task.id)" || { echo "one_desk_away line $LINENO"; return 1; }
+  local c; c="$(cd "$repo" && vmk --json task new "Later" "hello far needle" | field task.id)" || { echo "one_desk_away line $LINENO"; return 1; }
   check wait_for 20 eval '[[ "$(mdesk shelf)" == "[\"$c@vm\"]" ]]' || { echo "one_desk_away: vm's new task isn't on mbp's Shelf"; mdesk shelf; return 1; }
+  key cmd+f; raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"needle"}}' >/dev/null
+  check wait_for 5 eval '[[ "$(mdesk search.query) $(mdesk search.found)" == "needle [\"$c@vm\"]" ]]' || { echo "one_desk_away: a search on mbp doesn't find vm's task by its first message"; mdesk search; return 1; }
+  key escape; key escape
   stop_pid "$vm_app"; kill "$vm_pid"
   check wait_for 20 eval '[[ "$(mdesk times.1.sub)" =~ ^offline\ since\ [0-9]{2}:[0-9]{2}\ ·\ was\ idle\ ·\ on\ vm$ ]]' || { echo "one_desk_away: an away task's row"; mdesk times; return 1; }
   sleep 0.5; snap "$md" one_desk_away-shelf >/dev/null
