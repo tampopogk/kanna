@@ -6,9 +6,24 @@ extension AppController {
         let (machine, path) = MachineIDs.split(location: root)
         request("queue", ["action": "list", "repo": .string(path), "recent": 8], on: .some(machine)) { [weak self, weak controller] reply in
             guard let self, let controller, controller.projectRoot == root, let list = reply["queue"]?.array else { return }
-            controller.queue = list.map(QueueEntry.init)
+            let counted = controller.mergeCount
+            if let view = reply["view"], let groups = view["groups"]?.array {
+                let live = groups.flatMap { group in (group["rows"]?.array ?? []).map { QueueEntry($0, on: group) } }
+                let ended = (view["recent"]?.array ?? []).map(QueueEntry.init)
+                controller.queue = live + ended
+                controller.queueLive = view["live"]?.number.map { Int($0) }
+                controller.queueAway = groups.compactMap(QueueAway.init).first
+            } else {
+                controller.queue = list.map(QueueEntry.init)
+                controller.queueLive = nil
+                controller.queueAway = nil
+            }
             controller.queueBatch = reply["batches"]?.array?.first { $0["state"]?.string == "open" }.map(QueueBatch.init)
-            guard controller.shownPage == WindowController.pages[5] else { return }
+            controller.queueOrigin = reply["origins"]?.array?.compactMap(QueueOrigin.init).first
+            guard controller.shownPage == WindowController.pages[5] else {
+                if controller.mergeCount != counted { redraw(controller) }
+                return
+            }
             redraw(controller)
             controller.queuePage.motion.caughtUp()
         }
@@ -57,9 +72,9 @@ extension AppController {
 
     private func readyQueue(_ controller: WindowController) {
         guard controller.page == MergeQueuePage.title else { return }
-        controller.queueMachine = controller.projectRoot.flatMap { MachineIDs.split(location: $0).0 }
         if queueTimer == nil { loadQueue(controller) }
-        controller.queuePage.show(controller.queue, batch: controller.queueBatch)
+        controller.queuePage.show(controller.queue, batch: controller.queueBatch, origin: controller.queueOrigin, away: controller.queueAway)
+        controller.queueMachine = controller.queuePage.selected?.machine ?? controller.projectRoot.flatMap { MachineIDs.split(location: $0).0 }
         let entry = controller.queueEntry
         if let ended = controller.queueEnded { shows(Replay.id(ended.path, on: controller.queueMachine, version: ended.stamp), in: ended.id) }
         guard let path = entry.path else { return }
@@ -85,17 +100,27 @@ extension AppController {
         redraw(controller)
     }
 
+    func retryOrigin(_ controller: WindowController) {
+        guard let root = controller.projectRoot else { return }
+        let (machine, path) = MachineIDs.split(location: root)
+        controller.note = ""
+        request("queue", ["action": "retry", "repo": .string(path)], on: .some(machine)) { [weak self, id = controller.id] reply in
+            self?.noted(id, reply, otherwise: "origin wasn't asked again")
+            self?.queueChanged()
+        }
+    }
+
     func queueChanged() {
         controllers.values.filter { $0.shownPage == WindowController.pages[5] }.forEach(loadQueue)
     }
 
     private func refreshQueues() {
-        let showing = controllers.values.filter { $0.shownPage == WindowController.pages[5] }
-        guard !showing.isEmpty else {
+        let projects = controllers.values.filter { $0.projectRoot != nil }
+        guard !projects.isEmpty else {
             queueTimer?.invalidate()
             queueTimer = nil
             return
         }
-        showing.forEach(loadQueue)
+        projects.forEach(loadQueue)
     }
 }

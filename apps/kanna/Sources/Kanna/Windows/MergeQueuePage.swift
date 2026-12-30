@@ -1,6 +1,22 @@
 import AppKit
 import KannaWindows
 
+struct QueueAway: Equatable {
+    let machine: String
+    let since: Double?
+
+    init?(_ group: JSON) {
+        guard group["away"]?.bool == true, let machine = group["machine"]?.string else { return nil }
+        self.machine = machine
+        since = group["since"]?.number
+    }
+
+    var said: String {
+        let when = since.map { Date(timeIntervalSince1970: $0).formatted(date: .omitted, time: .shortened) }.map { " since \($0)" } ?? ""
+        return "\(machine), where this queue lands, is offline\(when). This is the queue as it last said."
+    }
+}
+
 struct QueueEntry: Equatable {
     let id: String
     let task: String
@@ -33,6 +49,12 @@ struct QueueEntry: Equatable {
     let suspects: Int
     let merge: String?
     let waits: String?
+    let head: String?
+    let refused: Bool
+    let offOrigin: Bool
+    let join: Bool
+    var machine: String?
+    var lands: String?
     var after: String?
 
     init(_ json: JSON) {
@@ -68,7 +90,22 @@ struct QueueEntry: Equatable {
         suspects = doc?["suspects"]?.number.map { Int($0) } ?? 0
         merge = doc?["merge"]?.string
         waits = doc?["waits"]?.string
+        head = json["head"]?.string
+        refused = needs != nil && doc?["refused"]?.bool == true
+        offOrigin = json["offOrigin"]?.bool == true
+        join = doc?["join"]?.bool == true
+        lands = json["lands"]?.string
     }
+
+    init(_ json: JSON, on group: JSON) {
+        self.init(json)
+        machine = group["here"]?.bool == true ? nil : group["machine"]?.string
+        lands = group["machine"]?.string ?? lands
+    }
+
+    static let offOriginSaid = "not on origin yet"
+
+    func named(_ entry: String) -> Bool { id == entry || (!join && task == entry) }
 
     static func ordinal(_ n: Int) -> String {
         let suffix = (11...13).contains(n % 100) ? "th" : n % 10 == 1 ? "st" : n % 10 == 2 ? "nd" : n % 10 == 3 ? "rd" : "th"
@@ -107,14 +144,29 @@ struct QueueEntry: Equatable {
             return ["needs you", needs, Self.clock(from: since)].compactMap { $0 }.joined(separator: " · ")
         case "testing":
             let on = ["\(doing) on \(main)", Self.short(base)].compactMap { $0 }.joined(separator: " ")
-            return [on + (branch.map { " + \($0)" } ?? ""), Self.clock(from: since)].compactMap { $0 }.joined(separator: " · ")
+            return [on + (branch.map { " + \($0)" } ?? "") + (join ? Self.short(head).map { " \($0)" } ?? "" : ""), Self.clock(from: since)].compactMap { $0 }.joined(separator: " · ")
         case "landing": return why.map { "landing · waits: \($0)" } ?? "landing on \(main)"
         case "failed": return ["failed", why, DeskTask.ago(endedAt), "back on the Shelf"].compactMap { $0 }.joined(separator: " · ")
-        case "landed": return [Self.short(landed).map { "landed as \($0)" } ?? "landed", DeskTask.ago(endedAt), Self.clock(from: since, to: endedAt).map { "tested in \($0)" }, resolved ? "conflicts resolved by the queue" : nil].compactMap { $0 }.joined(separator: " · ")
+        case "landed": return [Self.short(landed).map { "landed as \($0)" } ?? "landed", offOrigin ? Self.offOriginSaid : nil, DeskTask.ago(endedAt), Self.clock(from: since, to: endedAt).map { "tested in \($0)" }, resolved ? "conflicts resolved by the queue" : nil].compactMap { $0 }.joined(separator: " · ")
         default:
             if let waits { return waits }
             return ([after.map { "waiting · tested on top of \u{201C}\($0)\u{201D}" } ?? "waiting"] + [branch].compactMap { $0 }).joined(separator: " · ")
         }
+    }
+}
+
+struct QueueOrigin: Equatable {
+    let title: String
+    let detail: String
+    let needs: Bool
+    let retry: Bool
+
+    init?(_ json: JSON) {
+        guard let told = json["told"], let title = told["title"]?.string else { return nil }
+        self.title = title
+        detail = told["detail"]?.string ?? ""
+        needs = told["needs"]?.bool == true
+        retry = told["retry"]?.bool == true
     }
 }
 
@@ -239,9 +291,11 @@ final class MergeQueuePage: NSView {
     private let document = QueueDocument()
     private var shown: [QueueEntry]?
     private(set) var batch: QueueBatch?
+    private(set) var origin: QueueOrigin?
     private var picked: String?
     var onTakeOut: ((String) -> Void)?
     var onResume: ((String) -> Void)?
+    var onRetry: (() -> Void)?
     var onPick: (() -> Void)?
     var onFocus: (() -> Void)?
     let motion = RowAnimator("queue")
@@ -286,6 +340,8 @@ final class MergeQueuePage: NSView {
     var entryShown: QueueShown {
         guard let entry = selected else { return .note(shown == nil ? "" : "Nothing is merging. Tell a ready task's agent to merge and it shows here.") }
         switch entry.state {
+        case "testing" where entry.refused:
+            return .note("Its tests passed, but \(entry.needs ?? "origin refuses the push").\n\nThe push is tried again every 5 minutes. The entries behind it wait.")
         case "testing" where entry.needs != nil:
             return entry.asks.map { .doc(entry.id, $0) } ?? .note(entry.told ?? entry.needs ?? "")
         case "testing", "landing":
@@ -300,14 +356,25 @@ final class MergeQueuePage: NSView {
     }
 
     func center(of entry: String, takeOut: Bool = false, resume: Bool = false) -> NSPoint? {
-        guard window != nil, let row = document.subviews.compactMap({ $0 as? QueueRowView }).first(where: { $0.entry.id == entry || $0.entry.task == entry }) else { return nil }
+        guard window != nil, let row = document.subviews.compactMap({ $0 as? QueueRowView }).first(where: { $0.entry.named(entry) }) else { return nil }
         if resume, row.entry.needs == nil { return nil }
+        if takeOut, row.entry.join { return nil }
         document.scrollToVisible(row.frame)
         return row.convert(resume ? row.resumeCenter : takeOut ? row.takeOutCenter : NSPoint(x: 40, y: row.bounds.midY), to: nil)
     }
 
-    func show(_ entries: [QueueEntry]?, batch: QueueBatch? = nil) {
+    var retryCenter: NSPoint? {
+        guard window != nil, let line = document.subviews.compactMap({ $0 as? QueueOriginView }).first, let center = line.retryCenter else { return nil }
+        document.scrollToVisible(line.frame)
+        return line.convert(center, to: nil)
+    }
+
+    private(set) var away: QueueAway?
+
+    func show(_ entries: [QueueEntry]?, batch: QueueBatch? = nil, origin: QueueOrigin? = nil, away: QueueAway? = nil) {
         self.batch = batch
+        self.origin = origin
+        self.away = away
         var entries = entries
         if var list = entries {
             var before: String?
@@ -322,7 +389,7 @@ final class MergeQueuePage: NSView {
     }
 
     func pick(_ entry: String) {
-        picked = entries.first { $0.id == entry || $0.task == entry }?.id ?? entry
+        picked = entries.first { $0.named(entry) }?.id ?? entry
         lay()
         onPick?()
     }
@@ -387,7 +454,22 @@ final class MergeQueuePage: NSView {
         let batch = self.batch.flatMap { batch in live.contains { $0.batch == batch.id } ? batch : nil }
         let inside = live.filter { $0.batch != nil && $0.batch == batch?.id }, waiting = live.filter { $0.batch == nil || $0.batch != batch?.id }
         let count = batch == nil ? "\(live.count) in line" : "\(inside.count) in a batch" + (waiting.isEmpty ? "" : ", \(waiting.count) waiting")
-        y = header("Merging", detail: "into \(main)\(at)", count: live.isEmpty ? "" : count, y: y, left: left, width: width)
+        let place = live.first?.machine.map { " on \($0)" } ?? ""
+        y = header("Merging", detail: "into \(main)\(at)\(place)", count: live.isEmpty ? "" : count, y: y, left: left, width: width)
+        if let away {
+            let note = label(away.said, color: .systemOrange)
+            note.frame.origin = NSPoint(x: left, y: y)
+            fixtures.append(("away", note))
+            y += note.frame.height + 8
+        }
+        if let origin {
+            let line = QueueOriginView(origin: origin, width: width + 2)
+            line.onRetry = { [weak self] in self?.onRetry?() }
+            line.frame.origin = NSPoint(x: left - 1, y: y)
+            document.addSubview(line)
+            fixtures.append(("origin", line))
+            y += line.frame.height + 12
+        }
         var box: (view: QueueBatchBox, top: CGFloat)?
         if let batch {
             let frame = QueueBatchBox()
@@ -450,7 +532,7 @@ final class MergeQueuePage: NSView {
                 pick(entry.id)
             }
             row.onTakeOut = { [weak self] in self?.onTakeOut?(entry.task) }
-            row.onResume = { [weak self] in entry.run.map { self?.onResume?($0) } }
+            row.onResume = { [weak self] in entry.refused ? self?.onRetry?() : entry.run.map { self?.onResume?($0) } }
             row.frame.origin = NSPoint(x: left - 10, y: y)
             document.addSubview(row)
             rows.append((entry.id, row))
@@ -470,6 +552,54 @@ final class MergeQueuePage: NSView {
 
 private final class QueueDocument: NSView {
     override var isFlipped: Bool { true }
+}
+
+@MainActor
+private final class QueueOriginView: NSView {
+    private let origin: QueueOrigin
+    private let said = NSTextField(wrappingLabelWithString: "")
+    private let again = NSTextField(labelWithString: "")
+    var onRetry: (() -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    init(origin: QueueOrigin, width: CGFloat) {
+        self.origin = origin
+        super.init(frame: .zero)
+        let text = NSMutableAttributedString(string: origin.title, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: origin.needs ? NSColor.systemOrange : NSColor.labelColor])
+        text.append(NSAttributedString(string: " " + origin.detail, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]))
+        said.attributedStringValue = text
+        said.isSelectable = false
+        again.stringValue = origin.needs ? "Try again" : "Try now"
+        again.font = .systemFont(ofSize: 12)
+        again.textColor = .controlAccentColor
+        again.isHidden = !origin.retry
+        again.sizeToFit()
+        let room = width - 24 - (origin.retry ? again.frame.width + 14 : 0)
+        let tall = said.sizeThatFits(NSSize(width: room, height: .greatestFiniteMagnitude)).height.rounded(.up)
+        frame.size = NSSize(width: width, height: tall + 16)
+        said.frame = NSRect(x: 12, y: 8, width: room, height: tall)
+        again.frame.origin = NSPoint(x: width - again.frame.width - 12, y: 8)
+        [said, again].forEach(addSubview)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var retryCenter: NSPoint? { origin.retry ? NSPoint(x: again.frame.midX, y: again.frame.midY) : nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        (origin.needs ? NSColor.systemOrange.withAlphaComponent(0.6) : NSColor.separatorColor).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if origin.retry, again.frame.insetBy(dx: -8, dy: -8).contains(convert(event.locationInWindow, from: nil)) { return onRetry?() ?? () }
+        super.mouseDown(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
 }
 
 @MainActor
@@ -568,8 +698,11 @@ private final class QueueRowView: NSView {
         let said = NSMutableAttributedString(string: entry.said, attributes: [.font: small, .foregroundColor: entry.needs != nil || (entry.state == "landing" && entry.why != nil) ? NSColor.systemOrange : NSColor.secondaryLabelColor])
         if entry.state == "failed" { said.addAttribute(.foregroundColor, value: NSColor.systemRed, range: NSRange(location: 0, length: 6)) }
         if entry.putBack, entry.needs == nil { said.addAttribute(.foregroundColor, value: NSColor.systemRed, range: NSRange(location: 0, length: min(said.length, 21))) }
-        sub.attributedStringValue = said
         sub.lineBreakMode = .byTruncatingTail
+        if entry.state == "landed", entry.offOrigin { said.addAttribute(.foregroundColor, value: NSColor.systemOrange, range: (said.string as NSString).range(of: QueueEntry.offOriginSaid)) }
+        sub.attributedStringValue = said
+        if entry.refused { carry.stringValue = "Try again" }
+        go.isHidden = entry.join
         if let number {
             let count = NSTextField(labelWithString: "\(number)")
             count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
@@ -668,7 +801,7 @@ private final class QueueRowView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if entry.live, go.frame.insetBy(dx: -8, dy: -8).contains(point) { return onTakeOut?() ?? () }
+        if entry.live, !entry.join, go.frame.insetBy(dx: -8, dy: -8).contains(point) { return onTakeOut?() ?? () }
         if entry.needs != nil, carry.frame.insetBy(dx: -8, dy: -8).contains(point) { return onResume?() ?? () }
         onPick?()
     }

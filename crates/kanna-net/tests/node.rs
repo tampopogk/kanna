@@ -11,12 +11,23 @@ struct Machine {
     saved: Arc<Mutex<Value>>,
     served: Arc<Mutex<Vec<(String, Value)>>>,
     apps: Arc<Mutex<Vec<(String, Value, UnixStream)>>>,
+    replicas: Arc<Mutex<Vec<(String, Value)>>>,
+    inbox: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
 
 impl Host for Machine {
     fn request(&self, from: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>) {
         self.served.lock().unwrap().push((from.clone(), request.clone()));
         reply(json!({ "id": request["id"], "ok": true, "cmd": request["cmd"], "from": from }))
+    }
+
+    fn replica(&self, peer: String, request: Value, reply: Box<dyn FnOnce(Value) + Send>) {
+        self.replicas.lock().unwrap().push((peer.clone(), request.clone()));
+        reply(json!({ "id": request["id"], "ok": true, "peer": peer }))
+    }
+
+    fn inbox(&self) -> Option<std::path::PathBuf> {
+        self.inbox.lock().unwrap().clone()
     }
 
     fn confirm(&self, question: Value, answer: Box<dyn FnOnce(Result<bool, String>) + Send>) {
@@ -50,7 +61,7 @@ async fn server(name: &str, saved: Value, port: u16, secret: SecretKey, release:
     let host = Machine::default();
     *host.yes.lock().unwrap() = true;
     let capabilities = json!({ "os": release["os"], "arch": release["arch"] });
-    let config = Config { secret, saved, name: name.into(), capabilities, port: Some(port), mdns: false, release };
+    let config = Config { secret, saved, name: name.into(), capabilities, port: Some(port), mdns: false, release, patience: kanna_net::PATIENCE };
     (Node::start(config, Box::new(host.clone())).await.unwrap(), host)
 }
 
@@ -107,11 +118,13 @@ async fn a_paired_machine_takes_commands_and_an_unpaired_or_revoked_one_is_refus
     }
 
     stranger.addr(&vm.key(), &format!("127.0.0.1:{}", vm.port())).unwrap();
-    let refused = stranger.call(&vm.key(), json!({ "id": 1, "cmd": "list" })).await.unwrap_err();
-    assert_eq!(refused.code, "unpaired", "{refused:?}");
-    let ping = stranger.ping(&vm.key()).await.unwrap();
+    assert_eq!(stranger.call(&vm.key(), json!({ "id": 1, "cmd": "list" })).await.unwrap_err().code, "unpaired", "a machine doesn't dial one it isn't paired with");
+    assert_eq!(stranger.ping(&vm.key()).await.unwrap_err().code, "unpaired");
+    let raw = Client::start(SecretKey::generate()).await.unwrap();
     for kind in KINDS {
-        assert_eq!(ping["streams"][kind]["error"]["code"], "unpaired", "{kind}");
+        let refused = raw.open(&vm.key(), &[format!("127.0.0.1:{}", vm.port())], None, json!({ "kind": kind, "protocol": 4 })).await.err().unwrap();
+        assert_eq!(refused.code, "unpaired", "{kind}: {refused:?}");
+        assert!(refused.message.contains("it doesn't know this machine's key"), "the machine reached refuses it itself: {kind}: {refused:?}");
     }
     assert!(vm_host.served.lock().unwrap().iter().all(|(from, _)| from == "mbp"));
 
@@ -121,6 +134,34 @@ async fn a_paired_machine_takes_commands_and_an_unpaired_or_revoked_one_is_refus
     let refused = vm.call("mbp", json!({ "id": 2, "cmd": "list" })).await.unwrap_err();
     assert_eq!(refused.code, "revoked", "{refused:?}");
     assert_eq!(names(&mbp), [("linux-vm".to_string(), false), ("mbp".to_string(), true)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_is_who_the_stream_came_from_never_what_a_request_says() {
+    let (mbp, _) = machine("mbp", json!({})).await;
+    let (vm, vm_host) = machine("linux-vm", json!({})).await;
+    pair(&mbp, &vm).await.unwrap();
+    let inbox = std::env::temp_dir().join(format!("kanna-net-peer-{}", std::process::id()));
+    std::fs::create_dir_all(&inbox).unwrap();
+    *vm_host.inbox.lock().unwrap() = Some(inbox.clone());
+
+    let synced = mbp.exchange("linux-vm", json!({ "id": 3, "cmd": "replica", "args": { "action": "sync", "peer": "someone-else" } })).await.unwrap();
+    assert_eq!(synced, json!({ "id": 3, "ok": true, "peer": mbp.key() }));
+    let bundle = inbox.join("out.bundle");
+    std::fs::write(&bundle, b"bundle").unwrap();
+    let moved = mbp.transfer(&vm.key(), "move-1", json!({ "peer": "someone-else", "file": "/etc/hosts" }), &bundle).await.unwrap();
+    assert_eq!(moved["peer"], mbp.key(), "{moved}");
+    {
+        let replicas = vm_host.replicas.lock().unwrap();
+        assert_eq!(replicas.iter().map(|(peer, _)| peer.as_str()).collect::<Vec<_>>(), [mbp.key(), mbp.key()]);
+        assert_eq!((replicas[1].1["args"]["action"].clone(), replicas[1].1["args"]["file"].clone()), (json!("transfer"), json!(inbox.join("move-1.in").to_string_lossy())));
+    }
+    assert!(vm_host.served.lock().unwrap().is_empty(), "a sync or transfer stream's request isn't a control request");
+
+    let called = mbp.call("linux-vm", json!({ "id": 4, "cmd": "replica", "args": { "action": "sync", "peer": vm.key() } })).await.unwrap();
+    assert_eq!(called["from"], "mbp", "{called}");
+    assert_eq!(vm_host.replicas.lock().unwrap().len(), 2, "a control stream speaks for no machine");
+    let _ = std::fs::remove_dir_all(&inbox);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -486,6 +527,57 @@ async fn an_app_given_only_a_key_reaches_a_machine_through_its_relay() {
     let (again, _) = machine("mbp", saved).await;
     assert_eq!((again.status()["relay"].clone(), again.relay_token()), (json!(moved), Some("s3cret".to_string())), "the relay and its token are kept across a restart");
     assert_eq!(again.set_relay(None, None).await.unwrap()["relay"], Value::Null);
+}
+
+async fn answered(host: &Machine) -> UnixStream {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some((_, _, end)) = host.apps.lock().unwrap().pop() {
+            return end;
+        }
+        assert!(std::time::Instant::now() < deadline, "the hello never came");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_stuck_on_the_relay_moves_to_the_lan_once_it_answers_there_and_its_bytes_are_counted() {
+    use std::time::Duration;
+    let (_server, url) = relay(None).await;
+    let (mbp, _) = machine("mbp", json!({})).await;
+    let (vm, vm_host) = machine("linux-vm", json!({})).await;
+    pair(&mbp, &vm).await.unwrap();
+    vm.set_relay(Some(&url), None).await.unwrap();
+    assert!(reaches_relay(&vm, &url, Duration::from_secs(10)).await, "the machine never connected to its relay");
+    vm.take_traffic();
+
+    let client = Client::start_relay_only(SecretKey::generate()).await.unwrap().moving_home(Duration::from_millis(500));
+    let cert = mbp.certify(&client.key()).unwrap();
+    let open = Relay::new(&url, None).unwrap();
+    let link = client.link(&vm.key(), &[], Some(&open), &cert).await.unwrap();
+    (&link).write_all(b"{\"id\":0,\"cmd\":\"app.hello\",\"args\":{}}\n").unwrap();
+    let end = answered(&vm_host).await;
+    (&end).write_all(&[b'x'; 200_000]).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(client.path(&vm.key())["path"], "relay", "nothing on the LAN is known yet, so the link stays");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let counted = vm.take_traffic();
+    let app = counted.get(&(mbp.key(), "app".to_string())).copied().unwrap_or_default();
+    assert!(app.relayed >= 200_000 && app.direct == 0, "the app's bytes count for its machine: {counted:?}");
+
+    client.know(&vm.key(), &[format!("127.0.0.1:{}", vm.port())]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while client.path(&vm.key())["path"] != "direct" {
+        assert!(std::time::Instant::now() < deadline, "the link never moved: {}", client.path(&vm.key()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    link.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let ended = tokio::task::spawn_blocking(move || std::io::Read::read_to_end(&mut &link, &mut vec![]).is_ok());
+    assert!(ended.await.unwrap(), "the relayed link ends, so the app dials again");
+    let again = client.link(&vm.key(), &[format!("127.0.0.1:{}", vm.port())], Some(&open), &cert).await.unwrap();
+    (&again).write_all(b"{\"id\":0,\"cmd\":\"app.hello\",\"args\":{}}\n").unwrap();
+    answered(&vm_host).await;
+    assert_eq!(client.path(&vm.key())["path"], "direct");
 }
 
 async fn phone_of(machine: &Node) -> (Client, SecretKey, Value) {

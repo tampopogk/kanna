@@ -1,8 +1,8 @@
 # Workspaces
 
-**Status:** built; Desks are each app's since [each app's Desks](app-desk.md) · **Builds on:** [layout](layout.md), [Desk](desk.md), [tasks](tasks.md), [presenting](presenting.md)
+**Status:** built; the Desk is the project's since [one Desk](one-desk.md) · **Builds on:** [layout](layout.md), [Desk](desk.md), [tasks](tasks.md), [presenting](presenting.md)
 
-A task is a unit of work. Its **workspace** is how it's presented: its agent docked beside its tabs, with the shown tab, focus and zoom, plus any windows of its own. The daemon keeps every workspace and where it is: on an app's Desk (that app's claim) or on the Shelf. Which Desk shows which workspace, and which is active, is each app's ([each app's Desks](app-desk.md)). A command from a task's pane goes to its own workspace, wherever it's shown, and the reply names the task and where it is.
+A task is a unit of work. Its **workspace** is how it's presented: its agent docked beside its tabs, with the shown tab, focus and zoom, plus any windows of its own. The daemon keeps every workspace and where it is: on the Desk or on the Shelf. Which Desk window shows which workspace, and which is active, is each app's ([the app and the Desk](app-desk.md)). A command from a task's pane goes to its own workspace, wherever it's shown, and the reply names the task and where it is.
 
 ## Contents
 
@@ -21,7 +21,7 @@ A task is a unit of work. Its **workspace** is how it's presented: its agent doc
 
 ```mermaid
 flowchart LR
-    DW["an app's Desk<br/>(the app's: project,<br/>which workspace it shows)"]
+    DW["an app's Desk window<br/>(the app's: project,<br/>which workspace it shows)"]
     T["Task task-1dfb12c2<br/>(in kanna.db)"]
     WS["Workspace ws-3<br/>dock · tabs<br/>focus · zoom · where"]
     PW["Planner ws-7<br/>a Desk's planning terminal"]
@@ -41,23 +41,23 @@ flowchart LR
 - **A planner is a workspace with no task:** a Desk's planning terminal docked, with no tabs. A pane opened from it or into it gets a new free window.
 - **A workspace has a Desk part and windows of its own.** The Desk part (the docked agent and its tabs) is what an app's Desk shows. Its own windows are ordinary windows with their own IDs; each app keeps their frames ([windows](windows.md#2-what-the-app-keeps)).
 - **A window isn't a workspace.** In the daemon it's one of a workspace's windows, or free (in no workspace); a Desk is the app's.
-- **`where`** is one of: on an app's Desk (`{"desk": "mac"}`), on the Shelf (`"shelf"`), or a Desk's planner (`{"planner": "mac"}`). A layout saved before version 4 has the old values (`"backlog"`, `{"shelf": app}`), read as these ([internal names](internal-names.md)).
+- **`where`** is one of: on the Desk (`"desk"`), on the Shelf (`"shelf"`), or an app's: a Desk window's planner (`{"planner": "mac"}`), a quiz (`{"quiz": "mac"}`) or a merge queue pane (`{"queue": "mac"}`). The daemon sets a task's from its record: the Desk is [one per project](one-desk.md) and names no app. Older layouts' values (`{"desk": app}`, and before version 4 `"backlog"` and `{"shelf": app}`) are read as these ([internal names](internal-names.md)).
 - **A workspace has background members:** terminals of the task's that are in none of its tabs, such as a run's stage terminals ([software factory §6.1](software-factory.md#61-sequential-runs-as-built)). The layout keeps them in the workspace's `background` list. They run as any terminal (`kanna read`, `kanna send`, agent status), and nothing draws them: no tab, dock or window holds them, the Desk, the Shelf and tab counts leave them out, and `focus` and `zoom` refuse them (`background`). `kanna move PANE --tab` shows one in a new tab of its workspace and `kanna move PANE --background` puts a terminal of a task's tab back; its ID and its task stay. A hang-up of the task's terminals (`kanna task stop`, a Shelf runner) leaves them running; closing the task closes them with its other panes.
-- **What shows is each app's.** An app shows a workspace, its windows included, while one of its Desks shows it as the active task; the rest of its claims are on its Desk, not shown. Hidden or not, panes keep running, the Desk part at the Desk's size ([pane sizes](pane-sizes.md)) and each window at the size it last had.
+- **What shows is each app's.** An app shows a workspace, its windows included, while one of its Desk windows shows it as the active task; the Desk's other tasks aren't shown. Hidden or not, panes keep running, the Desk part at the Desk's size ([pane sizes](pane-sizes.md)) and each window at the size it last had.
 
-Green: workspaces and their windows. Blue: the app's Desks and free windows. A Shelf task gets a workspace when it first starts; until then it's only a name and a first message ([tasks](tasks.md#3-the-shelf)).
+Green: workspaces and their windows. Blue: the app's Desk windows and free windows. A Shelf task gets a workspace when it first starts; until then it's only a name and a first message ([tasks](tasks.md#3-the-shelf)).
 
 ## 2. What moves a workspace
 
-Each one changes `where`, an app's Desk, or which workspace a window or pane is in. None copies tabs, focus or zoom.
+Each one changes `where`, what an app's Desk window shows, or which workspace a window or pane is in. None copies tabs, focus or zoom.
 
 | Action | Workspace | In the app |
 |---|---|---|
 | `kanna task start` (on the Shelf) | new `ws-N`, docked agent, on the Shelf; the task records it | — |
-| Move to Desk (`pick`) | new, or the held one, claimed by the app (`{"shelf": app}`) | at the front of that app's Desk's tasks |
+| Move to Desk (`pick`) | new, or the held one, on the Desk (`"desk"`) | among the Desk's tasks, in every app |
 | `activate` on a Desk | unchanged | the Desk shows it and its windows open where the app last had them; the one active before stays on the Desk and its windows close |
 | `park` (⌘.) | unchanged | the Desk shows the Desk view, the task still active; the workspace's windows close |
-| Move to Shelf (`shelve`, `hold`) | → the Shelf, as it is | off the app's Desk |
+| Move to Shelf (`shelve`, `hold`) | → the Shelf, as it is | off the Desk, in every app |
 | `stop` | unchanged | unchanged |
 | `done` | closed with its panes and its windows | the Desk shows the Desk view, no task active |
 | Its agent's pane closes | gone: its tabs leave for a new free window, its windows become free | — |
@@ -110,7 +110,7 @@ Layout replies carry `workspace: {id, where}`, or null in a free window, beside 
 
 ## 4. Kinds of window, and the planning terminal
 
-- **A Desk** is the app's ([each app's Desks](app-desk.md)): it shows the Desk view (its planner, its tasks and the Shelf), or its active task's workspace's Desk part. Commands the app sends for a Desk name the workspace it shows (`workspace: ws-N`); a pane opened onto a Desk in the Desk view gets a new window.
+- **A Desk window** is the app's ([the app and the Desk](app-desk.md)): it shows the Desk view (its planner, its tasks and the Shelf), or its active task's workspace's Desk part. Commands the app sends for a Desk name the workspace it shows (`workspace: ws-N`); a pane opened onto a Desk in the Desk view gets a new window.
 - **A workspace's window** belongs to that workspace: its ID stays with it, and an app shows it only while the workspace is on one of its Desks.
 - **A free window** belongs to no workspace and shows in every app. It behaves as kmux's window, so kmux's protocol cases pass on it.
 - **A window with a lead** (a Quiz window) is free, with its agent docked beside its tabs; it stays its agent's.
@@ -119,14 +119,14 @@ Layout replies carry `workspace: {id, where}`, or null in a free window, beside 
 
 ## 5. Saved state
 
-The saved layout (in `kanna.db`, [database](database.md)) is `version: 3`: `windows` holds free windows, and every workspace is in one list with its own windows. The app's Desks are in its `app-state.json` ([each app's Desks](app-desk.md)).
+The saved layout (in `kanna.db`, [database](database.md)) is `version: 3`: `windows` holds free windows, and every workspace is in one list with its own windows. The app's Desk windows are in its `app-state.json` ([the app and the Desk](app-desk.md)).
 
 ```json
 { "kmux": "state", "version": 4, "counters": { "tab": 12, "window": 41, "workspace": 7 },
   "windows": [
     { "id": "win-4", "tabs": [], "active": "tab-3", "focused": "term-7", "zoomed": null }],
   "workspaces": [
-    { "id": "ws-1", "where": { "desk": "mac" }, "leftAt": 1792183838,
+    { "id": "ws-1", "where": "desk", "leftAt": 1792183838,
       "dock": { "pane": "term-12", "edge": "left", "width": 0.4, "frozen": true },
       "tabs": [], "active": "tab-9", "focused": "term-13", "zoomed": null,
       "windows": [{ "id": "win-41", "tabs": [], "active": "tab-12", "focused": "term-20", "zoomed": null }],
@@ -136,7 +136,7 @@ The saved layout (in `kanna.db`, [database](database.md)) is `version: 3`: `wind
 ```
 
 - **`background`** lists the workspace's background members; it's left out when empty, and a member whose terminal is gone is dropped on restore.
-- **Older files load.** Version 1's windows with a dock, and version 2's workspaces on a Desk or the old Shelf, become workspaces on `mac`'s Desk (`{"desk": "mac"}`); a Desk's lead becomes a planner; version 2's task-named workspaces get `ws-N` IDs, their windows following. Version 3's places keep their old names (`{"shelf": app}` a Desk, `"backlog"` the Shelf, `parkedAt`) and are read as version 4's ([internal names](internal-names.md)). The app makes its Desks from the planners it hasn't seen. The next save writes version 4.
+- **Older files load.** Version 1's windows with a dock, and version 2's workspaces on a Desk or the old Shelf, become workspaces on the Desk; a Desk's lead becomes a planner; version 2's task-named workspaces get `ws-N` IDs, their windows following. Version 3's places keep their old names (`{"shelf": app}` a Desk, `"backlog"` the Shelf, `parkedAt`) and are read as version 4's ([internal names](internal-names.md)). The app makes its Desks from the planners it hasn't seen. The next save writes version 4.
 - **The daemon finds each task's workspace** from the listing it asks for once the app attaches: the workspace whose dock is the task's agent pane. A start records the workspace the reply to its docked, frozen `open` names. Both go in the task's `doc` in `kanna.db` ([database](database.md)).
 - **kmux's debug state stays kmux's version 1.** `debug.saveState` writes free windows plainly and each workspace in `parked` with its `where`, so `debug.restoreState` reads it back.
 - **`kanna.db`'s `place`** is the task's: `shelf` (the Shelf), `desk` (on a Desk) or `done` ([database](database.md)).
@@ -159,10 +159,10 @@ flowchart TB
 ```
 
 - **One `Tabs`** (tabs, shown tab, focus, zoom) is what a free window, a workspace's Desk part and each of its windows hold. Tab and pane ops are written once on it.
-- **desk.rs** keeps the task actions: `list` (an app's claims), `find` (a task's agent and workspace), `hold` (to the Shelf) and `claim` (onto an app's Desk).
-- **owner.rs** `view` lists every window and every workspace, each with its `where`, dock, tabs, windows and `background`; each app composes its Desks from them ([each app's Desks](app-desk.md)).
+- **desk.rs** keeps the task actions: `list` (the workspaces on the Desk), `find` (a task's agent and workspace), `hold` (to the Shelf), `claim` (onto the Desk) and `planner` (which app has a planner).
+- **owner.rs** `view` lists every window and every workspace, each with its `where`, dock, tabs, windows and `background`; each app composes its Desk windows from them ([the app and the Desk](app-desk.md)).
 - **kanna CLI:** `commands/workspace.rs` writes the replies in [3](#3-commands-target-and-reply); `crates/kanna/tests/cli.rs` checks them.
-- **kanna-mux tests:** owner tests check claims, holds, planners, a workspace's tabs, focus and zoom with no window, `window assign` and `free`, and version-1 and version-2 files. `protocol_cases` (kmux's) pass natively and behind `LayoutOwner`, but for kmux's dock cases, since a docked pane is a task's agent in its own workspace.
+- **kanna-mux tests:** owner tests check the Desk, holds, planners, a workspace's tabs, focus and zoom with no window, `window assign` and `free`, and version-1 and version-2 files. `protocol_cases` (kmux's) pass natively and behind `LayoutOwner`, but for kmux's dock cases, since a docked pane is a task's agent in its own workspace.
 
 ## 7. The branches waiting for review
 
@@ -209,9 +209,9 @@ flowchart LR
 | **Workspace** | How a task is presented: its Desk part (agent dock, tabs, shown tab, focus, zoom) and its windows, with an ID of its own (`ws-3`) |
 | **Background member** | A terminal of a workspace in none of its tabs: running, drawn nowhere until shown |
 | **Desk part** | The docked agent and its tabs: what a Desk shows of a workspace |
-| **Desk** | An app's project window and its up to three tasks: the Desk view, or the active task's workspace's Desk part |
+| **Desk** | A project's up to three tasks you're working on, on every machine, and an app's window for it: the Desk view, or the active task's workspace's Desk part |
 | **Planner** | A Desk's workspace with no task: its planning terminal |
 | **Free window** | A window in no workspace, as kmux's |
-| **Where** | A workspace's place: on an app's Desk, on the Shelf, or a Desk's planner |
+| **Where** | A workspace's place: on the Desk, on the Shelf, or an app's planner, quiz or merge queue pane |
 | **Caller** | The pane a CLI command runs in (`$KANNA_TERMINAL`); where it is is the default target |
 | **Lead** | A Quiz window's own agent, never a task |

@@ -76,9 +76,10 @@ pub fn who(stage: &Stage) -> String {
         Kind::Merge(_) => "git".into(),
         Kind::Settle { .. } => "the queue".into(),
     };
-    match stage.on.as_deref().filter(|on| *on != "here") {
-        Some(on) => format!("{what} · {on}"),
-        None => what,
+    if stage.placed_elsewhere() {
+        format!("{what} · {}", stage.placement())
+    } else {
+        what
     }
 }
 

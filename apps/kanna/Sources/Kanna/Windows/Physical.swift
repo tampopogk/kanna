@@ -8,12 +8,13 @@ struct DeskRecord: Equatable {
     var active: String?
     var page: String?
     var tab: String?
+    var key: String?
 }
 
 @MainActor
 final class Physical {
     private(set) var desks: [DeskRecord] = []
-    private(set) var deskTasks: [(workspace: String, leftAt: Double)] = []
+    private(set) var deskTasks: [(workspace: String, leftAt: Double?)] = []
     private(set) var order: [String] = []
     private var deskCount = 0
     private var frames: [String: NSRect] = [:]
@@ -44,11 +45,11 @@ final class Physical {
         overview = saved["overview"]?.bool ?? true
         desks = (saved["desks"]?.array ?? []).compactMap { desk in
             desk["id"]?.string.map { DeskRecord(id: $0, project: desk["project"]?.string, shows: desk["shows"]?.string, planner: desk["planner"]?.string, active: desk["active"]?.string ?? desk["shows"]?.string,
-                                                page: desk["page"]?.string, tab: desk["tab"]?.string) }
+                                                page: desk["page"]?.string, tab: desk["tab"]?.string, key: desk["key"]?.string) }
         }
         order = (saved["order"]?.array ?? []).compactMap(\.string)
-        deskTasks = (saved["deskTasks"]?.array ?? []).compactMap { entry in entry["workspace"]?.string.map { ($0, entry["leftAt"]?.number ?? 0) } }
-        if saved["deskTasks"] == nil { deskTasks = (saved["shelf"]?.array ?? []).compactMap { entry in entry["workspace"]?.string.map { ($0, entry["leftAt"]?.number ?? 0) } } }
+        deskTasks = (saved["deskTasks"]?.array ?? []).compactMap { entry in entry["workspace"]?.string.map { ($0, entry["leftAt"]?.number) } }
+        if saved["deskTasks"] == nil { deskTasks = (saved["shelf"]?.array ?? []).compactMap { entry in entry["workspace"]?.string.map { ($0, entry["leftAt"]?.number) } } }
         deskCount = max(Int(saved["deskCount"]?.number ?? 0), desks.compactMap { Int($0.id.dropFirst()) }.max() ?? 0)
     }
 
@@ -75,6 +76,12 @@ final class Physical {
         setDesk(desk)
     }
 
+    func setDeskKey(_ id: String, _ key: String) {
+        guard var desk = desk(id), desk.key != key else { return }
+        desk.key = key
+        setDesk(desk)
+    }
+
     static let queueShare = 0.45
 
     func queueShare(_ desk: String) -> Double { queueShares[desk] ?? Self.queueShare }
@@ -98,13 +105,13 @@ final class Physical {
         changed()
     }
 
-    func keep(deskTasks claimed: [(workspace: String, leftAt: Double?)], planners given: Set<String>, present: Set<String>) {
+    func keep(deskTasks claimed: [String]?, planners given: Set<String>, present: Set<String>) {
         let absent = { (id: String) in !present.contains(MachineIDs.machine(of: id) ?? "") }
-        let ids = Set(claimed.map(\.workspace)).union(deskTasks.map(\.workspace).filter(absent)).union(desks.compactMap(\.shows).filter(absent)).union(desks.compactMap(\.active).filter(absent))
+        let ids = Set(claimed ?? deskTasks.map(\.workspace) + desks.compactMap(\.shows) + desks.compactMap(\.active))
         let planners = given.union(desks.compactMap(\.planner).filter(absent))
         var kept = deskTasks.filter { ids.contains($0.workspace) }
-        for entry in claimed where !kept.contains(where: { $0.workspace == entry.workspace }) {
-            kept.insert((entry.workspace, entry.leftAt ?? Date().timeIntervalSince1970.rounded(.down)), at: 0)
+        for workspace in claimed ?? [] where !kept.contains(where: { $0.workspace == workspace }) {
+            kept.insert((workspace, nil), at: 0)
         }
         let desksKept = desks.map { desk in
             var kept = desk
@@ -204,10 +211,10 @@ final class Physical {
             "overview": .bool(overview),
             "desks": .array(desks.map { desk in
                 ["id": .string(desk.id), "project": desk.project.map { .string($0) } ?? .null, "shows": desk.shows.map { .string($0) } ?? .null, "planner": desk.planner.map { .string($0) } ?? .null, "active": desk.active.map { .string($0) } ?? .null,
-                 "page": desk.page.map { .string($0) } ?? .null, "tab": desk.tab.map { .string($0) } ?? .null]
+                 "page": desk.page.map { .string($0) } ?? .null, "tab": desk.tab.map { .string($0) } ?? .null, "key": desk.key.map { .string($0) } ?? .null]
             }),
             "order": .array(order.map { .string($0) }),
-            "deskTasks": .array(deskTasks.map { ["workspace": .string($0.workspace), "leftAt": .number($0.leftAt)] }),
+            "deskTasks": .array(deskTasks.map { ["workspace": .string($0.workspace), "leftAt": $0.leftAt.map { .number($0) } ?? .null] }),
             "deskCount": .number(Double(deskCount)),
         ]
         let temporary = path + ".new"

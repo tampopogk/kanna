@@ -1,4 +1,4 @@
-use crate::{Agent, Arrow, Attempts, Batch, Budget, Error, Kind, Output, Pipeline, Rule, Stage, Verdict, AGENTS, DONE, ENTRIES, MAX_BATCH, REPO_AGENT};
+use crate::{Agent, Arrow, Attempts, Batch, Budget, Error, Kind, Lands, Output, Pipeline, Rule, Stage, Verdict, AGENTS, DONE, ENTRIES, MAX_BATCH, REPO_AGENT};
 use std::time::Duration;
 
 pub(crate) enum Line {
@@ -6,6 +6,7 @@ pub(crate) enum Line {
     Flow(Vec<String>, Vec<Arrow>),
     Budget(Budget),
     Batch(Batch),
+    Lands(Lands),
 }
 
 pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
@@ -14,6 +15,7 @@ pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
     let mut arrows = Vec::new();
     let mut budget: Option<Budget> = None;
     let mut batch: Option<Batch> = None;
+    let mut lands: Option<Lands> = None;
     let mut start = None;
     for line in lines {
         match line {
@@ -36,6 +38,10 @@ pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
             Line::Batch(found) => match &batch {
                 Some(first) => errors.push(Error::new(found.line, Rule::Syntax, format!("batch is given twice (first on line {})", first.line))),
                 None => batch = Some(found),
+            },
+            Line::Lands(found) => match &lands {
+                Some(first) => errors.push(Error::new(found.line, Rule::Syntax, format!("lands is given twice (first on line {})", first.line))),
+                None => lands = Some(found),
             },
         }
     }
@@ -62,7 +68,7 @@ pub fn parse(text: &str) -> Result<Pipeline, Vec<Error>> {
         errors.sort_by_key(|e| e.line);
         return Err(errors);
     }
-    Ok(Pipeline { stages, arrows, budget, batch, start, text: text.to_string() })
+    Ok(Pipeline { stages, arrows, budget, batch, lands, start, text: text.to_string() })
 }
 
 pub(crate) fn read(text: &str) -> (Vec<Line>, Vec<Error>) {
@@ -102,6 +108,9 @@ fn read_line(line: &str, number: usize) -> Result<Line, String> {
         if name == "batch" {
             let size = body.parse().ok().filter(|n| (1..=MAX_BATCH).contains(n)).ok_or_else(|| format!("expected `batch = N`, the most entries a merge-queue run takes (1 to {MAX_BATCH}), got '{body}'"))?;
             return Ok(Line::Batch(Batch { size, line: number }));
+        }
+        if name == "lands" {
+            return lands(body, number).map(Line::Lands);
         }
         if name == DONE {
             return Err("'done' is reserved: it ends the run".into());
@@ -225,7 +234,56 @@ fn arrow(from: &str, to: &str, options: &str, number: usize) -> Result<Arrow, St
     Ok(found)
 }
 
+fn placements(value: &str) -> Result<Vec<String>, String> {
+    let items: Vec<String> = value.split(',').map(|item| item.trim().to_string()).collect();
+    if items.iter().any(|item| item.is_empty() || item.contains(char::is_whitespace)) {
+        return Err(format!("on takes a placement or a list of them in order of preference, as in on mini, here, got 'on {value}'"));
+    }
+    if let Some(twice) = items.iter().enumerate().find_map(|(i, item)| items[..i].contains(item).then_some(item)) {
+        return Err(format!("on names '{twice}' twice"));
+    }
+    Ok(items)
+}
+
+fn lands(body: &str, number: usize) -> Result<Lands, String> {
+    let Some(on) = body.strip_prefix("on").filter(|rest| rest.starts_with(char::is_whitespace)).map(str::trim).filter(|on| !on.is_empty()) else {
+        return Err(format!("expected `lands = on MACHINE`, the machine that lands the queue's entries on origin's main, got '{body}'"));
+    };
+    if on.contains(',') {
+        return Err(format!("lands takes one machine, since one machine merges and pushes: got the list '{on}'"));
+    }
+    if on.contains(char::is_whitespace) {
+        return Err(format!("expected `lands = on MACHINE`, got '{body}'"));
+    }
+    if on == "any" || on == "here" {
+        return Err(format!("lands takes a machine's name or a role one machine declares, not {on}: the queue lands on the same machine every time"));
+    }
+    Ok(Lands { on: on.into(), line: number })
+}
+
 fn words(body: &str) -> Vec<(usize, &str)> {
+    let found = split(body);
+    let mut joined: Vec<(usize, &str)> = Vec::with_capacity(found.len());
+    let mut at = 0;
+    while at < found.len() {
+        let (from, word) = found[at];
+        joined.push((from, word));
+        at += 1;
+        if word != "on" || at >= found.len() {
+            continue;
+        }
+        let (start, mut end) = (found[at].0, found[at].0 + found[at].1.len());
+        while found[at].1.ends_with(',') && at + 1 < found.len() {
+            at += 1;
+            end = found[at].0 + found[at].1.len();
+        }
+        joined.push((start, &body[start..end]));
+        at += 1;
+    }
+    joined
+}
+
+fn split(body: &str) -> Vec<(usize, &str)> {
     let mut found = Vec::new();
     let mut start = None;
     for (at, c) in body.char_indices() {
@@ -257,7 +315,7 @@ fn label(body: &str) -> Result<(&str, Option<String>), String> {
 
 fn stage(name: &str, body: &str, number: usize) -> Result<Stage, String> {
     let (body, label) = label(body)?;
-    let mut stage = Stage { name: name.into(), line: number, kind: Kind::Run { command: String::new() }, on: None, within: None, each_entry: false, label };
+    let mut stage = Stage { name: name.into(), line: number, kind: Kind::Run { command: String::new() }, on: Vec::new(), within: None, each_entry: false, label };
     let all = words(body);
     let Some(&(_, first)) = all.first() else {
         return Err(format!("stage '{name}' needs a body: an agent (claude, codex, …), `run COMMAND`, `ask \"QUESTION\"` or `merge STAGE`"));
@@ -315,7 +373,7 @@ fn stage(name: &str, body: &str, number: usize) -> Result<Stage, String> {
         }
         _ => stage.kind = Kind::Agent(Box::new(agent(&mut stage, &all)?)),
     }
-    if stage.each_entry && stage.on.is_some() {
+    if stage.each_entry && !stage.on.is_empty() {
         return Err("an `each entry` stage runs where the queue lands, so it takes no `on`".into());
     }
     Ok(stage)
@@ -323,8 +381,8 @@ fn stage(name: &str, body: &str, number: usize) -> Result<Stage, String> {
 
 fn placed(stage: &mut Stage, key: &str, value: &str) -> Result<bool, String> {
     match key {
-        "on" if stage.on.is_none() => {
-            stage.on = Some(value.into());
+        "on" if stage.on.is_empty() => {
+            stage.on = placements(value)?;
             Ok(true)
         }
         "within" if stage.within.is_none() => {
@@ -337,7 +395,7 @@ fn placed(stage: &mut Stage, key: &str, value: &str) -> Result<bool, String> {
 }
 
 fn only_placement(stage: &mut Stage, rest: &str, what: &str) -> Result<(), String> {
-    let rest: Vec<&str> = rest.split_whitespace().collect();
+    let rest: Vec<&str> = words(rest).into_iter().map(|(_, w)| w).collect();
     for pair in rest.chunks(2) {
         match pair {
             [key, value] if placed(stage, key, value)? => {}

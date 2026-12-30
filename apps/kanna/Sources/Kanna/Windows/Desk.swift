@@ -106,9 +106,13 @@ final class AgentHeader: NSView {
     var text: String { label.stringValue }
 
     func show(_ text: String, stale: String? = nil) {
-        let shown = stale.map { "\($0) · \(text)" } ?? text
-        if label.stringValue != shown { label.stringValue = shown }
-        label.textColor = stale == nil ? .secondaryLabelColor : .systemRed
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingMiddle
+        let shown = NSMutableAttributedString(string: text, attributes: [.foregroundColor: NSColor.secondaryLabelColor])
+        if let stale { shown.append(NSAttributedString(string: "  " + stale, attributes: [.foregroundColor: NSColor.systemRed])) }
+        shown.addAttributes([.font: NSFont.systemFont(ofSize: 12), .paragraphStyle: cut], range: NSRange(location: 0, length: shown.length))
+        guard label.attributedStringValue != shown else { return }
+        label.attributedStringValue = shown
         needsLayout = true
     }
 
@@ -208,6 +212,13 @@ extension AppController {
         return [MachineIDs.machine(of: pane) == nil ? tilde(place.folder) : place.folder, place.git?.branch].compactMap { $0 }.joined(separator: " · ")
     }
 
+    func taskHeader(_ pane: String) -> String {
+        guard manyMachines else { return headerText(pane) }
+        let entry = deskEntry(of: pane)
+        guard let branch = place(of: pane)?.git?.branch ?? entry?.live["branch"]?.string else { return headerText(pane) }
+        return DeskText.header(branch: branch, machine: entry?.machine ?? machineName(MachineIDs.machine(of: pane)))
+    }
+
     func projectRoot(_ pane: String) -> String? {
         let machine = MachineIDs.machine(of: pane)
         return place(of: pane).map { place in
@@ -244,22 +255,7 @@ extension AppController {
 }
 
 extension AppController {
-    func made(_ pane: String) -> Int {
-        deskMade[MachineIDs.machine(of: pane) ?? ""]?[pane] ?? .max
-    }
-
-    func deskTaskID(_ pane: String) -> String? {
-        deskIDs[MachineIDs.machine(of: pane) ?? ""]?[pane]
-    }
-
-    func stack(_ pane: String) -> String? {
-        deskStacks[MachineIDs.machine(of: pane) ?? ""]?[pane]
-    }
-
-    func shelfChanged(_ tasks: [JSON], desk: [JSON], on machine: String?) {
-        deskIDs[machine ?? ""] = Dictionary(desk.compactMap { entry in entry["pane"]?.string.flatMap { pane in entry["id"]?.string.map { (pane, $0) } } }, uniquingKeysWith: { first, _ in first })
-        deskMade[machine ?? ""] = Dictionary(desk.enumerated().compactMap { at, entry in entry["pane"]?.string.map { ($0, at) } }, uniquingKeysWith: { first, _ in first })
-        deskStacks[machine ?? ""] = Dictionary(desk.compactMap { entry in entry["pane"]?.string.flatMap { pane in ShelfTask.stack(entry).map { (pane, $0) } } }, uniquingKeysWith: { first, _ in first })
+    func shelfChanged(_ tasks: [JSON], on machine: String?) {
         let tag: JSON = machine.map { .string($0) } ?? .null
         shelves[machine ?? ""] = tasks.map { entry in
             guard case .object(var fields) = entry else { return entry }
@@ -285,42 +281,13 @@ extension AppController {
         return machine == nil ? canonical(repo) : MachineIDs.location(repo, on: machine)
     }
 
-    private func inProject(_ entry: JSON, _ root: String?) -> Bool {
-        root == nil || sameProject(location(ofEntry: entry), root)
-    }
-
-    private func taskName(_ pane: String) -> String? {
+    func taskName(_ pane: String) -> String? {
         if let window = windows.first(where: { $0["dock"]?["pane"]?.string == pane }) { return taskTitle(pane, name: window["dock"]?["name"]?.string) }
         if let entry = deskEntries.first(where: { $0["task"]?.string == pane }) { return taskTitle(pane, name: entry["name"]?.string) }
         return nil
     }
 
-    func shelfTasks(in root: String?) -> [ShelfTask] {
-        shelf.filter { inProject($0, root) }.compactMap { entry in
-            guard let id = entry["id"]?.string, let name = entry["name"]?.string else { return nil }
-            var waits: [String] = []
-            if case .array(let blockers)? = entry["waits"] { waits = blockers.compactMap { $0["name"]?.string ?? $0["id"]?.string } }
-            let running = entry["running"]?.bool == true && entry["held"]?.string.flatMap { agentStatuses.statuses[$0] } != "exited"
-            let status = offline(entry["machine"]?.string) ? nil : entry["running"]?.bool == true ? entry["held"]?.string.flatMap { agentStatuses.statuses[$0] } : ShelfTask.last(stopped: entry["stopped"]?.string)
-            return ShelfTask(id: id, name: name, message: entry["message"]?.string, from: entry["by"]?.string.flatMap(taskName), madeAt: entry["madeAt"]?.number, waits: waits, agent: ShelfTask.program(entry["agent"]?.string), pane: entry["held"]?.string, branch: entry["branch"]?.string, stack: ShelfTask.stack(entry), status: status, queue: QueueSpot(entry["queue"]), failed: entry["mergeFailed"]?["why"]?.string, running: running, failedEntry: entry["mergeFailed"]?["queue"]?.string, holding: ShelfTask.holding(entry, running: running, status: status))
-        }
-    }
-
-    func runningOnShelf(in root: String?) -> [JSON] {
-        shelf.filter { $0["running"]?.bool == true && QueueSpot($0["queue"]) == nil && inProject($0, root) }.compactMap { entry in
-            entry["held"]?.string.map { pane in
-                let ws = published["workspaces"]?.array?.first { $0["dock"]?["pane"]?.string == pane }
-                return ["task": .string(pane), "type": "term", "tabs": ws?["tabs"] ?? []]
-            }
-        }
-    }
-
-    func runningTasks(in root: String?) -> Int {
-        let docked = windows.compactMap { $0["dock"]?["pane"]?.string } + deskEntries.compactMap { $0["task"]?.string }
-        return docked.filter { root == nil || sameProject(projectRoot($0), root) }.count
-    }
-
-    private func noted(_ window: String, _ reply: JSON, task: String? = nil, verb: String = "start", otherwise: String? = nil) {
+    func noted(_ window: String, _ reply: JSON, task: String? = nil, verb: String = "start", otherwise: String? = nil) {
         guard reply["ok"]?.bool != true, let controller = controllers[window] else { return }
         let shelved = controller.shelf.first { $0.id == task }
         switch reply["error"]?["code"]?.string {
@@ -333,15 +300,13 @@ extension AppController {
     }
 
     func refusal(_ reply: JSON, otherwise: String) -> String {
-        if reply["error"]?["code"]?.string == "task_limit" { return Self.deskFull }
+        if reply["error"]?["code"]?.string == "task_limit" { return DeskText.full }
         return reply["error"]?["message"]?.string ?? otherwise
     }
 
-    static let deskFull = "The Desk is full: move a task to the Shelf first (drag it, or ⇧⌘⌫ on its row)."
-
     func shelveTask(_ task: String, from window: String) {
         controllers[window]?.note = ""
-        request("tasks", ["action": "shelve", "task": .string(task)]) { [weak self] reply in
+        request("tasks", ["action": "shelve", "task": .string(MachineIDs.bare(taskID(task)))], on: .some(nil)) { [weak self] reply in
             self?.noted(window, reply, task: task, verb: "move")
         }
     }
@@ -364,9 +329,14 @@ extension AppController {
     func startTask(_ task: String, from window: String) {
         controllers[window]?.note = ""
         let click = Clicks.pick(task, desk: controllers[window]?.deskTasks.map(\.id) ?? [])
-        request("tasks", ["action": "pick", "task": .string(task)], reply: { [weak self] reply in
+        let picked = controllers[window]?.shelf.first { $0.id == task }
+        request("tasks", ["action": "pick", "task": .string(MachineIDs.bare(task))], on: .some(nil), reply: { [weak self] reply in
             if reply["ok"]?.bool != true { Clicks.failed(task) }
             self?.noted(window, reply, task: task, verb: "move")
+            guard let self, reply["ok"]?.bool == true, reply["starts"]?.bool == true, let picked, !picked.running, let machine = reply["machine"]?.string,
+                  reply["away"]?.bool == true || offline(machine) else { return }
+            controllers[window]?.note = DeskText.starts(picked.name, when: machine)
+            refresh()
         }, sent: Clicks.sent(click))
     }
 

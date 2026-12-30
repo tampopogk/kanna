@@ -570,12 +570,12 @@ desk_scrolls() {
   (cd "$repo" && kanna task new "The Shelf strip shows every parked task's time beside its name" "hello" --agent "$agent" && kanna task new "Long titles truncate before the times and the strip never overflows" "hello" --agent "$agent") >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
   kanna task pick $(tid 21) >/dev/null && kanna task pick $(tid 22) >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
   check wait_for 10 eval '[[ "$(desk running)" == 3 ]]' || { desk running; return 1; }
-  kanna task activate "Task 20" >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
+  kanna task activate $(tid 21) >/dev/null && kanna task activate $(tid 22) >/dev/null && kanna task activate "Task 20" >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
   check wait_for 10 eval '[[ "$(desk strip)" == True && "$(desk title)" == *" — Task 20" ]]' || { desk stripLayout; return 1; }
   fits() { desk stripLayout "$1" | python3 -c 'import json, sys; g = json.load(sys.stdin); items = g["items"]
 last = g["hintRight"] if g["countLeft"] is None else g["countLeft"]
 sys.exit(not (len(items) == 2 and all(i["meta"].startswith("· ") for i in items) and all(i["right"] <= g["hintLeft"] for i in items) and g["hintRight"] <= last <= g["width"] and (g["countLeft"] is not None or g["width"] - g["hintRight"] <= 12)))'; }
-  check eval 'fits "\"size\":[900,420]"' || { desk stripLayout; return 1; }
+  check wait_for 10 eval 'fits "\"size\":[900,420]"' || { desk stripLayout; return 1; }
   check test "$(desk waiting)" == "19 on the Shelf" || { desk waiting; return 1; }
   sleep 0.3; snap d1 desk_scrolls-strip-900 >/dev/null
   check eval 'fits "\"size\":[520,420]"' || { desk stripLayout; return 1; }
@@ -603,9 +603,31 @@ desk_times() {
   check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { echo "desk_times: no planning terminal"; kanna workspace list --all; return 1; }
   (cd "$repo" && kanna task new "Parked" "hello" --agent "$agent" && kanna task new "Waiting" "hello" --agent "$agent") >/dev/null || { echo "desk_times line $LINENO"; return 1; }
   kanna task pick "$(tid 1)" >/dev/null || { echo "desk_times line $LINENO"; return 1; }
-  check wait_for 10 eval '[[ "$(desk times)" == *"just now"*"made just now"* ]]' || { desk times; return 1; }
+  row() { desk times "${1:-}" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["sub"])'; }
+  check wait_for 10 eval '[[ "$(row)" == "idle <1m · "* && "$(desk times)" == *"made just now"* ]]' || { desk times; return 1; }
   local later; later="$(desk times '"later":7500')"
-  [[ "$later" == *"2h ago"*"made 2h ago"* ]] || { echo "desk_times: the empty Desk's times didn't move without a new page: $later"; return 1; }
+  [[ "$later" == *"idle 2h"*"made 2h ago"* ]] || { echo "desk_times: the empty Desk's times didn't move without a new page: $later"; return 1; }
+  desk times '"later":0' >/dev/null
+  idle_at() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select cast(at as integer) from task_events where task = '$(tid 1)' and what = 'status' order by id desc limit 1"; }
+  local ended; ended="$(idle_at)"
+  sleep 2
+  raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$(desk tasks.0.task)"'","window":"d1"}}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk page)" == False ]]' || { echo "desk_times: the task didn't become active"; return 1; }
+  raw '{"id":1,"cmd":"debug.click","args":{"deskView":"d1"}}' >/dev/null
+  check wait_for 5 eval '[[ "$(desk page)" == True ]]' || { echo "desk_times: the Desk view didn't show"; return 1; }
+  local short=$((60 - $(date +%s) + ended - 1))
+  (( short > 0 )) || { echo "desk_times: too slow to tell a look from a turn's end"; return 1; }
+  [[ "$(row "\"later\":$((short + 3))")" == "idle 1m · "* ]] || { echo "desk_times: looking at the task moved its idle time: $(row)"; return 1; }
+  desk times '"later":0' >/dev/null
+  kanna send Parked "work 4" >/dev/null || { echo "desk_times line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(row "\"later\":7500")" == "working · "* && "$(row "\"later\":7500")" != *2h* ]]' || { echo "desk_times: a working agent shows an age: $(row)"; return 1; }
+  check wait_for 10 eval '[[ "$(row "\"later\":0")" == "idle <1m · "* ]]' || { echo "desk_times: its turn's end didn't show"; row; return 1; }
+  kanna send Parked ask >/dev/null || { echo "desk_times line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(row "\"later\":300")" == "needs you 5m · "* || "$(row "\"later\":300")" == "needs you 4m · "* ]]' || { echo "desk_times: a question doesn't say how long it has waited: $(row)"; return 1; }
+  kanna send-key Parked return >/dev/null || { echo "desk_times line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(row "\"later\":0")" == "idle <1m · "* ]]' || { echo "desk_times: the answered question still shows"; row; return 1; }
+  kanna task stop "$(tid 1)" >/dev/null || { echo "desk_times line $LINENO"; return 1; }
+  check wait_for 20 eval '[[ "$(row "\"later\":7500")" == "stopped, idle 2h · "* ]]' || { echo "desk_times: a stopped task doesn't keep its agent's time: $(row)"; return 1; }
   desk times '"later":0' >/dev/null
 }
 
@@ -823,7 +845,7 @@ desk_zoom() {
   sleep 0.5; check shown_alone desk_zoom-task-zoomed tab || { echo "desk_zoom: the zoomed pane doesn't fill the window"; return 1; }
   key "cmd+."
   check wait_for 5 eval '[[ "$(dwin d1 dock)" == None ]]' || { echo "desk_zoom: ⌘. didn't park the task"; return 1; }
-  check test "$(ws $(tid 1) where):$(ws $(tid 1) tabs.0.title)" == "{\"desk\": \"mac\"}:log" || { echo "desk_zoom: $(sid 1)'s workspace isn't on the Shelf with its tabs"; state; return 1; }
+  check test "$(ws $(tid 1) where):$(ws $(tid 1) tabs.0.title)" == "desk:log" || { echo "desk_zoom: $(sid 1)'s workspace isn't on the Shelf with its tabs"; state; return 1; }
   check test "$(dwin d1 focused):$(dwin d1 zoomed)" == "$planner:None" || { echo "desk_zoom: the Shelf view came up zoomed"; kanna workspace list --all; return 1; }
   check test "$(desk page)" == True || { echo "desk_zoom: no full Shelf beside the planner"; return 1; }
   key cmd+shift+return
@@ -1132,10 +1154,17 @@ row_motion() {
   sleep 0.5
   n="$(new_task arriving)" || return 1
   check wait_for 5 eval '[[ "$(desk shelf)" == "[\"$n\"]" ]]' || { moved "the new task isn't on the Shelf"; return 1; }
-  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$n\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { moved "the arriving row couldn't be clicked"; return 1; }
-  check test "$(desk motion.deskView.arrived)" == "[\"shelf/$n\"]" || { moved "the arrival wasn't the last update"; return 1; }
-  check test "$(desk motion.deskView.why)" == animated || { moved "one row arriving didn't animate"; return 1; }
-  check wait_for 5 eval '[[ "$(ws "$n" where)" == "{\"desk\": \"mac\"}" ]]' || { moved "clicking the row as it arrived didn't move it to the Desk"; state; return 1; }
+  local seen; seen="$(python3 -c 'import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect(sys.argv[1]); lines = s.makefile()
+def ask(cmd, **args):
+    s.sendall((json.dumps({"id": 1, "cmd": cmd, "args": {"window": "d1", **args}}) + "\n").encode())
+    return json.loads(lines.readline())
+motion = ask("debug.desk")["motion"]["deskView"]
+print(json.dumps({"motion": motion, "clicked": ask("debug.click", shelf=sys.argv[2]).get("ok")}))' "$KANNA_SOCKET" "$n")"
+  check test "$(echo "$seen" | field clicked)" == True || { moved "the arriving row couldn't be clicked: $seen"; return 1; }
+  check test "$(echo "$seen" | field motion.arrived)" == "[\"shelf/$n\"]" || { moved "the arrival wasn't the last update before the click: $seen"; return 1; }
+  check test "$(echo "$seen" | field motion.why)" == animated || { moved "one row arriving didn't animate: $seen"; return 1; }
+  check wait_for 5 eval '[[ "$(ws "$n" where)" == desk ]]' || { moved "clicking the row as it arrived didn't move it to the Desk"; state; return 1; }
   check wait_for 5 eval '[[ "$(desk tasks | count)" == 3 && "$(desk shelf)" == "[]" ]]' || { moved "the row didn't end on the Desk"; return 1; }
   check test "$(desk motion.deskView.why)" == animated || { moved "a row moving from the Shelf to the Desk didn't animate"; return 1; }
   m="$(pane arriving id)"

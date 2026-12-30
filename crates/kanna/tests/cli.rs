@@ -287,6 +287,29 @@ fn an_apps_threads_and_images_come_from_the_daemon_and_the_cli_answers_them() {
 }
 
 #[test]
+fn a_docs_images_are_watched_and_a_stamp_is_sent_only_when_one_changes() {
+    let daemon = Daemon::start();
+    let app = daemon.app();
+    let dir = daemon.dir.join("pictures");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.png"), b"one").unwrap();
+    std::fs::write(dir.join("b.png"), b"two").unwrap();
+    let (a, b) = (dir.join("a.png").to_string_lossy().to_string(), dir.join("b.png").to_string_lossy().to_string());
+    let sent = || app.heard.lock().unwrap().iter().filter(|m| m["stamps"].is_object() && m.get("ok").is_none()).cloned().collect::<Vec<_>>();
+    app.send(json!({"id": 1, "cmd": "file.images", "args": {"view": "file-1", "paths": [a, b]}}));
+    wait_for("both images' stamps", || sent().iter().any(|m| m["stamps"][&a].is_string()) && sent().iter().any(|m| m["stamps"][&b].is_string()));
+    let quiet = sent().len();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(sent().len(), quiet, "nothing is sent while no image changes");
+    std::fs::write(dir.join("a.png"), b"changed").unwrap();
+    wait_for("the changed image", || sent().len() > quiet);
+    let news = sent().pop().unwrap()["stamps"].clone();
+    assert_eq!(news.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()), Some(vec![a.clone()]), "only the image that changed: {news}");
+    std::fs::remove_file(dir.join("b.png")).unwrap();
+    wait_for("the deleted image", || sent().last().is_some_and(|m| m["stamps"].get(&b) == Some(&json!(null))));
+}
+
+#[test]
 fn every_command_works_through_the_daemon_and_the_app() {
     let daemon = Daemon::start();
     let _app = daemon.app();
@@ -362,7 +385,7 @@ fn every_command_works_through_the_daemon_and_the_app() {
 
     let capabilities = daemon.kanna(&["capabilities"]).ok();
     assert!(capabilities.starts_with("pane types: term, web, ios, md, code, diff, log, serial, run
-commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool, capabilities, close, cloud, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, ios.fetch, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
+commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool, capabilities, close, cloud, comment, crashes, desk, desks, diffs, file.read, files, focus, instance, ios.fetch, list, log.commit, logs, machine, markup, markup.agent, markup.edit, markup.post, move, move-tab, navigate, open, phone, planner, project, projects, queue, quiz, read, rename-pane, rename-tab, replica, resize, restart, run, schedule, screenshot, send, send-key, serial, stats, status, task, tasks, threads, toast, tour, window, zoom"), "{capabilities}");
     assert!(capabilities.ends_with("Kanna.app: attached"), "{capabilities}");
     assert_eq!(daemon.kanna(&["toast", "Build finished", "it took", "3m"]).ok(), "raised toast-1");
     assert_eq!(daemon.kanna(&["toast", "Messages wait", "--pane", "a", "--key", "k1"]).ok(), "raised toast-2");
@@ -410,9 +433,9 @@ commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool
     let notes = daemon.kanna_as("term-5", &["open", "--name", "notes", "--no-wait"]).ok();
     assert!(notes.starts_with(&format!("opened term-6 (notes) in ws-1 ({task}, on the Desk), tab-")), "{notes}");
     let listed = daemon.kanna_in(&repo, &["task", "list"]).ok();
-    assert_eq!(listed, format!("Desk\n{task}  agent  running  exec  just now\n\nShelf\n(empty)"));
-    assert_eq!(daemon.kanna_in(&repo, &["task", "list", "AGE"]).ok(), format!("Desk\n{task}  agent  running  exec  just now"));
-    assert_eq!(daemon.kanna(&["task", "list", "--all"]).ok(), format!("Desk\n{task}  agent  running  exec  ~/.kanna-v4/repos/local/repo  just now\n\nShelf\n(empty)"));
+    assert_eq!(listed, format!("Desk · 1 of 3\n{task}  agent  running  exec\n\nShelf\n(empty)"));
+    assert_eq!(daemon.kanna_in(&repo, &["task", "list", "AGE"]).ok(), format!("Desk · 1 of 3\n{task}  agent  running  exec"));
+    assert_eq!(daemon.kanna(&["task", "list", "--all"]).ok(), format!("Desk\n{task}  agent  running  exec  ~/.kanna-v4/repos/local/repo\n\nShelf\n(empty)"));
     assert_eq!(daemon.kanna(&["task", "list", "agent", "notes"]).ok(), "no task matches \"agent notes\"");
     assert_eq!(daemon.kanna(&["--json", "task", "list", "nothing"]).json()["tasks"], json!([]));
     assert_eq!(daemon.kanna(&["task", "activate", "notes"]).ok(), "term-5 is active on d1", "a task's pane names its task, and the app is told its agent");
@@ -464,7 +487,7 @@ fn task_list_finds_a_task_by_its_id_pane_or_branch_and_says_when_one_is_done() {
     let only_first = |query: &[&str]| {
         let listed = kanna(&[&["task", "list"], query].concat()).ok();
         let row = listed.lines().nth(1).unwrap_or("");
-        assert!(listed.lines().count() == 2 && listed.starts_with("Desk\n") && row.starts_with(&short(&first)) && row.contains("Planner save prompt defaults to yes"), "kanna task list {query:?}:\n{listed}");
+        assert!(listed.lines().count() == 2 && listed.starts_with("Desk · 1 of 3\n") && row.starts_with(&short(&first)) && row.contains("Planner save prompt defaults to yes"), "kanna task list {query:?}:\n{listed}");
     };
     only_first(&[&first]);
     only_first(&[&short(&first)]);
@@ -570,7 +593,7 @@ fn send_key_presses_keys_as_the_program_expects_them_without_the_app() {
     daemon.kanna(&["open", "--window", "new", "--name", "bytes", "--cmd", BYTES]).ok();
     wait_for("the program", || daemon.kanna(&["read", "bytes"]).ok().contains("READY"));
     assert_eq!(daemon.kanna(&["send-key", "bytes", "up", "ctrl+c", "return", "shift+tab", "A", "esc"]).ok(), "");
-    assert!(daemon.kanna(&["read", "bytes"]).ok().contains("1b 4f 41 03 0d 1b 5b 5a 41 1b"), "{}", daemon.kanna(&["read", "bytes"]).ok());
+    wait_for("every key's bytes", || daemon.kanna(&["read", "bytes"]).ok().contains("1b 4f 41 03 0d 1b 5b 5a 41 1b"));
     daemon.kanna(&["send-key", "bytes", "cmd+c"]).fails(2, "cmd+c only means something to Kanna.app, not to the program in bytes (term-1)");
     daemon.kanna(&["send-key", "bytes", "up", "hello"]).fails(2, "\"hello\" isn't a key; to type text, use kanna send");
     daemon.kanna(&["send-key", "bytes", "hyper+a"]).fails(2, "hyper+a: modifiers are ctrl, alt and shift");
@@ -650,11 +673,11 @@ fn help_never_starts_anything_and_marks_what_the_running_kanna_lacks() {
     assert!(kanna_at(&dir, Some(&nowhere), &["raw", "--help"]).ok().starts_with("usage: kanna raw REQUEST"));
     kanna_at(&dir, Some(&nowhere), &["help", "nope"]).fails(2, "unknown command \"nope\"");
     let commands = kanna_at(&dir, Some(&nowhere), &["commands"]).ok();
-    assert_eq!(commands.lines().count(), 41);
+    assert_eq!(commands.lines().count(), 42);
     assert!(commands.starts_with("open          Open a terminal"), "{commands}");
     let described = kanna_at(&dir, Some(&nowhere), &["commands", "--json"]).json();
     assert_eq!(described["running"], false);
-    assert_eq!(described["commands"].as_array().unwrap().len(), 41);
+    assert_eq!(described["commands"].as_array().unwrap().len(), 42);
     assert_eq!(described["exitCodes"]["6"], "needs Kanna.app, which isn't attached and wasn't started");
     assert!(described["globalOptions"].as_array().unwrap().iter().any(|o| o["flag"] == "--"));
 
@@ -804,7 +827,9 @@ fn a_running_kanna_supports_every_command() {
 
 #[test]
 fn instances_are_folders_that_answer() {
-    let dir = scratch("instances");
+    let dir = std::path::PathBuf::from(format!("/tmp/ki{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("home")).unwrap();
     let support = if cfg!(target_os = "macos") { dir.join("home/Library/Application Support") } else { dir.join("home/.local/share") };
     let build = kanna_build::Build::current();
     let mine = build.channel.instance_folder(&build.default_instance());

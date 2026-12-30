@@ -172,7 +172,7 @@ impl Tasks {
             say("queued", None);
         } else {
             match self.recipient_pane(&message, &self.planners()) {
-                None if message.recipient == PLANNER => say("no-planner", None),
+                None if message.recipient == PLANNER => say("no-planner", self.planner_away(&message.repo)),
                 None if self.known(&message.recipient).is_some_and(|e| e.asked.is_some()) => say("stopped", Some("asking".into())),
                 None => say("stopped", Some(if self.is_on_desk(&message.recipient) { "desk" } else { "shelf" }.into())),
                 Some(pane) => match self.warned.borrow().get(&pane).cloned() {
@@ -188,7 +188,7 @@ impl Tasks {
     }
 
     fn is_on_desk(&self, id: &str) -> bool {
-        self.running.borrow().iter().any(|r| r.entry.id == id && r.place == Place::Desk)
+        self.open_tasks().iter().any(|e| e.id == id && self.on_desk(e))
     }
 
     pub(crate) fn addressed(&self, message: &Message) -> String {

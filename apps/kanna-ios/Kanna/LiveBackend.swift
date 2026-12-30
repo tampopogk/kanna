@@ -157,7 +157,13 @@ final class LiveBackend: Backend {
         stream = opened
         linked = key
         listen(opened)
-        let hello = try await hello()
+        let hello: Hello
+        do {
+            hello = try await self.hello().spoken()
+        } catch {
+            if stream == opened { unlink() }
+            throw error
+        }
         let path = await Task.detached { Rust.path(key) }.value
         let good = path["path"] as? String == "direct" ? path["remote"] as? String : nil
         if let relay = hello.relay {
@@ -218,7 +224,7 @@ final class LiveBackend: Backend {
     }
 
     func hello() async throws -> Hello {
-        try await call("hello", [:])
+        try await call("hello", ["stream": Hello.oneDesk])
     }
 
     private func listen(_ stream: UInt64) {
@@ -311,14 +317,23 @@ final class LiveBackend: Backend {
         return sent.item
     }
 
+    func answer(repo: String, id: String, seq: Int, answers: [DialogAnswer]) async throws -> Item {
+        let sent: Sent = try await call("chat.answer", ["repo": repo, "id": id, "seq": seq, "answers": answers.map(\.wire)])
+        return sent.item
+    }
+
+    func answer(task: String, id: String, seq: Int, answers: [DialogAnswer]) async throws {
+        let _: Done = try await call("task.answer", ["task": task, "id": id, "seq": seq, "answers": answers.map(\.wire)])
+    }
+
     private struct Done: Decodable {}
 
     func tasks(repo: String) async throws -> ShelfPage {
-        try await call("tasks.list", ["repo": repo])
+        try await call("tasks.list", ["repo": repo, "stream": Hello.oneDesk])
     }
 
     func task(_ id: String) async throws -> TaskPage {
-        try await call("task.read", ["task": id])
+        try await call("task.read", ["task": id, "stream": Hello.oneDesk])
     }
 
     func tell(task: String, id: String, text: String) async throws {
@@ -329,8 +344,8 @@ final class LiveBackend: Backend {
         let _: Done = try await call("task.choose", ["task": task, "id": id, "seq": seq, "choice": choice])
     }
 
-    func pick(task: String, desk: String, room: String?) async throws {
-        var args = ["task": task, "desk": desk]
+    func pick(task: String, room: String?) async throws {
+        var args = ["task": task]
         if let room { args["room"] = room }
         let _: Done = try await call("task.pick", args)
     }

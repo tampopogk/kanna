@@ -75,11 +75,11 @@ fn workspace_of(listed: &Value, workspace: Option<&str>, agent_pane: Option<&str
     format!("\n\n## The workspace on {machine}\n\nKanna had these open beside the agent before the move; none are open here. Open again what you need (`kanna open --tab`):\n\n{}", lines.join("\n"))
 }
 
-fn valid_task(id: &str) -> bool {
+pub(crate) fn valid_task(id: &str) -> bool {
     id.len() == 13 && id.starts_with("task-") && id[5..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(super) fn valid_branch(repo: &Path, branch: &str) -> bool {
+pub(crate) fn valid_branch(repo: &Path, branch: &str) -> bool {
     !branch.starts_with('-') && git(repo, &["check-ref-format", "--branch", branch]).is_ok()
 }
 
@@ -102,9 +102,9 @@ fn handoff_args(command: &str, session: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-fn write_handoff(command: &str, session: &str, folder: &Path) -> Result<String, String> {
+fn write_handoff(programs: &Lookup, command: &str, session: &str, folder: &Path) -> Result<String, String> {
     let args = handoff_args(command, session).ok_or("no handoff for this agent")?;
-    let mut child = Command::new(&args[0]).args(&args[1..]).current_dir(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("can't run {}: {e}", args[0]))?;
+    let mut child = programs.command(&args[0], Some(folder))?.args(&args[1..]).current_dir(folder).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("can't run {}: {e}", args[0]))?;
     let mut stdout = child.stdout.take().ok_or("no output")?;
     let reading = std::thread::spawn(move || {
         let mut text = String::new();
@@ -141,7 +141,7 @@ fn handed_over(doc: &Value) -> Option<String> {
 }
 
 impl Tasks {
-    fn peer_named(&self, to: &str) -> Result<Peer, KmuxError> {
+    pub(super) fn peer_named(&self, to: &str) -> Result<Peer, KmuxError> {
         let machines = self.machines();
         if to == machines.me.name || to == machines.me.key {
             return Err(bad(format!("{to} is this machine")));
@@ -150,18 +150,22 @@ impl Tasks {
     }
 
     pub(super) fn moving_to(&self, task: &str) -> Option<String> {
-        let saved = transfer::under_way(&self.db, OUT).into_iter().find(|t| t.task == task)?;
-        Some(saved.text("to").unwrap_or("another machine").to_string())
+        self.moving_out().remove(task)
+    }
+
+    pub(super) fn moving_out(&self) -> HashMap<String, String> {
+        transfer::under_way(&self.db, OUT).into_iter().rev().map(|t| (t.task.clone(), t.text("to").unwrap_or("another machine").to_string())).collect()
     }
 
     pub(super) fn move_task(self: &Rc<Self>, args: &Value, responder: Responder) {
         let Some(core) = self.core.upgrade() else { return responder.reply(Err(gone())) };
         let Some(reference) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
         let Some(to) = string(args, "to").filter(|t| !t.is_empty()) else { return responder.reply(Err(bad("say which machine: kanna task move TASK MACHINE"))) };
-        let Some(entry) = self.entries.borrow().iter().find(|e| e.id == reference).cloned() else {
-            let on_desk = self.running.borrow().iter().any(|r| r.entry.id == reference);
+        let resting = |e: &Entry| e.id == reference && !self.on_desk(e);
+        let Some(entry) = self.entries.borrow().iter().find(|e| resting(e)).cloned() else {
+            let on_desk = self.is_open(reference);
             return responder.reply(Err(match on_desk {
-                true => KmuxError::new("on_desk", format!("{reference} is on a Desk: move it to the Shelf first (kanna task shelve {reference})")),
+                true => KmuxError::new("on_desk", format!("{reference} is on the Desk: move it to the Shelf first (kanna task shelve {reference})")),
                 false => not_found(reference),
             }));
         };
@@ -268,10 +272,11 @@ impl Tasks {
         self.next.set(token);
         self.asked.borrow_mut().insert(token, Asked::Packed(Box::new(moving), id.clone()));
         let events = self.events.clone();
+        let programs = self.agent_programs.borrow().clone();
         std::thread::spawn(move || {
             let base = crate::task_scripts::base(&folder);
             let packed = (|| {
-                let handoff = write_handoff(&agent, &session, &folder).map_err(|why| format!("its agent wrote no handoff: {why}"))? + &workspace;
+                let handoff = write_handoff(&programs, &agent, &session, &folder).map_err(|why| format!("its agent wrote no handoff: {why}"))? + &workspace;
                 fs::create_dir_all(&outbox).map_err(|e| format!("can't make {}: {e}", outbox.display()))?;
                 let packed = transfer::pack(&folder, &task)?;
                 match transfer::bundle(&folder, &packed.branch, &theirs, &outbox.join(format!("{id}.bin"))) {
@@ -470,9 +475,8 @@ impl Tasks {
         Ok(Map::from_iter([("heads".to_string(), json!(transfer::heads(Path::new(&repo))))]))
     }
 
-    pub(super) fn take_transfer(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let Some(peer) = string(args, kanna_net::PEER).map(String::from) else { return responder.reply(Err(bad("a transfer comes from another machine's daemon, over a transfer stream"))) };
-        self.came_back(&peer);
+    pub(super) fn take_transfer(self: &Rc<Self>, peer: &str, args: &Value, responder: Responder) {
+        self.came_back(peer);
         let (id, file) = (string(args, "id").unwrap_or_default().to_string(), string(args, "file").unwrap_or_default().to_string());
         if let Some(saved) = transfer::saved(&self.db, &id).filter(|s| s.role == IN) {
             match saved.state.as_str() {
@@ -506,16 +510,16 @@ impl Tasks {
         if !valid_branch(&self.state, &branch) {
             return responder.reply(Err(bad(format!("\"{branch}\" isn't a branch name"))));
         }
-        let name = self.machines().name_of(&peer);
+        let name = self.machines().name_of(peer);
         let mut doc = args.clone();
         if let Some(fields) = doc.as_object_mut() {
-            for key in [kanna_net::PEER, "file", "action", "id"] {
+            for key in ["file", "action", "id"] {
                 fields.remove(key);
             }
         }
         doc["repo"] = json!(repo);
         doc["from"] = json!(name);
-        let saved = Saved { id: id.clone(), task: task.clone(), role: IN.into(), peer: peer.clone(), state: "receiving".into(), doc };
+        let saved = Saved { id: id.clone(), task: task.clone(), role: IN.into(), peer: peer.to_string(), state: "receiving".into(), doc };
         if let Err(error) = self.db.atomically(|conn| transfer::save(conn, &saved)) {
             return responder.reply(Err(KmuxError::new("failed", format!("couldn't save the transfer of {task}: {error}"))));
         }
@@ -649,8 +653,9 @@ impl Tasks {
         let id = entry.id.clone();
         let this = Rc::downgrade(self);
         let starting = Starting {
+            opening: None,
             entry: Entry { folder: None, session: None, message: first, ..entry },
-            app: None,
+            desk: false,
             by: Some("daemon".into()),
             responder: Answer::Then(Box::new(move |result| {
                 if let Some(this) = this.upgrade() {

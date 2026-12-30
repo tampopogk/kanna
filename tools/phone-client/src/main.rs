@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn usage() -> ! {
-    eprintln!("usage: phone-client DIR pair OFFER-JSON\n       phone-client DIR signin WORKER NAME\n       phone-client DIR hello\n       phone-client DIR path\n       phone-client DIR read REPO [AFTER]\n       phone-client DIR send REPO ID TEXT\n       phone-client DIR choose REPO ID SEQ CHOICE\n       phone-client DIR wait REPO KIND SECONDS [AFTER]\n       phone-client DIR status REPO STATUS SECONDS\n       phone-client DIR listen SECONDS\n       phone-client DIR watch SECONDS\n       phone-client DIR tasks REPO\n       phone-client DIR task TASK\n       phone-client DIR tell TASK ID TEXT\n       phone-client DIR choosetask TASK ID SEQ CHOICE\n       phone-client DIR pick TASK DESK [ROOM]\n       phone-client DIR machines REPO\n       phone-client DIR stats REPO\n       phone-client DIR move REPO MACHINE\n       phone-client DIR quiz-map REPO\n       phone-client DIR quiz-rounds REPO\n       phone-client DIR quiz-answer ROUND N PICK\n       phone-client DIR quiz-ahead REPO [ABOUT]\n       phone-client DIR quiz-again REPO\n\nPHONE_MACHINE=NAME opens the link to that machine of the last hello's, not the paired one. PHONE_RELAY_ONLY=1 reaches it only through the relay; PHONE_RELAY_TOKEN gives another token.");
+    eprintln!("usage: phone-client DIR pair OFFER-JSON\n       phone-client DIR signin WORKER NAME\n       phone-client DIR hello\n       phone-client DIR path\n       phone-client DIR read REPO [AFTER]\n       phone-client DIR send REPO ID TEXT\n       phone-client DIR choose REPO ID SEQ CHOICE\n       phone-client DIR answer REPO ID SEQ ANSWERS-JSON\n       phone-client DIR wait REPO KIND SECONDS [AFTER]\n       phone-client DIR status REPO STATUS SECONDS\n       phone-client DIR listen SECONDS\n       phone-client DIR watch SECONDS\n       phone-client DIR tasks REPO\n       phone-client DIR task TASK\n       phone-client DIR tell TASK ID TEXT\n       phone-client DIR choosetask TASK ID SEQ CHOICE\n       phone-client DIR answertask TASK ID SEQ ANSWERS-JSON\n       phone-client DIR pick TASK [ROOM]\n       phone-client DIR machines REPO\n       phone-client DIR stats REPO\n       phone-client DIR move REPO MACHINE\n       phone-client DIR quiz-map REPO\n       phone-client DIR quiz-rounds REPO\n       phone-client DIR quiz-answer ROUND N PICK\n       phone-client DIR quiz-ahead REPO [ABOUT]\n       phone-client DIR quiz-again REPO\n\nPHONE_MACHINE=NAME opens the link to that machine of the last hello's, not the paired one. PHONE_RELAY_ONLY=1 reaches it only through the relay; PHONE_RELAY_TOKEN gives another token.");
     std::process::exit(2)
 }
 
@@ -251,11 +251,13 @@ async fn main() {
             }
             fail(format!("status stayed {}", last["status"]))
         }
-        ("tasks", [repo]) => println!("{}", link.call("tasks.list", json!({ "repo": repo_of(&hello, repo) })).await),
-        ("task", [task]) => println!("{}", link.call("task.read", json!({ "task": task })).await),
+        ("tasks", [repo]) => println!("{}", link.call("tasks.list", json!({ "repo": repo_of(&hello, repo), "stream": 2 })).await),
+        ("task", [task]) => println!("{}", link.call("task.read", json!({ "task": task, "stream": 2 })).await),
+        ("answer", [repo, id, seq, answers]) => println!("{}", link.call("chat.answer", json!({ "repo": repo_of(&hello, repo), "id": id, "seq": seq.parse::<i64>().unwrap_or(0), "answers": serde_json::from_str::<Value>(answers).unwrap_or(Value::Null) })).await),
+        ("answertask", [task, id, seq, answers]) => println!("{}", link.call("task.answer", json!({ "task": task, "id": id, "seq": seq.parse::<i64>().unwrap_or(0), "answers": serde_json::from_str::<Value>(answers).unwrap_or(Value::Null) })).await),
         ("tell", [task, id, text]) => println!("{}", link.call("task.send", json!({ "task": task, "id": id, "text": text })).await),
         ("choosetask", [task, id, seq, choice]) => println!("{}", link.call("task.choose", json!({ "task": task, "id": id, "seq": seq.parse::<i64>().unwrap_or(0), "choice": choice })).await),
-        ("pick", [task, desk, room @ ..]) => println!("{}", link.call("task.pick", json!({ "task": task, "desk": desk, "room": room.first() })).await),
+        ("pick", [task, room @ ..]) => println!("{}", link.call("task.pick", json!({ "task": task, "room": room.first() })).await),
         ("quiz-map", [repo]) => println!("{}", link.call("quiz.map", json!({ "repo": repo_of(&hello, repo) })).await),
         ("quiz-rounds", [repo]) => println!("{}", link.call("quiz.rounds", json!({ "repo": repo_of(&hello, repo) })).await),
         ("quiz-answer", [round, n, pick]) => println!("{}", link.call("quiz.answer", json!({ "round": round, "n": n.parse::<i64>().unwrap_or(0), "pick": pick.parse::<i64>().unwrap_or(0) })).await),

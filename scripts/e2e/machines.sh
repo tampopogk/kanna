@@ -17,6 +17,7 @@ machine_two_apps() {
   check test "$(machines links.0.attached)" == True || { echo "machine_two_apps: vm's own app took this Mac's link"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
 
   local toasts='import json, sys; print(" ".join(t["title"] for t in json.load(sys.stdin)["toasts"]))'
+  vraw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":""}}' >/dev/null
   vmk toast "from vm" >/dev/null || { echo "machine_two_apps line $LINENO"; return 1; }
   check wait_for 5 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.toasts\"}" | python3 -c "$toasts")" == "from vm" ]]' || { echo "machine_two_apps: kanna toast on vm didn't reach vm's app"; return 1; }
   check test -z "$(raw '{"id":1,"cmd":"debug.toasts"}' | python3 -c "$toasts")" || { echo "machine_two_apps: kanna toast on vm reached this Mac's app"; return 1; }
@@ -66,10 +67,173 @@ machine_two_apps() {
   check wait_for 5 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field error.code)" == no_app ]]' || { echo "machine_two_apps: a request from vm reached this Mac's app"; vraw '{"id":1,"cmd":"debug.app"}'; return 1; }
   check test "$(machines links.0.attached)" == True || { echo "machine_two_apps: this Mac's link went with vm's app"; return 1; }
   focused="$(vmk focus "$term" --json | field front)"
-  [[ "$focused" == None ]] || { echo "machine_two_apps: a focus on vm went to this Mac's app: $focused"; return 1; }
+  [[ "$focused" == None ]] || { echo "machine_two_apps: with vm's app gone, a focus on a window of no task went to this Mac's app: $focused"; return 1; }
   check wait_for 5 eval '[[ "$(mterm)" == "$narrow" ]]' || { echo "machine_two_apps: this Mac's app didn't get the size when vm's went: $(mterm)"; return 1; }
   mtype 'echo after-vm-app\n'
   check wait_for 5 eval '[[ "$(vmk read "$term")" == *"after-vm-app"$'"'"'\n'"'"'*"after-vm-app"* ]]' || { echo "machine_two_apps: this Mac's app stopped typing"; return 1; }
+}
+
+one_desk() {
+  machine_vm "$1" || return 1
+  KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" "$app" --bg >>"$out/app-vm.log" 2>&1 &
+  vm_app=$!
+  check wait_for 20 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" == "$vm_app" ]]' || { echo "$1: vm's app didn't attach"; return 1; }
+  check wait_for 20 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.machines\"}" | field links.0.attached)" == True ]]' || { echo "$1: vm's app didn't link to mbp"; vraw '{"id":1,"cmd":"debug.machines"}'; return 1; }
+  repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/shared"
+  mkdir -p "$repo" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first && git -C "$repo" remote add origin https://example.com/team/shared.git || { echo "$1 line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  local opened
+  opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ (d[0-9]+) ]] && md="${BASH_REMATCH[1]}" || { echo "$1: kanna PATH on mbp: $opened"; return 1; }
+  opened="$(cd / && vmk "$repo")" && [[ "$opened" =~ (d[0-9]+) ]] && vd="${BASH_REMATCH[1]}" || { echo "$1: kanna PATH on vm: $opened"; return 1; }
+  mdesk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$md\"}}" | field "$1"; }
+  vdesk() { vraw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$vd\"}}" | field "$1"; }
+  a="$(cd "$repo" && kanna --json task new "Mac work" "hello" | field task.id)" && b="$(cd "$repo" && vmk --json task new "Vm work" "hello" | field task.id)" || { echo "$1 line $LINENO"; return 1; }
+  check wait_for 20 eval '[[ "$(mdesk shelf)" == "[\"$a\", \"$b@vm\"]" && "$(vdesk shelf)" == "[\"$a@mbp\", \"$b\"]" ]]' || { echo "$1: the two Shelves"; mdesk shelf; vdesk shelf; return 1; }
+}
+one_desk_picked() {
+  one_desk "$1" || return 1
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$a\",\"window\":\"$md\"}}" >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$b@vm\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 20 eval '[[ "$(mdesk rows.0.task) $(mdesk rows.1.task)" =~ ^term-[0-9]+\ term-[0-9]+@vm$ && "$(vdesk rows.0.task) $(vdesk rows.1.task)" =~ ^term-[0-9]+@mbp\ term-[0-9]+$ ]]' || { echo "$1: two picks on mbp didn't put both tasks on both Desks"; mdesk rows; vdesk rows; mdesk note; return 1; }
+  ap="$(mdesk rows.0.task)" bp="$(vdesk rows.1.task)"
+  check wait_for 20 eval '[[ "$(mdesk tasks.0.status)$(mdesk tasks.1.status)$(vdesk tasks.0.status)$(vdesk tasks.1.status)" == idleidleidleidle ]]' || { echo "$1: the agents aren't idle on both"; mdesk tasks; vdesk tasks; return 1; }
+}
+one_desk_rows() { python3 -c 'import json, sys; print([(r["task"].split("@")[0], r["sub"]) for r in json.load(sys.stdin)])'; }
+
+scenario one_desk_alike M4
+one_desk_alike() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_alike || return 1
+  check wait_for 10 eval '[[ "$(mdesk times | one_desk_rows)" == "$(vdesk times | one_desk_rows)" ]]' || { echo "one_desk_alike: the Desk views differ"; mdesk times; vdesk times; return 1; }
+  [[ "$(mdesk times.0.sub)" == "idle "*"m · on mbp · mock-agent · $a" && "$(mdesk times.1.sub)" == "idle "*"m · on vm · mock-agent · $b" ]] || { echo "one_desk_alike: the rows"; mdesk times; return 1; }
+  check test "$(mdesk tally) $(vdesk tally) $(mdesk over)" == "2 of 3 tasks 2 of 3 tasks False" || { echo "one_desk_alike: the counts"; mdesk tally; vdesk tally; return 1; }
+  sleep 0.5; snap "$md" one_desk_alike >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$bp@vm\",\"window\":\"$md\"}}" >/dev/null
+  vraw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$ap@mbp\",\"window\":\"$vd\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(mdesk window.dock.pane) $(vdesk window.dock.pane)" == "$bp@vm $ap@mbp" ]]' || { echo "one_desk_alike: each app doesn't have its own active task"; mdesk window.dock; vdesk window.dock; return 1; }
+  check test "$(mdesk header) | $(vdesk header)" == "$b · vm | $a · mbp" || { echo "one_desk_alike: the headers"; mdesk header; vdesk header; return 1; }
+  sleep 0.5; snap "$md" one_desk_alike-active >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"deskView\":\"$md\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(mdesk active)" == "$bp@vm" && "$(mdesk page)" == True ]]' || { echo "one_desk_alike: the Desk view on mbp"; mdesk active; return 1; }
+  check test "$(vdesk window.dock.pane)" == "$ap@mbp" || { echo "one_desk_alike: parking on mbp changed vm's app"; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk times | one_desk_rows)" == "$(vdesk times | one_desk_rows)" ]]' || { echo "one_desk_alike: a task active on one Mac changed its idle time there"; mdesk times; vdesk times; return 1; }
+}
+
+scenario one_desk_routing M4
+one_desk_routing() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_routing || return 1
+  shown() { echo "$(mdesk window.dock.pane)|$(mdesk page) $(vdesk window.dock.pane)|$(vdesk page)"; }
+  vraw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$ap@mbp\",\"window\":\"$vd\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(vdesk window.dock.pane) $(mdesk page)" == "$ap@mbp True" ]]' || { echo "one_desk_routing: vm's app doesn't show mbp's task while mbp's shows its Desk view"; shown; return 1; }
+  sleep 1.5
+  kanna task activate "$a" >/dev/null || { echo "one_desk_routing line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk window.dock.pane) $(vdesk window.dock.pane)" == "$ap $ap@mbp" && "$(mdesk page) $(vdesk page)" != *True* ]]' || { echo "one_desk_routing: activating on mbp what vm shows didn't show it on mbp"; shown; return 1; }
+  vraw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":" "}}' >/dev/null; sleep 1.5
+  kanna task park "$a" >/dev/null || { echo "one_desk_routing line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk page)" == True ]]' || { echo "one_desk_routing: parking on mbp didn't show its Desk view"; shown; return 1; }
+  check test "$(vdesk window.dock.pane) $(vdesk page)" == "$ap@mbp False" || { echo "one_desk_routing: parking on mbp changed vm's app"; shown; return 1; }
+}
+
+scenario one_desk_same_task M4
+one_desk_same_task() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_same_task || return 1
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$bp@vm\",\"window\":\"$md\"}}" >/dev/null
+  vraw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$bp\",\"window\":\"$vd\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(mdesk window.dock.pane) $(vdesk window.dock.pane)" == "$bp@vm $bp" ]]' || { echo "one_desk_same_task: both apps don't show vm's task"; mdesk window.dock; vdesk window.dock; return 1; }
+  KANNA_TERMINAL="$bp" vmk open --name one --tab >/dev/null && KANNA_TERMINAL="$bp" vmk open --name two --tab >/dev/null || { echo "one_desk_same_task line $LINENO"; return 1; }
+  local tabs='import json, sys; print(" ".join(t["id"].split("@")[0] for t in json.load(sys.stdin)))'
+  check wait_for 10 eval '[[ "$(mdesk window.tabs | python3 -c "$tabs")" == "$(vdesk window.tabs | python3 -c "$tabs")" && "$(vdesk window.tabs.1.id)" == tab-* ]]' || { echo "one_desk_same_task: the tabs differ"; mdesk window.tabs; vdesk window.tabs; return 1; }
+  local first; first="$(vdesk window.tabs.0.id)"
+  check wait_for 5 eval '[[ "$(mdesk window.tab)" == "$(vdesk window.tab)@vm" && "$(vdesk window.tab)" != "$first" ]]' || { echo "one_desk_same_task: the shown tab differs"; mdesk window.tab; vdesk window.tab; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"tab\":\"$first@vm\"}}" >/dev/null
+  check wait_for 5 eval '[[ "$(mdesk window.tab) $(vdesk window.tab)" == "$first@vm $first" ]]' || { echo "one_desk_same_task: changing tab on mbp didn't change it on vm"; mdesk window.tab; vdesk window.tab; return 1; }
+}
+
+scenario one_desk_shelved_elsewhere M4
+one_desk_shelved_elsewhere() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_shelved_elsewhere || return 1
+  vraw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$bp\",\"window\":\"$vd\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(vdesk window.dock.pane)" == "$bp" ]]' || { echo "one_desk_shelved_elsewhere: vm's app doesn't show its task"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$bp@vm\",\"window\":\"$md\",\"drop\":\"shelf\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(vdesk page) $(vdesk active)" == "True None" && "$(vdesk note)" == "“Vm work” was moved to the Shelf on mbp." ]]' || { echo "one_desk_shelved_elsewhere: vm's app didn't go to its Desk view with the note"; vdesk page; vdesk active; vdesk note; return 1; }
+  sleep 0.5; KANNA_SOCKET="$vm/kanna.sock" snap "$vd" one_desk_shelved >/dev/null
+  check test "$(mdesk note)|$(mdesk shelf)|$(vdesk shelf)" == "|[\"$b@vm\"]|[\"$b\"]" || { echo "one_desk_shelved_elsewhere: the Shelves, and no note where it was done"; mdesk note; mdesk shelf; vdesk shelf; return 1; }
+  vraw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$ap@mbp\",\"window\":\"$vd\"}}" >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$ap\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(mdesk window.dock.pane) $(vdesk window.dock.pane)" == "$ap $ap@mbp" ]]' || { echo "one_desk_shelved_elsewhere: both apps don't show mbp's task"; return 1; }
+  kanna task done "$a" >/dev/null || { echo "one_desk_shelved_elsewhere line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(vdesk page) $(vdesk note)" == "True “Mac work” was marked done on mbp." ]]' || { echo "one_desk_shelved_elsewhere: vm's app doesn't say the task was done"; vdesk page; vdesk note; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk page) $(mdesk note)" == "True " ]]' || { echo "one_desk_shelved_elsewhere: mbp's app notes its own change"; mdesk page; mdesk note; return 1; }
+}
+
+scenario one_desk_away M4
+one_desk_away() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_away || return 1
+  local c; c="$(cd "$repo" && vmk --json task new "Later" "hello far needle" | field task.id)" || { echo "one_desk_away line $LINENO"; return 1; }
+  check wait_for 20 eval '[[ "$(mdesk shelf)" == "[\"$c@vm\"]" ]]' || { echo "one_desk_away: vm's new task isn't on mbp's Shelf"; mdesk shelf; return 1; }
+  key cmd+f; raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"needle"}}' >/dev/null
+  check wait_for 5 eval '[[ "$(mdesk search.query) $(mdesk search.found)" == "needle [\"$c@vm\"]" ]]' || { echo "one_desk_away: a search on mbp doesn't find vm's task by its first message"; mdesk search; return 1; }
+  key escape; key escape
+  stop_pid "$vm_app"; kill "$vm_pid"
+  check wait_for 20 eval '[[ "$(mdesk times.1.sub)" =~ ^offline\ since\ [0-9]{2}:[0-9]{2}\ ·\ was\ idle\ ·\ on\ vm$ ]]' || { echo "one_desk_away: an away task's row"; mdesk times; return 1; }
+  sleep 0.5; snap "$md" one_desk_away-shelf >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$c@vm\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 10 eval '[[ "$(mdesk tally) $(mdesk note)" == "3 of 3 tasks “Later” starts when vm is back." ]]' || { echo "one_desk_away: a pick while vm is away"; mdesk tally; mdesk note; return 1; }
+  [[ "$(mdesk times.2.sub)" == "offline since "*" · was stopped · on vm" ]] || { echo "one_desk_away: the picked row"; mdesk times; return 1; }
+  sleep 0.5; snap "$md" one_desk_away >/dev/null
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$bp@vm\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 5 eval '[[ "$(mdesk window.dock.pane)" == "$bp@vm" && "$(mdesk header)" == "$b · vm  offline since "* ]]' || { echo "one_desk_away: an away task doesn't open"; mdesk window.dock; mdesk header; return 1; }
+  sleep 0.5; snap "$md" one_desk_away-active >/dev/null
+  KANNA_MACHINE_PORT="$(head -1 "$KANNA_STATE_DIR/offer" | field port)" KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >>"$out/daemon-vm.log" 2>&1 &
+  vm_pid=$!
+  check wait_for 40 eval '[[ "$(vmk task list --all --json | python3 -c "import json, sys; print([(t[\"name\"], t[\"status\"]) for t in json.load(sys.stdin)[\"tasks\"]])")" == *"('"'"'Later'"'"', '"'"'idle'"'"')"* && "$(mdesk header)" == "$b · vm" ]]' || { echo "one_desk_away: the pick didn't start on vm when it was back"; vmk task list --all; mdesk header; return 1; }
+}
+
+scenario one_desk_toast M4
+one_desk_toast() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_toast || return 1
+  local titles='import json, sys; print(" ".join(t["title"] for t in json.load(sys.stdin)["toasts"] if t["title"].startswith("to-")))'
+  mtoasts() { raw '{"id":1,"cmd":"debug.toasts"}' | python3 -c "$titles"; }
+  vtoasts() { vraw '{"id":1,"cmd":"debug.toasts"}' | python3 -c "$titles"; }
+  vraw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":" "}}' >/dev/null; sleep 1.5
+  raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":" "}}' >/dev/null; sleep 1.5
+  KANNA_TERMINAL="$bp" vmk toast "to-mbp" >/dev/null || { echo "one_desk_toast line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(mtoasts)|$(vtoasts)" == "to-mbp|" ]]' || { echo "one_desk_toast: a toast from vm's task didn't go to mbp, used last"; mtoasts; vtoasts; return 1; }
+  vraw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":" "}}' >/dev/null; sleep 1.5
+  KANNA_TERMINAL="$ap" kanna toast "to-vm" >/dev/null || { echo "one_desk_toast line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(mtoasts)|$(vtoasts)" == "to-mbp|to-vm" ]]' || { echo "one_desk_toast: a toast from mbp's task didn't go to vm, used last"; mtoasts; vtoasts; return 1; }
+  stop_pid "$vm_app"
+  check wait_for 5 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field error.code)" == no_app ]]' || { echo "one_desk_toast: vm's app is still attached"; return 1; }
+  KANNA_TERMINAL="$bp" vmk toast "to-mbp-alone" >/dev/null || { echo "one_desk_toast line $LINENO"; return 1; }
+  check wait_for 5 eval '[[ "$(mtoasts)" == *to-mbp-alone* ]]' || { echo "one_desk_toast: with vm's app gone, a toast from vm's task didn't go to mbp"; mtoasts; return 1; }
+}
+
+scenario one_desk_retry M4
+one_desk_retry() {
+  local vm vm_pid vm_app repo md vd a b
+  one_desk one_desk_retry || return 1
+  local taken="$repo/.kanna-worktrees/$b"
+  mkdir -p "$repo/.kanna-worktrees" && echo "in the way" >"$taken" || { echo "one_desk_retry line $LINENO"; return 1; }
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$b@vm\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 20 eval '[[ "$(mdesk times.0.sub)" == "stopped · couldn'"'"'t make "* ]]' || { echo "one_desk_retry: the row doesn't say why it didn't start"; mdesk times; return 1; }
+  rm "$taken"
+  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"task\":\"$b@vm\",\"window\":\"$md\"}}" >/dev/null
+  check wait_for 20 eval '[[ "$(mdesk rows.0.task)" =~ ^term-[0-9]+@vm$ && "$(mdesk tasks.0.status)" == idle ]]' || { echo "one_desk_retry: a click on its row didn't start it on vm"; mdesk times; mdesk note; return 1; }
+}
+
+scenario one_desk_removed M4
+one_desk_removed() {
+  local vm vm_pid vm_app repo md vd a b ap bp
+  one_desk_picked one_desk_removed || return 1
+  check test "$(mdesk tally)" == "2 of 3 tasks" || { echo "one_desk_removed: the count before"; mdesk tally; return 1; }
+  sleep 4
+  kanna machine revoke vm >/dev/null || { echo "one_desk_removed line $LINENO"; return 1; }
+  check wait_for 10 eval '[[ "$(mdesk tally)" == "1 of 3 tasks" && "$(mdesk times.0.task)" == "$ap" && "$(mdesk times.1.task)" != *@vm ]]' || { echo "one_desk_removed: vm's task is still on mbp's Desk"; mdesk tally; mdesk times; return 1; }
 }
 
 scenario builds_tab M4
@@ -152,11 +316,11 @@ machine_remote_task() {
   local task; task="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks order by rowid limit 1")@vm"
   check wait_for 10 eval '[[ "$(desk shelf)" == "[\"$task\"]" ]]' || { echo "machine_remote_task: the Desk view's Shelf doesn't list vm's task"; desk shelf; return 1; }
   raw '{"id":1,"cmd":"debug.click","args":{"shelf":"'"$task"'","window":"d1"}}' >/dev/null
-  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Remote work" ]]' || { echo "machine_remote_task: starting vm's task didn't put it on the Shelf"; desk tasks; desk note; return 1; }
+  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Remote work" && "$(desk tasks.0.task)" == term-* ]]' || { echo "machine_remote_task: starting vm's task didn't put it on the Shelf"; desk tasks; desk note; return 1; }
   local agent; agent="$(desk tasks.0.task)"
   [[ "$agent" == term-*@vm ]] || { echo "machine_remote_task: the task's agent isn't vm's: $agent"; return 1; }
   check test "$(desk places.0)" == "vm · Direct · LAN" || { echo "machine_remote_task: the Shelf's tooltips"; desk places; return 1; }
-  check test "$(vmk task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print(len(r["tasks"]), [t.get("desk") for t in r["otherDesks"]])')" == "0 ['mbp']" || { vmk task list --all --json; return 1; }
+  check test "$(vmk task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print([t.get("machine") for t in r["tasks"]])')" == "['vm']" || { vmk task list --all --json; return 1; }
   raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent"'","window":"d1"}}' >/dev/null
   check wait_for 5 eval '[[ "$(desk window.dock.pane)" == "$agent" ]]' || { echo "machine_remote_task: pulling vm's task didn't dock its agent"; raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}'; return 1; }
   check wait_for 10 eval 'vmk read "${agent%@vm}" | grep -q mock-agent' || { vmk read "${agent%@vm}"; return 1; }
@@ -179,7 +343,7 @@ machine_remote_task() {
 
   check test "$(desk pages)" == '[]' || { echo "machine_remote_task: a task's Desk shows the Shelf or Machines tab"; desk pages; return 1; }
   check test "$(desk headerTip)" == "vm · Direct · LAN" || { echo "machine_remote_task: the agent header's tooltip"; desk headerTip; return 1; }
-  check test "$(desk header)" == "$repo/.kanna-worktrees/${task%@vm} · ${task%@vm}" || { echo "machine_remote_task: the agent header"; desk header; return 1; }
+  check test "$(desk header)" == "${task%@vm} · vm" || { echo "machine_remote_task: the agent header"; desk header; return 1; }
   local first last; first="$(desk window.tabs.0.id)"; last="$(desk window.tabs | python3 -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
   raw '{"id":1,"cmd":"debug.click","args":{"tab":"'"$first"'"}}' >/dev/null
   check wait_for 5 eval '[[ "$(desk window.tab)" == "$first" ]]' || { echo "machine_remote_task line $LINENO"; return 1; }
@@ -232,7 +396,7 @@ assert "local network" in rows[1]["tip"], rows' "$(desk machines)" || return 1
 
   kill "$vm_pid"; wait_for 10 eval '! kill -0 '"$vm_pid" || { echo "machine_remote_task: vm's daemon didn't stop"; return 1; }
   check wait_for 10 eval '[[ "$(machines links.0.attached)" == False ]]' || { echo "machine_remote_task: the app didn't see vm go"; return 1; }
-  check wait_for 5 eval '[[ "$(desk headerTip)" == "vm · Offline" && "$(desk header)" == "Last received"*"input is unavailable"* ]]' || { echo "machine_remote_task: an offline task's header"; desk header; desk headerTip; return 1; }
+  check wait_for 5 eval '[[ "$(desk headerTip)" == "vm · Offline" && "$(desk header)" == "${task%@vm} · vm  offline since "* ]]' || { echo "machine_remote_task: an offline task's header"; desk header; desk headerTip; return 1; }
   check test "$(desk window.dock.pane)" == "$agent" || { echo "machine_remote_task: going offline moved the task"; return 1; }
   raw '{"id":1,"cmd":"debug.type","args":{"pane":"'"$agent"'","text":"lost while offline\r"}}' >/dev/null
   stop_app; start_app || { echo "machine_remote_task: the app didn't start again with vm's Desk saved and vm offline"; return 1; }
@@ -240,7 +404,7 @@ assert "local network" in rows[1]["tip"], rows' "$(desk machines)" || return 1
   KANNA_MACHINE_PORT="$(head -1 "$KANNA_STATE_DIR/offer" | field port)" KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >>"$out/daemon-vm.log" 2>&1 &
   vm_pid=$!
   check wait_for 30 eval '[[ "$(machines links.0.attached)" == True ]]' || { echo "machine_remote_task: the app didn't link to vm again"; raw '{"id":1,"cmd":"debug.machines"}'; return 1; }
-  check wait_for 5 eval '[[ "$(desk headerTip)" == "vm · Direct · LAN" && "$(desk header)" != "Last received"* ]]' || { echo "machine_remote_task: the task didn't come back online"; desk header; return 1; }
+  check wait_for 5 eval '[[ "$(desk headerTip)" == "vm · Direct · LAN" && "$(desk header)" == "${task%@vm} · vm" ]]' || { echo "machine_remote_task: the task didn't come back online"; desk header; return 1; }
   check test "$(desk window.dock.pane) $(desk tasks)" == "$agent []" || { echo "machine_remote_task: reconnecting changed the Desk"; desk tasks; return 1; }
   ! vmk read "${agent%@vm}" | grep -q "lost while offline" || { echo "machine_remote_task: input typed while offline was queued"; return 1; }
   vraw '{"id":1,"cmd":"debug.type","args":{"pane":"'"${agent%@vm}"'","text":"back online\r"}}' >/dev/null
@@ -253,7 +417,7 @@ assert "local network" in rows[1]["tip"], rows' "$(desk machines)" || return 1
   [[ "$opened" == *"kanna project import $clone"* ]] || { echo "machine_remote_task: a clone of vm's project outside repos on this Mac: $opened"; return 1; }
 
   kanna task list --all >/dev/null || return 1
-  check test "$(kanna task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print([t.get("machine") for t in r["tasks"]], len(r.get("shelf") or []), len(r.get("elsewhere") or []))')" == "['vm'] 0 0" || { echo "machine_remote_task: vm's task isn't this Mac's Desk task run on vm, or leaked into this Mac's Shelf"; kanna task list --all --json; return 1; }
+  check test "$(kanna task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print([t.get("machine") for t in r["tasks"]], len(r.get("shelf") or []))')" == "['vm'] 0" || { echo "machine_remote_task: vm's task isn't this Mac's Desk task run on vm, or leaked into this Mac's Shelf"; kanna task list --all --json; return 1; }
 }
 
 scenario machine_task_by_id M4
@@ -338,7 +502,7 @@ machine_remote_messages() {
   ! heard "peer: \[message from task-[0-9a-f]*[^]]*\] from a prompting task" || { echo "machine_remote_messages: vm's Claude read a message it should hold"; return 1; }
   local list; check wait_for 10 eval 'list="$(kanna task messages "$short")"; grep -q "held .*from a prompting task" <<<"$list"' || { echo "machine_remote_messages: task messages doesn't say it's held: $list"; return 1; }
   [[ "$list" == *"held for "*": Claude holds it for your approval in its terminal: its sender runs prompting"* ]] || { echo "machine_remote_messages: task messages doesn't say why: $list"; return 1; }
-  [[ "$(grep -c delivered <<<"$list")" == 3 ]] || { echo "machine_remote_messages: the three it read aren't delivered: $list"; return 1; }
+  [[ "$(grep -cE "delivered .*from (a task|you|the planner) on this Mac" <<<"$list")" == 3 ]] || { echo "machine_remote_messages: the three it read aren't delivered: $list"; return 1; }
 }
 
 scenario project_import M4
@@ -487,7 +651,7 @@ PY
   local task; task="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks order by rowid limit 1")@vm"
   check wait_for 10 eval '[[ "$(desk shelf)" == "[\"$task\"]" ]]' || { echo "machine_remote_files: the Desk view's Shelf doesn't list vm's task"; return 1; }
   raw '{"id":1,"cmd":"debug.click","args":{"shelf":"'"$task"'","window":"d1"}}' >/dev/null
-  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Remote spec" ]]' || { echo "machine_remote_files: starting vm's task"; desk tasks; return 1; }
+  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Remote spec" && "$(desk tasks.0.task)" == term-* ]]' || { echo "machine_remote_files: starting vm's task"; desk tasks; return 1; }
   local agent; agent="$(desk tasks.0.task)"
   raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent"'","window":"d1"}}' >/dev/null
   check wait_for 5 eval '[[ "$(desk window.dock.pane)" == "$agent" ]]' || { echo "machine_remote_files: pulling vm's task"; return 1; }
@@ -519,6 +683,29 @@ print(len(v) if isinstance(v, list) else v)' "$1" "$2"; }
   local shot; shot="$(rv screenshot spec -o "$vm/spec.png")" || { echo "machine_remote_files: screenshot from vm: $shot"; return 1; }
   [[ "$shot" == *"$vm/spec.png"* && "$(head -c 4 "$vm/spec.png" | tail -c 3)" == PNG ]] || { echo "machine_remote_files: vm's screenshot wasn't written where it asked: $shot"; return 1; }
   ! rv screenshot spec -o "$vm/spec.png" >/dev/null 2>&1 || { echo "machine_remote_files: a screenshot replaced a file without --force"; return 1; }
+  python3 - "$worktree/docs" <<'PY'
+import shutil, sys
+for i in range(20): shutil.copy(sys.argv[1] + "/stack.png", f"{sys.argv[1]}/p{i}.png")
+open(sys.argv[1] + "/pictures.md", "w").write("# Pictures\n\n" + "\n\n".join(f"![p{i}](p{i}.png)" for i in range(20)) + "\n")
+PY
+  local pictures; pictures="$(rv open md docs/pictures.md --tab --name pictures --json | field pane.id)@vm" || { echo "machine_remote_files line $LINENO"; return 1; }
+  images() { raw "{\"id\":1,\"cmd\":\"debug.md\",\"args\":{\"pane\":\"$pictures\"}}" | field images | python3 -c 'import json, sys; s = json.load(sys.stdin); print(len(s), max(s) if s else None)'; }
+  check wait_for 10 eval '[[ "$(images)" == "20 [8, 8]" ]]' || { echo "machine_remote_files: vm's 20 images didn't show: $(images)"; return 1; }
+  counted() { vmk machine list --json | python3 -c 'import json, sys
+print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if not p.get("me") for k, t in p["traffic"]["kinds"].items() if k == "app"))'; }
+  sleep 6
+  local before after; before="$(counted)"; sleep 11; after="$(counted)"
+  echo "machine_remote_files: the app's link carried $((after - before)) bytes in 11 idle seconds"
+  check test "$before" -gt 0 || { echo "machine_remote_files: vm counts nothing for the app"; vmk machine list; return 1; }
+  check test $((after - before)) -lt 30000 || { echo "machine_remote_files: an idle doc with 20 images sends"; return 1; }
+  python3 - "$worktree/docs/p3.png" <<'PY'
+import struct, sys, zlib
+chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+rows = b"".join(b"\0" + b"\x30\x80\xff" * 16 for _ in range(12))
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 12, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+PY
+  check wait_for 3 eval '[[ "$(images)" == "20 [16, 12]" ]]' || { echo "machine_remote_files: vm's changed image didn't show: $(images)"; return 1; }
+  rv close pictures >/dev/null || { echo "machine_remote_files line $LINENO"; return 1; }
   md ',"follow":"other.md"' >/dev/null
   check wait_for 5 eval '[[ "$(md | field name)" == docs/other.md ]] && md | field text | grep -q "Another doc"' || { echo "machine_remote_files: following a link in vm's doc"; md | field name; return 1; }
   printf '<title>Page</title><p>PAGE ON VM</p>\n' >"$worktree/docs/page.html"
@@ -550,7 +737,7 @@ machine_remote_web() {
   local task; task="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks order by rowid limit 1")@vm"
   check wait_for 10 eval '[[ "$(desk shelf)" == "[\"$task\"]" ]]' || { echo "machine_remote_web: the Shelf doesn't list vm's task"; return 1; }
   raw '{"id":1,"cmd":"debug.click","args":{"shelf":"'"$task"'","window":"d1"}}' >/dev/null
-  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Dev server" ]]' || { echo "machine_remote_web: picking vm's task didn't put it on the Desk"; return 1; }
+  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Dev server" && "$(desk tasks.0.task)" == term-* ]]' || { echo "machine_remote_web: picking vm's task didn't put it on the Desk"; return 1; }
   local agent; agent="$(desk tasks.0.task)"
   raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent"'","window":"d1"}}' >/dev/null
   check wait_for 5 eval '[[ "$(desk window.dock.pane)" == "$agent" ]]' || { echo "machine_remote_web: activating vm's task didn't dock its agent"; return 1; }
@@ -672,7 +859,7 @@ remote_workspace() {
   local task; task="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks order by rowid limit 1")@vm"
   check wait_for 10 eval '[[ "$(desk shelf)" == "[\"$task\"]" ]]' || { echo "remote_workspace: the Shelf doesn't list vm's task"; return 1; }
   raw '{"id":1,"cmd":"debug.click","args":{"shelf":"'"$task"'","window":"d1"}}' >/dev/null
-  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Remote work" ]]' || { echo "remote_workspace: picking vm's task"; return 1; }
+  check wait_for 10 eval '[[ "$(desk tasks.0.title)" == "Remote work" && "$(desk tasks.0.task)" == term-* ]]' || { echo "remote_workspace: picking vm's task"; return 1; }
   local ragent; ragent="$(desk tasks.0.task)"
   raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$ragent"'","window":"d1"}}' >/dev/null
   check wait_for 5 eval '[[ "$(desk window.dock.pane)" == "$ragent" ]]' || { echo "remote_workspace: activating vm's task"; return 1; }
@@ -725,8 +912,231 @@ WANT
   check wait_for 5 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field error.code)" == no_app ]]' || { echo "remote_workspace: vm's app didn't go"; return 1; }
   local again; again="$(cd "$rwork" && rk screenshot spec-remote -o "$vm/again.png" 2>&1)"
   [[ "$again" == *"$vm/again.png"* ]] || { echo "remote_workspace: with vm's own app gone, the screenshot went nowhere: $again"; return 1; }
-  rk task stop >/dev/null 2>&1; rk task park >/dev/null 2>&1
+  rk task stop >/dev/null 2>&1
   raw '{"id":1,"cmd":"debug.click","args":{"deskView":"d1"}}' >/dev/null
   local hidden; hidden="$(cd "$rwork" && rk screenshot spec-remote -o "$vm/hidden.png" --json 2>&1)"
   [[ "$(field hidden <<<"$hidden")" == True && "$(head -c 4 "$vm/hidden.png" | tail -c 3)" == PNG ]] || { echo "remote_workspace: a parked pane wasn't drawn off screen: $hidden"; return 1; }
+}
+
+scenario planner_moves M4
+planner_moves() {
+  local claude="${KANNA_E2E_CLAUDE:-$(command -v claude)}" codex="${KANNA_E2E_CODEX:-$(command -v codex)}"
+  [[ -x "$claude" ]] || { echo "planner_moves: claude isn't installed (or set KANNA_E2E_CLAUDE)"; return 1; }
+  [[ -x "$codex" ]] || { echo "planner_moves: codex isn't installed (or set KANNA_E2E_CODEX)"; return 1; }
+  unset CODEX_HOME CLAUDE_CONFIG_DIR
+  local vm vm_pid agents="$KANNA_STATE_DIR/agents" harness="$repo_root/tools/agent-harness" vm_home agent real home side
+  vm_home="$(mktemp -d "$KANNA_STATE_DIR/vm-home.XXXX")" && mkdir -p "$agents" "$vm_home/.kanna-v4" && cp "$KANNA_AGENTS_HOME/.kanna-v4/config.json" "$vm_home/.kanna-v4/" || { echo "planner_moves line $LINENO"; return 1; }
+  vm_home="$(cd "$vm_home" && pwd -P)"
+  python3 -I "$harness/mock_server.py" --log "$agents/mock.jsonl" >"$agents/port" 2>"$agents/mock.log" &
+  check wait_for 10 eval '[[ -s "$agents/port" ]]' || { echo "planner_moves: the mock model didn't start"; return 1; }
+  for side in mbp vm; do
+    [[ $side == mbp ]] && home="$(cd "$KANNA_AGENTS_HOME" && pwd -P)" || home="$vm_home"
+    for agent in claude codex; do
+      [[ $agent == claude ]] && real="$claude" || real="$codex"
+      python3 -I "$harness/isolate.py" --agent $agent --real "$real" --home "$home" --port "$(cat "$agents/port")" --trust "$home/.kanna-v4/repos/team/claude-notes" --trust "$home/.kanna-v4/repos/team/codex-notes" --out "$agents/$side/$agent" || { echo "planner_moves line $LINENO"; return 1; }
+    done
+  done
+  export KANNA_PLANNING_AGENTS="$agents/mbp/claude $agents/mbp/codex"
+  machine_paired_vm planner_moves "$vm_home" "$agents/vm/claude $agents/vm/codex" || return 1
+  asked() { python3 -c 'import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1])]
+print(sum(1 for l in lines if l.get("turn") and l["path"].startswith(sys.argv[2]) and sys.argv[3] in l["prompt"] and all(any(w in h for h in l["history"]) for w in sys.argv[4:])))' "$agents/mock.jsonl" "$@"; }
+  lead() { python3 -c 'import json, sys
+reply = json.load(sys.stdin)
+planners = [w["dock"]["pane"] for w in reply["workspaces"] if "planner" in w["where"]]
+print(next((p["id"] + " " + (p.get("status") or "none") for p in reply["panes"] if p["id"] in planners and p["cwd"] == sys.argv[1]), " none"))' "$1"; }
+  here_lead() { raw '{"id":1,"cmd":"list","args":{}}' | lead "$here"; }
+  there_lead() { vraw '{"id":1,"cmd":"list","args":{}}' | lead "$there"; }
+  local role="You are the Kanna planning agent." here there path pane state said
+  for agent in claude codex; do
+    [[ $agent == claude ]] && path=/v1/messages || path=/v1/responses
+    here="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/$agent-notes" there="$vm_home/.kanna-v4/repos/team/$agent-notes"
+    mkdir -p "$here/.kanna" && git -C "$here" init -q -b main && printf '{"version": 1, "planning": {"agent": "%s"}}\n' "$agent" >"$here/.kanna/config.json" && git -C "$here" add -A && git -C "$here" -c user.email=e@e -c user.name=e commit -q -m first && git -C "$here" remote add origin "https://example.com/team/$agent-notes.git" || { echo "planner_moves line $LINENO"; return 1; }
+    here="$(cd "$here" && pwd -P)"
+    raw "{\"id\":1,\"cmd\":\"tasks\",\"args\":{\"action\":\"plan\",\"app\":\"daemon\",\"folder\":\"$here\",\"script\":\"${bin%/Helpers}/Resources/planner.sh\"}}" >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 60 eval '[[ "$(asked "$path" "$role")" == 1 ]]' || { echo "planner_moves: $agent wasn't told it's the planning agent"; read -r pane state <<<"$(here_lead)"; kanna read "$pane"; return 1; }
+    check wait_for 30 eval '[[ "$(here_lead)" == *" idle" ]]' || { echo "planner_moves: $agent isn't idle: $(here_lead)"; return 1; }
+    read -r pane state <<<"$(here_lead)"
+    kanna send "$pane" "NOTE_HERE $agent" >/dev/null && check wait_for 60 eval '[[ "$(asked "$path" "NOTE_HERE $agent" "$role")" -ge 1 ]]' || { echo "planner_moves: $agent didn't take the note"; kanna read "$pane"; return 1; }
+    sleep 3
+    said="$(KANNA_TERMINAL="$pane" kanna planner move vm)" && [[ "$said" == *"Moving to vm when this turn ends"*"clones it"* ]] || { echo "planner_moves: $agent: $said"; return 1; }
+    check wait_for 90 eval '[[ "$(asked "$path" "now, moved from mbp" "$role" "NOTE_HERE $agent")" == 1 ]]' || { echo "planner_moves: $agent on vm wasn't told it moved, in the same conversation"; tail -5 "$out/daemon.log" "$out/daemon-vm.log"; vmk read "$(there_lead | cut -d' ' -f1)"; return 1; }
+    check wait_for 30 eval '[[ "$(there_lead)" == *" idle" ]]' || { echo "planner_moves: $agent on vm isn't idle: $(there_lead)"; return 1; }
+    (cd "$here" && kanna task send planner "SENT_LATE $agent") >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 60 eval '[[ "$(asked "$path" "SENT_LATE $agent" "$role" "NOTE_HERE $agent")" -ge 1 ]]' || { echo "planner_moves: a message left on mbp didn't reach $agent on vm"; (cd "$here" && kanna task messages); return 1; }
+    check wait_for 30 eval '[[ "$(there_lead)" == *" idle" ]]' || { echo "planner_moves: $agent on vm isn't idle: $(there_lead)"; return 1; }
+    sleep 3
+    (cd "$here" && kanna planner move --back) >/dev/null || { echo "planner_moves line $LINENO"; return 1; }
+    check wait_for 90 eval '[[ "$(asked "$path" "now, moved from vm" "$role" "NOTE_HERE $agent" "SENT_LATE $agent")" == 1 ]]' || { echo "planner_moves: $agent didn't come back with what was said on both"; tail -5 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+    [[ "$(asked "$path" "$role")" == 1 ]] || { echo "planner_moves: $agent was told it's the planner again"; return 1; }
+    check wait_for 20 eval '[[ "$(there_lead)" == " none" ]]' || { echo "planner_moves: a planner is still on vm: $(there_lead)"; return 1; }
+  done
+  stop_tied "$agents" "$KANNA_AGENTS_HOME/.codex" "$vm_home"
+}
+
+scenario machine_picked_docs M4
+machine_picked_docs() {
+  local vm vm_pid vm_app
+  machine_vm machine_picked_docs || return 1
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/team/picked"
+  remote_workspace_repo "$repo" https://example.com/team/picked.git || { echo "machine_picked_docs line $LINENO"; return 1; }
+  cp "$repo/site/img/dot.png" "$repo/docs/dot.png"
+  printf '# Spec\n\nThe keeper hands terminals over.\n\n![the dot](dot.png)\n' >"$repo/docs/spec.md"
+  git -C "$repo" add -A && git -C "$repo" -c user.email=e@e -c user.name=e commit -q -m docs || { echo "machine_picked_docs line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" "$app" --bg >>"$out/app-vm.log" 2>&1 &
+  vm_app=$!
+  check wait_for 20 eval '[[ "$(vraw "{\"id\":1,\"cmd\":\"debug.app\"}" | field pid)" == "$vm_app" ]]' || { echo "machine_picked_docs: vm's own app didn't attach"; return 1; }
+  (cd / && kanna "$repo") >/dev/null || { echo "machine_picked_docs line $LINENO"; return 1; }
+  desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"d1\"}}" | field "$1"; }
+  where() { vmk workspace list --all --json | python3 -c 'import json, sys; print(json.dumps([w["where"] for w in json.load(sys.stdin)["workspaces"] if sys.argv[1] in w["panes"]][0]))' "$1"; }
+  vpane() { vmk workspace list --all --json | python3 -c 'import json, sys; print([p["id"] for p in json.load(sys.stdin)["panes"] if p.get("name") == sys.argv[1]][0])' "$1"; }
+  see() { raw "{\"id\":1,\"cmd\":\"debug.$1\",\"args\":{\"pane\":\"$2@vm\"}}"; }
+
+  sent() { vmk machine list --json | python3 -c 'import json, sys
+print(sum(t["relayed"] + t["direct"] for p in json.load(sys.stdin)["peers"] if not p.get("me") for k, t in p["traffic"]["kinds"].items() if k == "app"))'; }
+
+  local task agent worktree doc code diff page route at before after
+  for route in direct shelved; do
+    task="$(cd "$repo" && vmk --json task new "Picked $route" --agent 'exec $SHELL #' | field task.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    vmk task pick "$task" >/dev/null || { echo "machine_picked_docs: vm couldn't pick $route"; return 1; }
+    check wait_for 10 eval '[[ "$(vpane "Picked $route")" == term-* ]]' || { echo "machine_picked_docs: no agent on vm ($route)"; return 1; }
+    agent="$(vpane "Picked $route")"
+    worktree="$repo/.kanna-worktrees/$task"
+    check wait_for 10 test -f "$worktree/docs/spec.md" || { echo "machine_picked_docs: no worktree ($route)"; return 1; }
+    [[ "$(where "$agent")" == '"desk"' ]] || { echo "machine_picked_docs: $route isn't on the Desk: $(where "$agent")"; return 1; }
+    pv() { (cd "$worktree" && KANNA_TERMINAL="$agent" vmk "$@"); }
+    printf 'changed\n' >"$worktree/notes.txt"
+    doc="$(pv open md docs/spec.md --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    code="$(pv open code src/main.rs --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    diff="$(pv open diff --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    page="$(pv open web site/index.html --tab --json | field pane.id)" || { echo "machine_picked_docs line $LINENO"; return 1; }
+    pv focus "$doc" >/dev/null
+    sleep 1
+    [[ "$route" == direct ]] || vmk task shelve "$task" >/dev/null || { echo "machine_picked_docs: shelving on vm"; return 1; }
+    (cd "$repo" && kanna task pick "$task") || { echo "machine_picked_docs: this Mac couldn't pick vm's task ($route)"; return 1; }
+    check wait_for 10 eval '[[ "$(where "$agent")" == "\"desk\"" ]]' || { echo "machine_picked_docs: $route isn't on the Desk: $(where "$agent")"; return 1; }
+    raw '{"id":1,"cmd":"debug.click","args":{"task":"'"$agent@vm"'","window":"d1"}}' >/dev/null
+    check wait_for 10 eval '[[ "$(desk window.dock.pane)" == "$agent@vm" ]]' || { echo "machine_picked_docs: showing vm's task ($route)"; return 1; }
+    check wait_for 10 eval 'see md "$doc" | field text | grep -q "The keeper hands terminals over"' || { echo "machine_picked_docs: vm's doc, opened before the pick, doesn't show ($route)"; see md "$doc"; (cd "$worktree" && KANNA_TERMINAL="$agent" vmk screenshot "$doc" -o "$vm/$route.png"); snap d1 "machine_picked_docs-$route" ; return 1; }
+    check wait_for 10 eval 'see md "$doc" | field text | grep -qF "[image]"' || { echo "machine_picked_docs: the doc's image ($route)"; see md "$doc"; return 1; }
+    check wait_for 10 eval 'see code "$code" | field text | grep -qF "println!(\"work\")"' || { echo "machine_picked_docs: vm's code ($route)"; return 1; }
+    check wait_for 10 eval '[[ "$(see diff "$diff" | field files)" == *notes.txt* ]]' || { echo "machine_picked_docs: vm's diff ($route)"; return 1; }
+    check wait_for 10 eval 'see web "$page" | field text | grep -q "hello html"' || { echo "machine_picked_docs: vm's page ($route)"; return 1; }
+    printf '# Spec\n\nEdited by the agent. SENDME back.\n\n![the dot](dot.png)\n' >"$worktree/docs/spec.md"
+    check wait_for 5 eval 'see md "$doc" | field text | grep -q "Edited by the agent"' || { echo "machine_picked_docs: the agent's edit didn't show ($route)"; see md "$doc"; return 1; }
+    pv markup "$doc" | grep -qF "comments on in" || { echo "machine_picked_docs: markup on vm's doc ($route)"; return 1; }
+    check wait_for 5 eval '[[ "$(see md "$doc" | field markup) $(see md "$doc" | field agent)" == "True $agent@vm" ]]' || { echo "machine_picked_docs: the doc's comments and agent ($route)"; see md "$doc"; return 1; }
+    at="$(see md "$doc" | field text | python3 -c 'import sys; print(sys.stdin.read().index("SENDME"))')"
+    raw '{"id":1,"cmd":"debug.md","args":{"pane":"'"$doc@vm"'","select":['"$at"',6]}}' >/dev/null
+    key cmd+return
+    check wait_for 2 eval '[[ "$(see md "$doc" | field box)" == new ]]' || { echo "machine_picked_docs: no comment box ($route)"; see md "$doc"; return 1; }
+    raw '{"id":1,"cmd":"debug.type","args":{"focused":true,"text":"Please fix"}}' >/dev/null
+    key cmd+return
+    check wait_for 5 eval '[[ "$(see md "$doc" | field threads.0.status)" == sent ]]' || { echo "machine_picked_docs: the comment wasn't sent ($route)"; see md "$doc"; return 1; }
+    pv markup reply c1 --doc "$worktree/docs/spec.md" "Fixed on vm." >/dev/null || { echo "machine_picked_docs line $LINENO"; return 1; }
+    check wait_for 5 eval 'see md "$doc" | field threads.0.messages | grep -q "Fixed on vm\|^2$"' || { echo "machine_picked_docs: vm's reply didn't show ($route)"; see md "$doc" | field threads; return 1; }
+    sleep 6; before="$(sent)"; sleep 11; after="$(sent)"
+    echo "machine_picked_docs: the app's link carried $((after - before)) bytes in 11 idle seconds ($route)"
+    check test "$before" -gt 0 || { echo "machine_picked_docs: vm counts nothing for the app"; return 1; }
+    check test $((after - before)) -lt 30000 || { echo "machine_picked_docs: an idle task's docs send ($route)"; return 1; }
+    snap d1 "machine_picked_docs-$route" >/dev/null
+  done
+}
+
+scenario merge_queue_machines M4
+merge_queue_machines() {
+  local me=merge_queue_machines vm vm_pid
+  local fake="$KANNA_STATE_DIR/agents" vmhome="$KANNA_STATE_DIR/vm-home" bare="$KANNA_STATE_DIR/origin.git" seed="$KANNA_STATE_DIR/seed" go="$KANNA_STATE_DIR/go"
+  local repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/q" theirs="$vmhome/.kanna-v4/repos/local/q"
+  mkdir -p "$fake/bin" && ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  mkdir -p "$vmhome/.kanna-v4" && printf '{"version": 1, "shelf": {"runners": 2}}\n' >"$vmhome/.kanna-v4/config.json"
+  git init -q --bare -b main "$bare" && mkdir -p "$seed/.kanna/pipelines" && git -C "$seed" init -q -b main || { echo "$me line $LINENO"; return 1; }
+  git -C "$seed" config user.email e@e && git -C "$seed" config user.name e
+  printf 'target/\n.kanna/tmp/\n' >"$seed/.gitignore"
+  printf '{"version": 1, "tasks": {"timeout": 5}}\n' >"$seed/.kanna/config.json"
+  printf 'echo "testing in $(pwd) at $KANNA_MERGE_HEAD" >>"%s"\nuntil [ -e "%s" ]; do sleep 0.2; done\necho "test result: ok."\n' "$KANNA_STATE_DIR/tested" "$go" >"$seed/test.sh"
+  printf 'lands = on mbp\nmerge = run git merge --no-ff -m "$KANNA_MERGE_MESSAGE" "$KANNA_MERGE_HEAD" label "merging"\ntest = run sh test.sh on vm, here label "testing"\nmerge -[pass]-> test\ntest -[pass]-> done\n' >"$seed/.kanna/pipelines/merge-queue.kojo"
+  git -C "$seed" add -A && git -C "$seed" commit -qm first && git -C "$seed" push -q "$bare" main || { echo "$me line $LINENO"; return 1; }
+  local r
+  for r in "$repo" "$theirs"; do
+    mkdir -p "$(dirname "$r")" && git clone -q "$bare" "$r" && git -C "$r" config user.email e@e && git -C "$r" config user.name e && git -C "$r" remote set-head origin main || { echo "$me line $LINENO"; return 1; }
+  done
+  repo="$(cd "$repo" && pwd -P)"; theirs="$(cd "$theirs" && pwd -P)"
+  export KANNA_LINK_PATH=relay
+  machine_paired_vm "$me" "$vmhome" || return 1
+  (cd "$theirs" && vmk task new "From vm" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
+  local task; task="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks order by rowid limit 1")"
+  vmk task start "$task" >/dev/null 2>&1 || true
+  local worktree="$theirs/.kanna-worktrees/$task"
+  check wait_for 60 test -e "$worktree/test.sh" || { echo "$me: vm's task didn't start"; tail -20 "$out/daemon-vm.log"; return 1; }
+  (cd "$worktree" && echo vm >vm.txt && git add -A && git commit -qm "from vm") || { echo "$me line $LINENO"; return 1; }
+  local said; said="$(cd "$theirs" && vmk task merge "$task" -m "work from vm" 2>&1)" || { echo "$me: kanna task merge on vm failed: $said"; return 1; }
+  [[ "$said" == *"joins the merge queue on mbp"* ]] || { echo "$me: vm's merge didn't join mbp's queue: $said"; return 1; }
+  state_on_mbp() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$task' order by queued_at desc limit 1"; }
+  check wait_for 60 eval '[[ "$(state_on_mbp)" == testing ]]' || { echo "$me: the entry didn't reach mbp's queue and start testing: $(state_on_mbp)"; tail -30 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+  view_of() { "$1" "{\"id\":1,\"cmd\":\"queue\",\"args\":{\"action\":\"list\",\"repo\":\"$2\",\"recent\":8}}" | python3 -c 'import json, sys
+v = json.load(sys.stdin)["view"]
+rows = [r for g in v["groups"] for r in g["rows"]]
+print(v["live"], len(rows), " ".join("%s:%s:%s:%s" % (r["task"], r["state"], r["lands"], r["from"]) for r in rows))'; }
+  local expected="1 1 $task:testing:mbp:vm"
+  check wait_for 20 eval '[[ "$(view_of raw "$repo")" == "$expected" && "$(view_of vraw "$theirs")" == "$expected" ]]' || { echo "$me: the two machines don't show the same entry and count: mbp: $(view_of raw "$repo") · vm: $(view_of vraw "$theirs")"; return 1; }
+  local head; head="$(git -C "$worktree" rev-parse HEAD)"
+  check wait_for 30 eval 'grep -q "testing in .*/vm-home/.* at $head" "$KANNA_STATE_DIR/tested"' || { echo "$me: the test stage placed on vm didn't run there with the merge's variables"; cat "$KANNA_STATE_DIR/tested"; tail -20 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+  touch "$go"
+  check wait_for 60 eval '[[ "$(state_on_mbp)" == landed ]]' || { echo "$me: vm's task didn't land on mbp: $(state_on_mbp)"; tail -30 "$out/daemon.log"; return 1; }
+  check git -C "$bare" cat-file -e main:vm.txt || { echo "$me: origin's main lacks vm's work"; git -C "$bare" log --oneline main; return 1; }
+  grep -q "$task pushed .* to origin as refs/kanna/queue/$task" "$out/daemon-vm.log" || { echo "$me: vm's branch didn't go to mbp through origin"; return 1; }
+  check wait_for 20 eval '! git -C "$bare" show-ref --quiet "refs/kanna/queue/$task"' || { echo "$me: the landed entry's ref is still on origin"; git -C "$bare" show-ref; return 1; }
+  [[ "$(git -C "$bare" log -1 --format=%s main)" == "Merge branch '$task': work from vm" ]] || { echo "$me: the merge commit's message: $(git -C "$bare" log -1 --format=%s main)"; return 1; }
+  check wait_for 30 eval 'vmk task list "$task" --include-done | grep -q "is done"' || { echo "$me: vm's task isn't Done after landing on mbp"; vmk task list "$task" --include-done; tail -20 "$out/daemon-vm.log"; return 1; }
+  check wait_for 20 eval '[[ "$(view_of raw "$repo")" == "0 0 " && "$(view_of vraw "$theirs")" == "0 0 " ]]' || { echo "$me: the landed entry is still counted: mbp: $(view_of raw "$repo") · vm: $(view_of vraw "$theirs")"; return 1; }
+
+  check wait_for 30 eval 'git -C "$theirs" cat-file -e origin/main:vm.txt' || { echo "$me: vm's origin/main lacks the merge mbp landed"; tail -20 "$out/daemon-vm.log"; return 1; }
+  check wait_for 30 eval '[[ ! -e "$worktree" ]] && ! git -C "$theirs" show-ref --quiet "refs/heads/$task"' || { echo "$me: vm kept the worktree or branch of the task mbp merged"; git -C "$theirs" worktree list; tail -20 "$out/daemon-vm.log"; return 1; }
+
+  rm "$go"
+  (cd "$theirs" && vmk task new "Taken out" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
+  local second; second="$(sqlite3 -readonly "$vm/state/kanna.db" "select id from tasks where id != '$task' order by rowid limit 1")"
+  vmk task start "$second" >/dev/null 2>&1 || true
+  check wait_for 60 test -e "$theirs/.kanna-worktrees/$second/test.sh" || { echo "$me: vm's second task didn't start"; return 1; }
+  (cd "$theirs/.kanna-worktrees/$second" && echo two >two.txt && git add -A && git commit -qm two) || { echo "$me line $LINENO"; return 1; }
+  chmod -R a-w "$bare/refs"
+  (cd "$theirs" && vmk task merge "$second" -m "taken out") >/dev/null || { echo "$me: the second merge on vm failed"; return 1; }
+  second_on_mbp() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$second' order by queued_at desc limit 1"; }
+  check wait_for 60 eval '[[ "$(second_on_mbp)" == testing ]]' || { echo "$me: the second entry didn't start testing on mbp: $(second_on_mbp)"; return 1; }
+  chmod -R u+w "$bare/refs"
+  grep -q "$second's push to origin failed, so its branch goes over the link" "$out/daemon-vm.log" || { echo "$me: with origin refusing, the branch didn't go over the link"; return 1; }
+  away_of() { "$1" "{\"id\":1,\"cmd\":\"queue\",\"args\":{\"action\":\"list\",\"repo\":\"$2\",\"recent\":8}}" | python3 -c 'import json, sys
+v = json.load(sys.stdin)["view"]
+print(v["live"], " ".join("%s:%s:%d" % (g["machine"], g["away"], len(g["rows"])) for g in v["groups"]))'; }
+  local port; port="$(sed -n 's/.*kanna-daemon: endpoint .* on UDP port \([0-9]*\)$/\1/p' "$out/daemon.log" | tail -1)"
+  [[ -n "$port" ]] || { echo "$me: mbp's link port isn't in its log"; return 1; }
+  stop_daemon
+  check wait_for 90 eval '[[ "$(away_of vraw "$theirs")" == "1 mbp:True:1" ]]' || { echo "$me: vm doesn't show mbp offline with its entry and count kept: $(away_of vraw "$theirs")"; return 1; }
+  KANNA_MACHINE_PORT="$port" start_daemon || { echo "$me: mbp didn't start again"; return 1; }
+  check wait_for 90 eval '[[ "$(away_of vraw "$theirs")" == "1 mbp:False:1" ]]' || { echo "$me: vm doesn't show mbp back: $(away_of vraw "$theirs")"; return 1; }
+  said="$(cd "$theirs" && vmk task merge --cancel "$second" 2>&1)" || { echo "$me: take out on vm failed: $said"; return 1; }
+  check wait_for 30 eval '[[ "$(second_on_mbp)" == cancelled ]]' || { echo "$me: taking it out on vm didn't take it out on mbp: $(second_on_mbp)"; tail -20 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
+  check wait_for 30 eval '! vmk task list "$second" --json | grep -q "\"queue\": {"' || { echo "$me: vm's task still says it's queued"; vmk task list "$second" --json; return 1; }
+  ! git -C "$bare" cat-file -e main:two.txt 2>/dev/null || { echo "$me: the entry taken out landed"; return 1; }
+
+  local lines; lines="$(($(wc -l <"$out/daemon.log")))"
+  kill "$vm_pid"; wait_for 10 eval '! kill -0 '"$vm_pid" || { echo "$me: vm's daemon didn't stop"; return 1; }
+  check wait_for 90 eval 'tail -n +"$lines" "$out/daemon.log" | grep -q "couldn.t sync the Shelf with vm"' || { echo "$me: mbp didn't see vm go"; return 1; }
+  touch "$go"
+  (cd "$repo" && kanna task new "On mbp" "say hi" --agent "$fake/claude") >/dev/null || { echo "$me line $LINENO"; return 1; }
+  local own; own="$(sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select id from tasks order by rowid limit 1")"
+  kanna task start "$own" >/dev/null 2>&1 || true
+  check wait_for 60 test -e "$repo/.kanna-worktrees/$own/test.sh" || { echo "$me: mbp's task didn't start"; return 1; }
+  (cd "$repo/.kanna-worktrees/$own" && echo mbp >mbp.txt && git add -A && git commit -qm mbp) || { echo "$me line $LINENO"; return 1; }
+  (cd "$repo" && kanna task merge "$own" -m "work on mbp") >/dev/null || { echo "$me: the merge on mbp failed"; return 1; }
+  own_state() { sqlite3 -readonly "$KANNA_STATE_DIR/kanna.db" "select state from merge_queue where task = '$own' order by queued_at desc limit 1"; }
+  check wait_for 60 eval '[[ "$(own_state)" == landed ]]' || { echo "$me: with vm offline, the stage placed on vm, here didn't run here: $(own_state)"; tail -20 "$out/daemon.log"; return 1; }
+  check grep -q "testing in $repo/" "$KANNA_STATE_DIR/tested" || { echo "$me: the test didn't run on mbp"; cat "$KANNA_STATE_DIR/tested"; return 1; }
+  check git -C "$bare" cat-file -e main:mbp.txt || { echo "$me: origin's main lacks mbp's work"; return 1; }
+  KANNA_AGENTS_HOME="$vmhome" KANNA_SOCKET="$vm/kanna.sock" KANNA_STATE_DIR="$vm/state" KANNA_KEEPER="$bin/kanna-keeper" "$bin/kanna-daemon" >>"$out/daemon-vm.log" 2>&1 &
+  vm_pid=$!
+  check wait_for 10 test -S "$vm/kanna.sock" || { echo "$me: vm's daemon didn't start again"; return 1; }
 }

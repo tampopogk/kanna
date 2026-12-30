@@ -21,7 +21,7 @@ extension AppController {
         let (id, shot) = try screenshotTarget(pane: pane, window: args["window"]?.string, from: args["from"]?.string)
         guard let controller = controllers[id], let window = window(id) else { throw KannaError("not_found", "no window \"\(id)\"") }
         let shown = shownPaneViews(window)
-        var image = try await Snapshot.capture(controller.window, terminals: shown.compactMap(\.view.terminal))
+        var image = try await Snapshot.capture(controller.window, terminals: shown.compactMap(\.view.terminal), webs: shown.compactMap { contents.web($0.id)?.webView })
         if let shot {
             guard let view = shown.first(where: { $0.id == shot })?.view else { throw KannaError("not_shown", "pane \(shot) isn't showing") }
             guard let cropped = Snapshot.crop(image, to: view, in: controller.window) else { throw KannaError("unavailable", "pane \(shot) has no area to capture") }

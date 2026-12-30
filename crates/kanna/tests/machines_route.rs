@@ -118,18 +118,20 @@ fn a_task_on_another_machine_is_read_screenshot_messaged_and_stopped_by_its_id_a
     assert!(sent.contains(&format!("task-{short}")), "{sent}");
     mbp.kanna_as(&asker_pane, &["task", "send", &short, "from a task on mbp"]).ok();
     let held = vm.kanna(&["task", "messages", &task, "--json"]).json();
-    let senders: Vec<(String, String)> = held["messages"].as_array().unwrap().iter().map(|m| (m["from"]["id"].as_str().or(m["from"].as_str()).unwrap_or_default().to_string(), m["text"].as_str().unwrap_or_default().to_string())).collect();
+    let senders: Vec<(String, String)> = held["messages"].as_array().unwrap().iter().filter(|m| m["from"] != "kanna").map(|m| (m["from"]["id"].as_str().or(m["from"].as_str()).unwrap_or_default().to_string(), m["text"].as_str().unwrap_or_default().to_string())).collect();
     assert_eq!(senders, [("user".to_string(), "mock: say hi".to_string()), (asker.clone(), "from a task on mbp".to_string())], "vm keeps them, from mbp's user and mbp's task: {held}");
     let messages = mbp.kanna(&["task", "messages", &short]).ok();
     assert!(messages.contains("from a task on mbp") && messages.contains("mock: say hi"), "{messages}");
 
     vm.kanna(&["task", "pick", &task]).ok();
-    within(15, "mbp to see the task on vm's Desk", || record(&mbp, &task)["claim"] == "vm");
-    mbp.kanna(&["task", "pick", &short]).ok();
-    within(15, "the task to move to mbp's Desk", || record(&mbp, &task)["claim"] == "mbp");
-    mbp.kanna(&["task", "pick", &short]).ok();
-    mbp.kanna(&["task", "shelve", &short]).ok();
-    within(15, "the task to go back to vm's Shelf", || record(&mbp, &task)["claim"].is_null());
+    within(15, "mbp to see the task on the Desk", || record(&mbp, &task)["desk"]["on"] == true);
+    let picked = record(&mbp, &task)["desk"].clone();
+    let again = mbp.kanna(&["task", "pick", &short]).ok();
+    assert!(again.contains("is on the Desk already, on vm"), "{again}");
+    assert_eq!(record(&mbp, &task)["desk"], picked, "a pick of a task that's on the Desk writes nothing");
+    let shelved = mbp.kanna(&["task", "shelve", &short]).ok();
+    assert!(shelved.contains("to the Shelf") && shelved.contains(&format!("task-{short}")), "{shelved}");
+    within(15, "vm to put the task on the Shelf", || record(&mbp, &task)["desk"]["on"] == false && ask(&vm, "tasks", json!({ "action": "list" }))["shelf"].as_array().unwrap().iter().any(|t| t["id"] == task.as_str()));
 
     mbp.kanna(&["send-key", &short, "ctrl+l"]).ok();
     mbp.kanna(&["read", &short, "--lines", "5"]).ok();
@@ -166,7 +168,8 @@ fn a_task_reaches_another_projects_planner_on_another_machine_as_itself() {
     let got = &theirs["messages"][0];
     assert_eq!((got["from"]["id"].as_str(), got["from"]["project"].as_str(), got["text"].as_str()), (Some(asker.as_str()), Some("notes"), Some("deploy")), "from mbp's task, naming its project: {theirs}");
     let mine = ask(&mbp, "tasks", json!({ "action": "messages", "task": asker }));
-    assert_eq!((mine["messages"][0]["to"].as_str(), mine["messages"][0]["remote"]["machine"].as_str(), mine["messages"][0]["remote"]["state"].as_str()), (Some("planner:tabo"), Some("vm"), Some("no-planner")), "mbp keeps a copy that says where it is: {mine}");
+    let sent = mine["messages"].as_array().unwrap().iter().find(|m| m["from"] != "kanna").cloned().unwrap_or(Value::Null);
+    assert_eq!((sent["to"].as_str(), sent["remote"]["machine"].as_str(), sent["remote"]["state"].as_str()), (Some("planner:tabo"), Some("vm"), Some("no-planner")), "mbp keeps a copy that says where it is: {mine}");
 
     vm.stop();
     mbp.kanna_as(&asker_pane, &["task", "send", "planner:tabo", "anyone?"]).fails(3, "tabo's planner runs on vm, which is unreachable");

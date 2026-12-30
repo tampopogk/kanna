@@ -6,11 +6,11 @@ extension AppController {
 
     func composed(_ view: JSON) -> JSON {
         guard case .object(var fields) = view, let workspaces = view["workspaces"]?.array else { return view }
-        let mine = workspaces.filter { claimed($0, as: "desk") }
-        let planners = workspaces.filter { claimed($0, as: "planner") }
+        let planners = workspaces.filter(planned)
+        let desk = projects == nil ? nil : Set(deskWorkspaces)
         let listed = Set(planners.compactMap { $0["id"]?.string })
         givenPlanners.subtract(listed)
-        physical.keep(deskTasks: mine.compactMap { ws in ws["id"]?.string.map { ($0, ws["leftAt"]?.number) } }, planners: listed.union(givenPlanners), present: Set(views.keys))
+        physical.keep(deskTasks: projects == nil ? nil : deskWorkspaces, planners: listed.union(givenPlanners), present: Set(views.keys))
         let known = Set(physical.desks.compactMap(\.planner)).union(closingPlanners)
         for planner in planners where starting.isEmpty {
             guard let id = planner["id"]?.string, !known.contains(id) else { continue }
@@ -24,7 +24,7 @@ extension AppController {
         windows += (view["windows"]?.array ?? []).filter { window in window["workspace"]?.string.map(shown.contains) ?? true }
         fields["windows"] = .array(windows)
         fields["deskTasks"] = .array(physical.deskTasks.filter { !shown.contains($0.workspace) }.compactMap { entry in byID[entry.workspace].map { deskEntry($0, leftAt: entry.leftAt) } })
-        fields["held"] = .array(workspaces.filter { $0["where"]?.string == "shelf" }.flatMap { $0["panes"]?.array ?? [] })
+        fields["held"] = .array(workspaces.filter { ws in ws["where"]?.string != nil && ws["id"]?.string.map { desk?.contains($0) == true } != true }.flatMap { $0["panes"]?.array ?? [] })
         return .object(fields)
     }
 
@@ -45,10 +45,10 @@ extension AppController {
         return .object(out)
     }
 
-    private func deskEntry(_ ws: JSON, leftAt: Double) -> JSON {
+    private func deskEntry(_ ws: JSON, leftAt: Double?) -> JSON {
         let dock = ws["dock"] ?? .null
         return [
-            "task": dock["pane"] ?? .null, "workspace": ws["id"] ?? .null, "type": dock["type"] ?? "term", "leftAt": .number(leftAt),
+            "task": dock["pane"] ?? .null, "workspace": ws["id"] ?? .null, "type": dock["type"] ?? "term", "leftAt": leftAt.map { .number($0) } ?? .null,
             "edge": dock["edge"] ?? "left", "width": dock["width"] ?? .null, "name": dock["name"] ?? .null, "agent": ws["agent"] ?? .null,
             "tabs": .array((ws["tabs"]?.array ?? []).map { $0["title"] ?? .null }), "panes": ws["panes"] ?? [],
         ]
@@ -70,7 +70,8 @@ extension AppController {
     }
 
     func workspace(ofTask pane: String) -> String? {
-        published["workspaces"]?.array?.first { claimed($0, as: "desk") && $0["dock"]?["pane"]?.string == pane }?["id"]?.string
+        let desk = Set(deskWorkspaces)
+        return published["workspaces"]?.array?.first { ws in ws["dock"]?["pane"]?.string == pane && ws["id"]?.string.map(desk.contains) == true }?["id"]?.string
     }
 
     func deskShowing(_ workspace: String) -> DeskRecord? { physical.desks.first { $0.shows == workspace } }
@@ -130,6 +131,12 @@ extension AppController {
 
     private func deskFor(task: String, given window: String?, front: Bool) -> DeskRecord {
         let given = window.flatMap { physical.desk($0) }
+        if let entry = deskEntry(of: task), let project = projects?.first(where: { $0.desk.contains { $0.task == entry.task } }) {
+            let same = physical.desks.filter { $0.project != nil && oneDesk(of: $0)?.key == project.key }
+            if let given, same.contains(given) { return given }
+            if let there = frontmost(same) { return there }
+            if let root = location(of: project, for: entry) ?? projectRoot(task) { return physical.newDesk(project: root) }
+        }
         guard let root = projectRoot(task) else { return given ?? (front ? frontDesk : nil) ?? physical.newDesk(project: nil) }
         if let given, sameProject(deskProject(given), root) { return given }
         return projectDesk(root) ?? physical.newDesk(project: root)

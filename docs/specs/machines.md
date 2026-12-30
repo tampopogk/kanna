@@ -1,6 +1,6 @@
 # Your Machines
 
-**Status:** planned · **Parts:** [identity and pairing](machine-identity.md), [tasks across machines](machine-tasks.md), [Desks across machines](machines-app.md), [one link per machine](machine-links.md), [setting up a Linux machine](machine-setup.md), [agent sign-in](agent-sign-in.md), [build order](machines-build-order.md) · **Builds on:** [architecture](architecture.md), [app link](app-link.md), [each app's Desks](app-desk.md), [Shelf runners](shelf-runners.md) · **Built on by:** [Kanna Cloud](kanna-cloud.md) · **Research:** [fleet](../research/fleet.md)
+**Status:** planned · **Parts:** [identity and pairing](machine-identity.md), [tasks across machines](machine-tasks.md), [the Desk across machines](machines-app.md), [one link per machine](machine-links.md), [setting up a Linux machine](machine-setup.md), [agent sign-in](agent-sign-in.md), [build order](machines-build-order.md) · **Builds on:** [architecture](architecture.md), [app link](app-link.md), [the app and the Desk](app-desk.md), [Shelf runners](shelf-runners.md) · **Built on by:** [Kanna Cloud](kanna-cloud.md) · **Research:** [fleet](../research/fleet.md)
 
 **Your machines** are the machines your daemons trust: paired by code, listed in your signed peer log, connected over iroh, sharing your Shelf and passing tasks between them. A MacBook Pro is usually the client; a Mac mini at home, a Linux box, or a VM Kanna Cloud made for you runs tasks too. Once a machine has joined, it's a peer like any other, whoever runs it. Kanna develops any project, not only Kanna.
 
@@ -143,7 +143,7 @@ sequenceDiagram
 
 ## 6. One app, several machines
 
-See [Desks across machines](machines-app.md) for project identity, each app's Desk tasks and claims, and the [mockup](../../references/mockups/fleet.html) with screenshots and the Machines 3 comparison cases.
+See [the Desk across machines](machines-app.md) for project identity and what a Desk with tasks on several machines shows, [one Desk](one-desk.md) for how it's shared, and the [mockup](../../references/mockups/fleet.html) with screenshots and the Machines 3 comparison cases.
 
 ## 7. Terminals and panes
 

@@ -44,7 +44,7 @@ final class WebPaneView: NSView, WKNavigationDelegate, NSTextFieldDelegate {
         relay = PageMarkupView.install(on: configuration)
         webView = FocusReportingWebView(frame: .zero, configuration: configuration)
         super.init(frame: .zero)
-        if TerminalSurfaceView.ignoresOcclusion { webView.ignoreOcclusion() }
+        if TerminalSurfaceView.ignoresOcclusion { webView.detectOcclusion(false) }
         webView.navigationDelegate = self
         titled = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
             MainActor.assumeIsolated { self?.onTitleChange?(view.title ?? "") }
@@ -260,11 +260,11 @@ final class FocusReportingWebView: WKWebView {
         }
     }
 
-    func ignoreOcclusion() {
+    func detectOcclusion(_ detect: Bool) {
         typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
         let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
         guard let method = class_getInstanceMethod(WKWebView.self, selector) else { return }
-        unsafeBitCast(method_getImplementation(method), to: Setter.self)(self, selector, false)
+        unsafeBitCast(method_getImplementation(method), to: Setter.self)(self, selector, detect)
     }
 
     func zoom(to target: CGFloat, around point: NSPoint) {

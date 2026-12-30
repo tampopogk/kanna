@@ -1,4 +1,5 @@
 use kanna_mux::json::{json, string, Map, Value};
+use crate::agent_programs::Lookup;
 use crate::machines::Caller;
 use kanna_mux::{CoreHandle, KmuxError, Responder};
 use std::collections::{BTreeMap, BTreeSet};
@@ -719,8 +720,8 @@ fn object(value: Value) -> Result<Map, KmuxError> {
 }
 
 impl Service {
-    pub fn start(state: &Path, caller: Option<Caller>) -> Arc<Service> {
-        Service::with(Accounts::open(state, secrets(state), Box::new(CodexRefresher)), caller)
+    pub fn start(state: &Path, caller: Option<Caller>, programs: Lookup) -> Arc<Service> {
+        Service::with(Accounts::open(state, secrets(state), Box::new(CodexRefresher(programs))), caller)
     }
 
     pub fn with(accounts: Accounts, caller: Option<Caller>) -> Arc<Service> {
@@ -938,27 +939,30 @@ fn supply(service: std::sync::Weak<Service>, woken: Receiver<()>) {
     }
 }
 
-pub struct CodexRefresher;
+#[derive(Default)]
+pub struct CodexRefresher(pub Lookup);
 
 impl Refresher for CodexRefresher {
     fn refresh(&self, login: &str, program: Option<&str>) -> Result<String, String> {
-        let folder = private_folder()?;
-        let result = refresh_in(&folder, login, program.unwrap_or("codex"));
+        let folder = private_folder("holder")?;
+        let result = refresh_in(&folder, login, program.unwrap_or("codex"), &self.0);
         let _ = std::fs::remove_dir_all(&folder);
         result
     }
 }
 
-fn private_folder() -> Result<PathBuf, String> {
+pub(crate) fn private_folder(what: &str) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let folder = std::env::temp_dir().join(format!("kanna-holder-{}", new_id()));
-    std::fs::DirBuilder::new().mode(0o700).create(&folder).map_err(|e| format!("can't make a private folder for the refresh: {e}"))?;
+    let folder = std::env::temp_dir().join(format!("kanna-{what}-{}", new_id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&folder).map_err(|e| format!("can't make a private folder: {e}"))?;
     Ok(folder)
 }
 
-fn refresh_in(folder: &Path, login: &str, program: &str) -> Result<String, String> {
+fn refresh_in(folder: &Path, login: &str, program: &str, programs: &Lookup) -> Result<String, String> {
     Files::new(folder.to_path_buf()).write("auth.json", login)?;
-    let mut server = Command::new(program)
+    let mut server = programs
+        .command(program, Some(folder))
+        .map_err(|why| format!("can't refresh the Codex login: {why}"))?
         .args(["-c", "cli_auth_credentials_store=\"file\"", "app-server", "--listen", "stdio://"])
         .env("CODEX_HOME", folder)
         .current_dir(folder)
@@ -1106,7 +1110,7 @@ pub fn claude_command(state: &Path, program: &str, args: &[String], wait: Durati
 
 pub fn run_with_account(state: &Path, program: &str, args: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
-    let error = claude_command(state, program, args, OWN_LOGIN_WAIT, || Accounts::open(state, secrets(state), Box::new(CodexRefresher))).exec();
+    let error = claude_command(state, program, args, OWN_LOGIN_WAIT, || Accounts::open(state, secrets(state), Box::<CodexRefresher>::default())).exec();
     eprintln!("kanna: couldn't run {program}: {error}");
     127
 }

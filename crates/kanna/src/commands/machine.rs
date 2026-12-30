@@ -76,7 +76,7 @@ fn parse(args: &mut Argv) -> Result<Value, Failure> {
     let action = args.positional();
     let machine = |what: &str, args: &mut Argv| args.positional().ok_or_else(|| usage("machine", &format!("machine {what} needs a MACHINE: its name or key")));
     let request = match action.as_deref() {
-        None | Some("list") => json!({ "action": "status" }),
+        None | Some("list") => json!({ "action": "status", "traffic": true }),
         Some("pair") => match args.positional() {
             None => json!({ "action": "offer" }),
             Some(code) => json!({ "action": "pair", "code": code, "peer": peer }),
@@ -171,6 +171,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
                     _ => "",
                 };
                 out.push(format!("  {:<14} {:<14} {}  {}{runs}{how}", peer["name"].as_str().unwrap_or("?"), state, short_key(&peer["key"]), join(&peer["addrs"])));
+                out.extend(traffic(&peer["traffic"]));
             }
             let phones: Vec<&Value> = reply["phones"].as_array().map(|p| p.iter().collect()).unwrap_or_default();
             if !phones.is_empty() {
@@ -178,6 +179,7 @@ pub fn show(request: &Value, reply: &Value) -> String {
             }
             for phone in phones {
                 out.push(format!("  {:<14} {:<14} {}", phone["name"].as_str().unwrap_or("?"), if phone["revoked"] == true { "revoked" } else if phone["paired"] == false && phone["account"] == true { "Kanna Cloud" } else { "paired" }, short_key(&phone["key"])));
+                out.extend(traffic(&phone["traffic"]));
             }
             for nearby in reply["nearby"].as_array().into_iter().flatten().filter(|n| n["pairing"] == true) {
                 out.push(format!("waiting to pair on this LAN: {}  {}", short_key(&nearby["key"]), join(&nearby["addrs"])));
@@ -188,6 +190,29 @@ pub fn show(request: &Value, reply: &Value) -> String {
             out.join("\n")
         }
     }
+}
+
+fn size(bytes: u64) -> String {
+    let (mut n, mut unit) = (bytes as f64, "B");
+    for next in ["KB", "MB", "GB", "TB"] {
+        if n < 999.5 {
+            break;
+        }
+        (n, unit) = (n / 1000.0, next);
+    }
+    if unit == "B" || n >= 99.5 { format!("{n:.0} {unit}") } else { format!("{n:.1} {unit}") }
+}
+
+fn traffic(traffic: &Value) -> Option<String> {
+    let (relayed, direct) = (traffic["relayed"].as_u64()?, traffic["direct"].as_u64()?);
+    if relayed + direct == 0 {
+        return None;
+    }
+    let mut kinds: Vec<(&str, u64)> = traffic["kinds"].as_object().into_iter().flatten().map(|(kind, bytes)| (if kind == "app" { "its app" } else { kind.as_str() }, bytes["relayed"].as_u64().unwrap_or(0))).filter(|(_, n)| *n > 0).collect();
+    kinds.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let kinds: Vec<String> = kinds.iter().take(3).map(|(kind, n)| format!("{kind} {}", size(*n))).collect();
+    let by = if kinds.is_empty() { String::new() } else { format!(" ({})", kinds.join(", ")) };
+    Some(format!("  {:<14} relayed {}{by} and direct {} in {} days", "", size(relayed), size(direct), traffic["days"]))
 }
 
 fn short_commit(commit: &str) -> String {
@@ -249,4 +274,18 @@ pub fn reachable(addrs: &Value) -> Option<String> {
     let all: Vec<&str> = addrs.as_array()?.iter().filter_map(Value::as_str).collect();
     let lan = |a: &&&str| a.starts_with("192.168.") || a.starts_with("10.") || a.starts_with("172.");
     all.iter().find(lan).or_else(|| all.iter().find(|a| !a.starts_with("127.") && !a.starts_with('['))).map(|a| a.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peers_line_says_what_was_relayed_and_what_most_of_it_was() {
+        let told = json!({ "days": 30, "relayed": 4_100_000_000u64, "direct": 220_000_000u64, "kinds": { "app": { "relayed": 4_000_000_000u64, "direct": 0 }, "sync": { "relayed": 100_000_000u64, "direct": 0 }, "job": { "relayed": 0, "direct": 220_000_000u64 } } });
+        assert_eq!(traffic(&told).unwrap().trim(), "relayed 4.1 GB (its app 4.0 GB, sync 100 MB) and direct 220 MB in 30 days");
+        assert_eq!(traffic(&json!({ "days": 30, "relayed": 0, "direct": 512, "kinds": {} })).unwrap().trim(), "relayed 0 B and direct 512 B in 30 days");
+        assert_eq!(traffic(&json!({ "days": 30, "relayed": 0, "direct": 0, "kinds": {} })), None);
+        assert_eq!(traffic(&Value::Null), None, "an older daemon counts nothing");
+    }
 }

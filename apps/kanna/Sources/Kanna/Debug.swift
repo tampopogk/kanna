@@ -36,6 +36,7 @@ extension AppController {
         }
         commands["debug.type"] = { [weak self] args in
             guard let self else { return [:] }
+            used()
             if args["focused"]?.bool == true {
                 guard let text = args["text"]?.string, let window = keyWindow?["id"]?.string.flatMap({ controllers[$0]?.window }) else {
                     throw KannaError("bad_request", "debug.type needs text and a key window")
@@ -137,12 +138,16 @@ extension AppController {
             view["key"] = keyWindow?["id"] ?? .null
             return view
         }
+        commands["debug.blank"] = { [weak self] _ in
+            let list = { (ids: Set<String>?) -> JSON in .array((ids ?? []).sorted().map { .string($0) }) }
+            return ["now": list(self?.blanks), "seen": list(self?.blankSeen)]
+        }
         commands["debug.snapshot"] = { [weak self] args in
             guard let self else { return [:] }
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? controllers.keys.sorted().first
             guard let id, let controller = controllers[id], let window = window(id) else { throw KannaError("not_found", "no window \"\(args["window"]?.string ?? "")\"") }
             let shown: [(id: String, view: NSView)] = shownPaneViews(window).map { ($0.id, $0.view.terminal ?? $0.view) }
-            var reply = try await Snapshot.run(controller.window, id: id, panes: shown, tabBar: controller.tabBar, path: args["path"]?.string, marker: args["marker"]?.string)
+            var reply = try await Snapshot.run(controller.window, id: id, panes: shown, webs: shown.compactMap { self.contents.web($0.id)?.webView }, tabBar: controller.tabBar, path: args["path"]?.string, marker: args["marker"]?.string)
             if case .array(let list)? = reply["panes"] {
                 reply["panes"] = .array(list.map { entry in
                     guard case .object(var fields) = entry, let pane = entry["id"]?.string, let message = panes[pane]?.message else { return entry }
@@ -218,7 +223,7 @@ extension AppController {
                     "minimized": .bool(controller.window.isMiniaturized),
                     "windowZoomed": .bool(controller.window.isZoomed), "visible": .bool(controller.window.isVisible),
                     "header": controller.agentHeader.isHidden ? .null : .string(controller.agentHeader.text),
-                    "shelf": .array(controller.shelf.map { .string($0.id) }), "agents": .array(controller.shelf.map { $0.agent.map { .string($0) } ?? .null }), "running": .number(Double(controller.running)),
+                    "shelf": .array(controller.shelf.map { .string($0.id) }), "agents": .array(controller.shelf.map { $0.agent.map { .string($0) } ?? .null }), "running": .number(Double(controller.tally.count)), "tally": .string(controller.deskView.deskTally), "over": .bool(controller.deskView.deskOver),
                     "waiting": .string(controller.deskStrip.waitingText), "stripLayout": controller.deskStrip.geometry, "note": .string(controller.note), "noteShown": .bool(controller.deskView.noteShown), "cheer": .string(controller.cheer),
                     "lead": controller.leadShown.map { .string($0) } ?? .null, "pages": .array(controller.tabBar.pageItems.map { .string($0.title) }),
                     "buildsPage": .bool(!controller.buildsPage.isHidden), "builds": .array(controller.buildsPage.macs.map { mac in ["name": .string(mac.name), "summary": .string(mac.summary), "rows": .array(mac.rows.map { ["job": .string($0.job), "mark": .string($0.mark), "label": .string($0.label), "state": .string($0.state), "note": .string($0.note)] }), "recent": .array(mac.recent.map { ["job": .string($0.job), "label": .string($0.label), "state": .string($0.state)] })] }),
@@ -226,6 +231,7 @@ extension AppController {
                     "statsPage": .bool(!controller.statsPage.isHidden), "statsStatus": controller.statsPage.shownStatus.map { .string($0) } ?? .null, "statsLoadings": .number(Double(controller.statsPage.loadings)), "stats": .array(controller.statsPage.shownTiles), "statsSections": .array(controller.statsPage.shownSections),
                     "queuePage": .bool(controller.shownPage == MergeQueuePage.title), "queueCount": controller.tabBar.pageCounts[MergeQueuePage.title].map { .number(Double($0)) } ?? .null,
                     "queue": .array(controller.queuePage.entries.map { ["id": .string($0.id), "task": .string($0.task), "name": .string($0.name), "state": .string($0.state), "said": .string($0.said), "terminal": $0.terminal.map { .string($0) } ?? .null, "needs": $0.needs.map { .string($0) } ?? .null] }),
+                    "queueOrigin": controller.queuePage.origin.map { ["title": .string($0.title), "detail": .string($0.detail), "needs": .bool($0.needs), "retry": .bool($0.retry)] } ?? .null,
                     "queueBatch": controller.queuePage.batch.map { ["id": .string($0.id), "title": .string($0.title), "tally": .string($0.tally), "chain": .array($0.chain.map { .string($0) }), "note": $0.note.map { .string($0) } ?? .null, "candidates": .array($0.candidates.map { ["shown": .string($0.shown), "verdict": $0.verdict.map { .string($0) } ?? .null, "landed": .bool($0.landed)] })] } ?? .null,
                     "queuePicked": controller.queuePage.selected.map { .string($0.task) } ?? .null, "queuePanes": controller.queuePanes?.mark ?? .null,
                     "queueTerminal": controller.queuePanes.flatMap { $0.type == "term" && controller.queueEntry.path == nil ? .string($0.entry) : nil } ?? .null,
@@ -541,6 +547,7 @@ extension AppController {
 
     private func pressKey(_ args: JSON) throws -> [String: JSON] {
         guard let name = args["key"]?.string else { throw KannaError("bad_request", "debug.key needs a key") }
+        used()
         var window = keyWindow?["id"]?.string.flatMap { controllers[$0]?.window }
         if let reference = args["pane"]?.string {
             let view = try terminal(reference)
@@ -642,6 +649,11 @@ extension AppController {
         } else if let control = args["schedule"]?.string {
             let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
             guard let controller = controllers[id], let spot = controller.schedulesPage.center(of: control) else { throw KannaError("not_found", "no \(control) on \(id)'s Schedules page") }
+            window = controller.window
+            point = spot
+        } else if args["queueRetry"]?.bool == true {
+            let id = args["window"]?.string ?? keyWindow?["id"]?.string ?? ""
+            guard let controller = controllers[id], let spot = controller.queuePage.retryCenter else { throw KannaError("not_found", "nothing to try again on \(id)'s Merge queue tab") }
             window = controller.window
             point = spot
         } else if let entry = args["queue"]?.string {

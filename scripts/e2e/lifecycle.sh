@@ -76,7 +76,7 @@ layout_restored() {
   check wait_for 5 eval '[[ "$(dwin d1 dock.pane)" == "$agent" ]]' || return 1
   stop_app; start_app || return 1
   check test "$(layout)" == "$before" || return 1
-  check wait_for 5 eval '[[ "$(ws agent windows)" == "[\"win-2\"]" && "$(ws agent where)" == "{\"desk\": \"mac\"}" && "$(dwin d1 dock.pane)" == "$agent" ]]'
+  check wait_for 5 eval '[[ "$(ws agent windows)" == "[\"win-2\"]" && "$(ws agent where)" == desk && "$(dwin d1 dock.pane)" == "$agent" ]]'
 }
 
 scenario daemon_restart M2
@@ -395,7 +395,7 @@ keeper_lost() {
   (cd "$repo" && kanna .) >/dev/null || { echo "$me line $LINENO"; return 1; }
   in_repo() { (cd "$repo" && kanna "$@"); }
   desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
-  row() { in_repo task list | awk -v name="$1" '$2 == name { print $3 }'; }
+  row() { in_repo task list | awk -F'  +' -v name="$1" '$2 == name { print $3 }'; }
   session() { pane "$1" cmd | grep -oE -- "--resume '[0-9a-f-]{36}'" | grep -oE '[0-9a-f-]{36}'; }
   resumed() {
     local name="$1" id="$2" was="$3"
@@ -423,7 +423,7 @@ keeper_lost() {
   machine_runners 1
   in_repo task new Runner "work 900" --agent "$agent" >/dev/null || { echo "$me line $LINENO"; return 1; }
   check wait_for 15 eval 'is Runner state running && is Runner status working' || { echo "$me: a runner didn't start Runner"; in_repo task list; return 1; }
-  check test "$(row Ready) $(row Busy) $(row Active) $(row Stopped) $(row Exited) $(row Runner) $(row Queued)" == "ready working idle stopped stopped working testing" || { echo "$me: before the keeper is lost"; in_repo task list; return 1; }
+  check test "$(row Ready) $(row Busy) $(row Active) $(row Stopped) $(row Exited) $(row Runner) $(row Queued)" == "ready working idle stopped stopped working in the batch" || { in_repo task list; echo "$me: before the keeper is lost"; return 1; }
   local planner keeper active ids="" sessions=""; planner="$(desk window.lead.pane)" active="$(desk window.active)" keeper="$(cat "$KANNA_STATE_DIR/keeper.pid")"
   for name in Ready Busy Active Runner; do ids="$ids $(pane "$name" id)" sessions="$sessions $(session "$name")"; done
   [[ "$(wc -w <<<"$sessions")" -eq 4 && "$active" == "$(pane Active id)" ]] || { echo "$me: the tasks' sessions are [$sessions], the active task $active"; return 1; }

@@ -2,7 +2,7 @@ mod common;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use common::{data, is, wait_for, App, Instance};
+use common::{data, is, wait_for, wait_within, App, Instance};
 use kanna_vt::{Lines, Terminal};
 use serde_json::json;
 use std::io::Write;
@@ -24,7 +24,7 @@ fn a_stalled_app_gets_one_chunk_of_a_flood_and_the_rest_waits_for_its_ack() {
     while let Some(message) = app.next() {
         more += usize::from(is(&message, "output", &pane) || is(&message, "snapshot", &pane));
     }
-    wait_for("the daemon to read more of the flood than the stalled app's outbox holds", || flooded.exists());
+    wait_within(Duration::from_secs(60), "the daemon to read more of the flood than the stalled app's outbox holds", || flooded.exists());
     app.stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
     while let Some(message) = app.next() {
         more += usize::from(is(&message, "output", &pane) || is(&message, "snapshot", &pane));

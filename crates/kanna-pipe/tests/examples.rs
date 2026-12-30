@@ -28,7 +28,7 @@ fn feature_is_valid_with_the_mockups_worst_case() {
     assert_eq!(pipeline.budget.as_ref().unwrap().sessions, Some(40));
     assert_eq!(pipeline.budget.as_ref().unwrap().time, Some(std::time::Duration::from_secs(8 * 3600)));
     assert_eq!(pipeline.max_sessions(&Sizes::new()), 17);
-    assert_eq!(pipeline.stage("e2e").unwrap().on.as_deref(), Some("mini"));
+    assert_eq!(pipeline.stage("e2e").unwrap().on, vec!["mini".to_string()]);
     assert_eq!(pipeline.stage("e2e").unwrap().kind, Kind::Run { command: "scripts/e2e-kanna.sh".into() });
 }
 
@@ -59,14 +59,16 @@ fn an_unpaired_machine_is_a_placement_error() {
 }
 
 #[test]
-fn the_repo_s_own_pipelines_run_on_a_machine_with_no_peers() {
+fn the_repo_s_own_pipelines_need_no_peer_but_the_one_the_merge_queue_lands_on() {
     let mut alone = Context { machines: vec![], ..context() };
     for offered in ["merge-resolve", "merge-judge"] {
         alone.prompts.entry(offered.into()).or_default();
     }
     for entry in std::fs::read_dir(repo().join(".kanna/pipelines")).unwrap() {
         let path = entry.unwrap().path();
-        let errors = load(&std::fs::read_to_string(&path).unwrap(), &alone).err().unwrap_or_default();
+        let text = std::fs::read_to_string(&path).unwrap();
+        alone.machines = parse(&text).unwrap().lands.map(|l| l.on).into_iter().collect();
+        let errors = load(&text, &alone).err().unwrap_or_default();
         let said: Vec<String> = errors.iter().map(|e| e.at(&path.file_name().unwrap().to_string_lossy())).collect();
         assert_eq!(said, Vec::<String>::new());
     }

@@ -1,8 +1,8 @@
 # Desk
 
-**Status:** built; each app's since [each app's Desks](app-desk.md) · **Mockup:** [`references/mockups/desk.html`](../../references/mockups/desk.html) · **Builds on:** [docked pane](docked-pane.md), [planning agent](planning-agent.md), [agent status](agent-status.md), [doc markup](doc-markup.md) · **See also:** [Desk view](desk-view.md) · **From:** kanna v3's Desk and Shelf (its look), laid out like a chat app's work view: one conversation, tabbed documents beside it
+**Status:** built; one per project across your machines since [one Desk](one-desk.md) · **Mockup:** [`references/mockups/desk.html`](../../references/mockups/desk.html) · **Builds on:** [docked pane](docked-pane.md), [planning agent](planning-agent.md), [agent status](agent-status.md), [doc markup](doc-markup.md) · **See also:** [Desk view](desk-view.md), [the app and the Desk](app-desk.md) · **From:** kanna v3's Desk and Shelf (its look), laid out like a chat app's work view: one conversation, tabbed documents beside it
 
-The **Desk** is Kanna's window for working with an agent. It holds up to three of a project's **tasks**, one of them **active**: the active task's agent terminal is docked on the left as the single chat, and everything the task opens (docs, pages, images, other terminals) shows as tabs on the right. The **strip** along the bottom lists the Desk's other tasks, their agents still running, and makes one active with a click. **⌘.** toggles to the **Desk view**: the window's **planning agent**, where you make and manage tasks by talking to it, beside the Desk's tasks and the **Shelf** ([Desk view](desk-view.md)).
+The **Desk** is Kanna's window for working with an agent. It holds up to three of a project's **tasks**, the same three on all your machines ([one Desk](one-desk.md)), and each Mac has one of them **active**: the active task's agent terminal is docked on the left as the single chat, and everything the task opens (docs, pages, images, other terminals) shows as tabs on the right. The **strip** along the bottom lists the Desk's other tasks, their agents still running, and makes one active with a click. **⌘.** toggles to the **Desk view**: the window's **planning agent**, where you make and manage tasks by talking to it, beside the Desk's tasks and the **Shelf** ([Desk view](desk-view.md)).
 
 ![A Desk: the active task's agent docked on the left, its docs as tabs on the right, the strip below with a task that needs you](desk.png)
 
@@ -64,15 +64,16 @@ flowchart LR
 
 ## 3. The Desk's tasks
 
-- **The strip** (pictured above) holds the Desk's tasks other than the active one, in key order, ⌘1 first ([Desk view](desk-view.md#2--and-pull-back)), so the order changes as you switch tasks. A task's key shows on hover; its time stays current. "⌘. Desk" shows the Desk view when clicked.
+- **The strip** (pictured above) holds the Desk's tasks other than the active one, in key order, ⌘1 first ([Desk view](desk-view.md#2--and-pull-back)), so the order changes as you switch tasks. A task's key shows on hover; its time, [how long its agent has been idle](desk-view.md#6-how-long-the-agent-has-been-idle), stays current. "⌘. Desk" shows the Desk view when clicked.
 - **Its items arriving, leaving or changing place** move briefly: [task row animation](task-row-animation.md).
 - **A narrower strip gives way in this order**, each title in proportion to its length, down to a short floor:
 
   ![The strip at four widths: everything fits; titles truncate; the Shelf's count goes; the times go. ⌘. Desk stays](strip-narrow.png)
 
 - **Click to make active:** the clicked task becomes active and the one before stays on the Desk. **⌘1** and **⌘2** make the Desk's other tasks active the same way, chosen by recency, not by place: ⌘1 the one left last (a stack), ⌘2 the one left longest ago. So ⌘1 twice goes back where you were, and ⌘2 again cycles through the Desk, whatever its number of tasks: through all three, or back and forth between two (the same task as ⌘1). ⌘3 does nothing. They're in the Task menu (Desk Task 1, 2). No key goes to a task that needs you: its amber dot shows it where it is.
-- **At most three tasks per project on an app's Desk,** active or not, running or stopped; another app has its own three ([each app's Desks](app-desk.md)). Moving a fourth to the Desk is refused ("Desk full") until one goes back to the Shelf or is Done; any number run on the Shelf ([tasks](tasks.md#5-stop-done-or-back-to-the-shelf)).
-- **The refusal speaks the app's language in the app.** Wherever the app moves a task to the Desk (clicking a Shelf row, ↩ on one ([Desk view keys](desk-keys.md)), clicking a Shelf task's [toast](toasts.md#what-a-click-shows)), a full Desk puts this in [the Desk view's note](desk-note.md): "The Desk is full: move a task to the Shelf first (drag it, or ⇧⌘⌫ on its row)." Both ways work on any Desk task ([drag to the Shelf](desk-row-shelve.md), [Desk view keys](desk-keys.md)). No repo path and no command: the app knows the refusal by its code, `task_limit`, and writes its own words. The CLI keeps the daemon's message, which names the repo and the command: "REPO has 3 tasks on the Desk: move one to the Shelf with `kanna task shelve TASK` first". The phone offers a Desk task to move instead ([phone Shelf](mobile-shelf.md)).
+- **At most three tasks per project on the Desk,** active or not, running or stopped, all your machines together ([one Desk](one-desk.md)). Moving a fourth to the Desk is refused ("Desk full") and changes nothing, until one goes back to the Shelf or is Done; any number run on the Shelf ([tasks](tasks.md#5-stop-done-or-back-to-the-shelf)). Two machines that each picked while apart can go over: all of them stay, the count says `4 of 3`, and the next pick is refused until there's room.
+- **The refusal speaks the app's language in the app.** Wherever the app moves a task to the Desk (clicking a Shelf row, ↩ on one ([Desk view keys](desk-keys.md)), clicking a Shelf task's [toast](toasts.md#what-a-click-shows)), a full Desk puts this in [the Desk view's note](desk-note.md): "The Desk is full: move a task to the Shelf first (drag it, or ⇧⌘⌫ on its row)." Both ways work on any Desk task ([drag to the Shelf](desk-row-shelve.md), [Desk view keys](desk-keys.md)). No repo path and no command: the app knows the refusal by its code, `task_limit`, and writes its own words. The CLI keeps the daemon's message, which names the repo and the command: "REPO has 3 tasks on the Desk: move one to the Shelf with `kanna task shelve TASK` first" (`move 2 to the Shelf` when the Desk is over). The phone offers a Desk task to move instead ([phone Shelf](mobile-shelf.md)).
+- **A task on another machine** is a row like any other: opening it brings its agent and tabs over the link ([one Desk §4](one-desk.md#4-opening-a-task-that-runs-elsewhere)).
 - **Not active means hidden, not stopped.** Its terminals keep running in the daemon, and its tabs, the shown one, focus, [zoom](zoom.md) and scroll positions come back as they were.
 - **The Desk view has its own zoom.** ⇧⌘↩ on it zooms the planner, and it stays zoomed (or not) whatever the tasks do:
 
@@ -91,7 +92,7 @@ The Desk view (pictured in [Desk view](desk-view.md)) shows the window's plannin
 
 | Command | Does |
 |---|---|
-| `kanna task list [QUERY] [--all]` | The caller's repo's tasks, the Desk's under a Desk heading, then the Shelf's: ID, name, state (`merged` once its branch is in main, `replied` while its message to the planner waits), and only what else matters: an agent other than the default, what it waits for by name, when a Desk task was last active; `--all` every repo's, naming the others' ([task list](task-list.md)); QUERY filters by name and first message |
+| `kanna task list [QUERY] [--all]` | The caller's repo's tasks, the same on every machine: the Desk's under a Desk heading with its count, then the Shelf's: ID, name, state (`merged` once its branch is in main, `replied` while its message to the planner waits), and only what else matters: an agent other than the default, what it waits for by name, how long a Desk task's agent has been idle, its machine once you have more than one; `--all` every repo's, naming the others' ([task list](task-list.md)); QUERY filters by name and first message |
 | `kanna task activate ID` | Make a Desk task active and show it: on the caller's Desk if it's on the task's project, else on a Desk on its project, else a new one (relayed to the app; [the CLI acts on its caller](cli-caller.md)) |
 | `kanna task park [ID]` | ⌘.: show the Desk view of the task's Desk (default: the caller's own; outside a Kanna terminal ID is needed); the task stays active (relayed to the app) |
 | `kanna task done ID` | End a task: close its panes |
@@ -99,13 +100,13 @@ The Desk view (pictured in [Desk view](desk-view.md)) shows the window's plannin
 
 ```text
 $ kanna task list
-Desk
-task-ffb6  Fix the flaky keeper take-back restart test  idle     just now
-task-66b7  Crash capture and restart                    merged   3h ago
+Desk · 2 of 3
+task-66b7  Crash capture and restart                    merged   idle 3h   on gus-macbook-pro
+task-ffb6  Fix the flaky keeper take-back restart test  idle     idle <1m  on jeremys-mac-studio
 
 Shelf
-task-9387  Agent permission prompts setting             replied
-task-3300  Desks are windows to ⌘` and the CLI          blocked  waits for "Next Window skips minimized windows"
+task-9387  Agent permission prompts setting             replied  on jeremys-mac-studio
+task-3300  Desks are windows to ⌘` and the CLI          blocked  waits for "Next Window skips minimized windows"  on gus-macbook-pro
 ```
 
 A task's workspace has an ID of its own (ws-3), and commands take it, the task's ID or the task's docked pane. Run from a task's terminal, `park` and `done` mean that task, and `kanna open` without a placement opens a new tab in the task's workspace, on its Desk or, while it isn't active or is on the Shelf, among its hidden tabs; with `--tab`, `--split` or `--size` it opens there too, never in the front window, and `--window new` opens a window of the task's ([presenting](presenting.md#3-how-its-built), [workspaces](workspaces.md#3-commands-target-and-reply)). `done` leaves its Desk with no task active.
@@ -116,7 +117,7 @@ A task's workspace has an ID of its own (ws-3), and commands take it, the task's
 flowchart TB
     subgraph APP["app process"]
         C["1 · Desk chrome<br/>title bar · agent header · strip"]
-        R["2 · its Desks<br/>which workspace each Desk shows"]
+        R["2 · its Desk windows<br/>which workspace each shows"]
     end
     subgraph D["daemon process"]
         WS["3 · workspaces<br/>dock · tabs · windows · where"]
@@ -131,8 +132,8 @@ flowchart TB
     class CLIP client
 ```
 
-- **The daemon keeps workspaces** (a task's dock with its width, its tabs, its windows, where it is), saved in `kanna.db` ([layout](layout.md), [workspaces](workspaces.md)). Nothing there knows about Desks.
-- **The app keeps its Desks** ([each app's Desks](app-desk.md)): which workspace each Desk shows, its project and planner, its active task and its tasks' order. It draws a Desk window from the workspace it shows: the dock on the left, the tabs on the right.
+- **The daemon keeps workspaces** (a task's dock with its width, its tabs, its windows, where it is), saved in `kanna.db` ([layout](layout.md), [workspaces](workspaces.md)). Nothing there knows about Desk windows; which tasks are on the Desk is in their [replicated records](machine-tasks.md#1-the-replicated-shelf).
+- **The app keeps its Desk windows** ([the app and the Desk](app-desk.md)): which workspace each shows, its project and planner, its active task, and when each task was last active there. It draws a Desk window from the workspace it shows: the dock on the left, the tabs on the right.
 - **Making a task active, or showing the Desk view,** changes only which workspace the Desk shows; the panes keep their IDs, and their terminals never notice. The workspace keeps its focus and zoom, and the planner its own ([zoom](zoom.md#4-how-its-built)).
 - **The planning terminal is the Desk's planner**: a workspace with no task, shown on the left only in the Desk view. The app asks the daemon for one (the internal `tasks` command's `plan`) when a Desk shows the Desk view and has none; the daemon makes its command and opens it with the `planner` placement.
 - **`kanna task activate` and `park`** are relayed to the app by the daemon (the `desk` command's `activate` and `park`), which starts the app if it's closed.
@@ -150,7 +151,7 @@ flowchart TB
 | Term | Meaning |
 |---|---|
 | **Task** | What a Desk holds: an agent in its docked pane, and its tabs |
-| **Desk** | An app's window for a project, and the up to three tasks it holds |
+| **Desk** | A project's up to three tasks you're working on, the same on all your machines, and the window an app shows them in |
 | **Active task** | The Desk task shown with its agent and tabs; stays active while the Desk view shows |
 | **Desk view** | The planning agent, the Desk's tasks and the Shelf, in the Desk window ([Desk view](desk-view.md)) |
 | **Strip** | The line under the active task |

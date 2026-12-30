@@ -67,10 +67,9 @@ final class Store {
     var tab = AppTab.chat
     var toLatest = 0
     var shelfPath: [String] = []
-    var pendingPick: String?
-    var pickFull: String?
     var fullFor: String?
     var pickError: String?
+    var drafts: [String: DialogDraft] = [:]
     var picking: Set<String> = []
     var quizPath: [String] = []
     var roundOpen = false
@@ -167,7 +166,7 @@ final class Store {
     var machineName: String { backend.paired?.machine ?? "the Mac" }
     var asOf: String { lastSeen.map { Self.clock.string(from: $0) } ?? "never" }
 
-    private static let clock: DateFormatter = {
+    static let clock: DateFormatter = {
         let format = DateFormatter()
         format.timeStyle = .short
         format.dateStyle = .none
@@ -484,7 +483,7 @@ final class Store {
         guard !id.isEmpty else { return }
         let here = linked?.name
         let held = (items[id] ?? []).filter { $0.machine == here }
-        let unread = held.first { $0.kind == "me" && $0.read == nil }?.seq
+        let unread = held.first { ($0.kind == "me" && $0.read == nil) || Self.unsettled($0) }?.seq
         let after = max(0, (unread ?? (held.last?.seq ?? 0) + 1) - 1)
         let page = try await backend.read(repo: id, after: after)
         merge(page.items, repo: id)
@@ -565,6 +564,11 @@ final class Store {
                 } else if from == machine {
                     chat.append(ChatItem(id: "\(key)-ask", kind: .ask((item.doc.choices ?? []).map { AskOption(label: $0.label, why: $0.why ?? "") }), seq: item.seq))
                 }
+            case "dialog":
+                if let dialog = Dialog(item, id: key, who: "\(repos[index].name)'s planner", machine: from, here: from == machine) {
+                    last = dialog.questions.first?.question ?? last
+                    chat.append(ChatItem(id: key, kind: .dialog(dialog), seq: item.seq))
+                }
             case "show":
                 chat.append(ChatItem(id: key, kind: .planner([.code(snippet(item, repo: id))]), seq: item.seq))
             case "sys":
@@ -587,7 +591,8 @@ final class Store {
     private func rebuildShelf(_ index: Int) {
         let id = repos[index].id
         let shelf = shelves[id]
-        repos[index].desks = shelf?.desks ?? []
+        repos[index].machines = shelf?.machines ?? 1
+        repos[index].deskLimit = shelf?.limit ?? 3
         repos[index].done = shelf?.done ?? []
         repos[index].landed = shelf?.landed ?? []
         repos[index].tasks = (shelf?.tasks ?? []).map { work($0, repo: id, machine: repos[index].plannerMachine) }
@@ -604,11 +609,13 @@ final class Store {
         let status = Status(wire: task.status)
         var item = WorkItem(id: task.id, name: task.name, status: status, desk: task.desk, machine: task.machine)
         item.agent = task.agent ?? "claude"
-        item.age = Self.age(task.since)
+        item.away = task.awaySince != nil
+        item.age = item.away ? "" : Self.age(task.since)
         item.after = (task.after ?? []).map { $0.name ?? $0.id }.joined(separator: ", ")
         item.branch = task.branch
         item.firstMessage = page?.task.message ?? task.message
-        item.unreachable = task.unreachable == true
+        item.starts = task.starts == true
+        item.why = task.why
         item.queue = task.queue
         item.failed = task.failed
         item.picking = picking.contains(task.id)
@@ -620,13 +627,20 @@ final class Store {
             let message = Message(id: id, from: task.name, time: Self.clock.string(from: Date(timeIntervalSince1970: at)), text: "", at: at, said: said)
             thread.insert(message, at: thread.firstIndex { $0.at > at } ?? thread.count)
         }
-        for words in page?.said ?? [] {
+        let dialogs = (page?.items ?? []).compactMap { Dialog($0, id: "\(task.id)/item/\($0.seq)", task: task.id, who: task.name, machine: task.machine ?? machine) }
+        item.asksInTerminal = dialogs.contains { $0.state.unsettled }
+        let asked = dialogs.flatMap(\.questions).map(\.question)
+        for words in page?.said ?? [] where !(words.asking && asked.contains { words.text.contains($0) }) {
             let id = "\(task.id)/said/\(words.at)"
             reply(id, words.at, [ChatItem(id: id, kind: .planner(Self.blocks(words.text)))])
         }
         for entry in page?.items ?? [] {
             let id = "\(task.id)/item/\(entry.seq)"
             let answered = page?.thread.contains { $0.you && $0.at > entry.at } == true
+            if entry.kind == "dialog" {
+                if let dialog = dialogs.first(where: { $0.seq == entry.seq }) { reply(id, entry.at, [ChatItem(id: id, kind: .dialog(dialog), seq: entry.seq, task: task.id)]) }
+                continue
+            }
             reply(id, entry.at, taskItems(entry, task: task.id, id: id, answered: answered))
         }
         let sent = Set((page?.thread ?? []).compactMap(\.client))
@@ -655,6 +669,7 @@ final class Store {
 
     private static func receipt(_ line: ThreadLine, _ status: Status) -> Receipt {
         if line.read != nil { return .read }
+        if line.waits == "question" { return .waitingQuestion }
         switch status {
         case .waiting, .blocked, .stopped, .ready, .conflicts, .stale, .failed: return .waitingStart
         case .working, .needs: return .waitingTurn
@@ -708,6 +723,7 @@ final class Store {
 
     private func receipt(_ item: Item, _ planner: Planner) -> Receipt {
         if item.read != nil { return .read }
+        if item.waits == "question", asking(item) { return .waitingQuestion }
         switch planner {
         case .working, .elsewhere, .asks, .blocked: return .waitingTurn
         case .starting, .stopped: return .waitingPlanner
@@ -931,37 +947,30 @@ final class Store {
         wake()
     }
 
-    func deskCount(_ machine: String) -> Int { repo.tasks.filter { $0.desk == machine }.count }
+    var onDesk: [WorkItem] { repo.tasks.filter(\.desk) }
 
     func pick(_ id: String) {
         guard live else { return }
-        if repo.desks.count > 1 {
-            pendingPick = id
-        } else if let desk = repo.desks.first {
-            choose(desk: desk.machine, for: id)
-        } else {
-            pickError = "None of your machines is a Mac, so there's no Desk to pick it for."
-        }
-    }
-
-    func choose(desk: String, for id: String) {
-        pendingPick = nil
-        if deskCount(desk) >= 3 {
-            pickFull = desk
-            fullFor = id
-            return
-        }
-        landPick(id, desk: desk, room: nil)
+        if onDesk.count >= repo.deskLimit { return full(for: id) }
+        landPick(id, room: nil)
     }
 
     func shelve(_ moved: String) {
-        guard let id = fullFor, let desk = pickFull else { return }
-        pickFull = nil
+        guard let id = fullFor else { return }
         fullFor = nil
-        landPick(id, desk: desk, room: moved)
+        landPick(id, room: moved)
     }
 
-    private func landPick(_ id: String, desk: String, room: String?) {
+    private func full(for id: String) {
+        let over = onDesk.count - repo.deskLimit
+        guard over <= 0 else {
+            pickError = "The Desk has \(onDesk.count) of \(repo.deskLimit) tasks. Move \(over + 1) to the Shelf on one of your machines first."
+            return
+        }
+        fullFor = id
+    }
+
+    private func landPick(_ id: String, room: String?) {
         let index = repos.firstIndex { $0.id == currentID }
         picking.insert(id)
         if let index { rebuildShelf(index) }
@@ -970,17 +979,18 @@ final class Store {
                 picking.remove(id)
                 if let index, index < repos.count { rebuildShelf(index) }
             }
+            var refused = false
             do {
-                try await backend.pick(task: id, desk: desk, room: room)
+                try await backend.pick(task: id, room: room)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-            } catch let refused as Refused where refused.code == "task_limit" {
-                pickFull = desk
-                fullFor = id
+            } catch let error as Refused where error.code == "task_limit" {
+                refused = true
             } catch {
                 pickError = error.localizedDescription
             }
             await list(currentID)
             await read(id)
+            if refused { full(for: id) }
         }
     }
 
@@ -1227,6 +1237,55 @@ final class Store {
         if let index = pages[task]?.items.firstIndex(where: { $0.seq == seq }) {
             pages[task]?.items[index].doc.chosen = choice
             rebuild(currentID)
+        }
+    }
+
+    private static func unsettled(_ item: Item) -> Bool {
+        item.kind == "dialog" && DialogState(rawValue: item.doc.state ?? "")?.unsettled == true
+    }
+
+    private func asking(_ message: Item) -> Bool {
+        items.values.contains { $0.contains(message) && $0.contains(where: { Self.unsettled($0) && $0.machine == message.machine }) }
+    }
+
+    var dialogOpen: Bool { (items[currentID] ?? []).contains { Self.unsettled($0) && $0.machine == repo.plannerMachine } }
+
+    func draft(_ dialog: Dialog) -> DialogDraft { drafts[dialog.id] ?? DialogDraft(dialog.questions) }
+
+    private func mark(_ dialog: Dialog, repo: String, _ state: DialogState) {
+        if let task = dialog.task {
+            if let index = pages[task]?.items.firstIndex(where: { $0.seq == dialog.seq }) { pages[task]?.items[index].doc.state = state.rawValue }
+        } else if let index = items[repo]?.firstIndex(where: { $0.kind == "dialog" && $0.seq == dialog.seq && $0.machine == dialog.machine }) {
+            items[repo]?[index].doc.state = state.rawValue
+        }
+        rebuild(repo)
+    }
+
+    func answer(_ dialog: Dialog) {
+        let draft = draft(dialog)
+        let answers = dialog.questions.enumerated().compactMap { draft.answer($0.offset, $0.element) }
+        guard live, answers.count == dialog.questions.count else { return }
+        let repo = currentID
+        let id = UUID().uuidString
+        mark(dialog, repo: repo, .sending)
+        Task {
+            do {
+                if let task = dialog.task {
+                    try await backend.answer(task: task, id: id, seq: dialog.seq, answers: answers)
+                    await read(task)
+                } else {
+                    merge([try await backend.answer(repo: repo, id: id, seq: dialog.seq, answers: answers)], repo: repo)
+                }
+            } catch {
+                drafts[dialog.id, default: draft].error = "Couldn't send that: \(error.localizedDescription)"
+                mark(dialog, repo: repo, dialog.state)
+                guard live else { return }
+                if let task = dialog.task {
+                    await read(task)
+                } else if let page = try? await backend.read(repo: repo, after: dialog.seq - 1) {
+                    merge(page.items, repo: repo)
+                }
+            }
         }
     }
 

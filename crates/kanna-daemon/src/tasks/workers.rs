@@ -171,8 +171,38 @@ impl Tasks {
         self.busy_runners(&core) + self.hosted_workers() < machine_runners(&my_config())
     }
 
-    pub fn placement(&self, on: Option<&str>) -> Placed {
-        place(on, &self.this_machine(), &self.peers(), self.free_runner())
+    pub fn placement_of(&self, on: &[String]) -> (Placed, String) {
+        let me = self.this_machine();
+        let peers = self.peers();
+        let keys = self.machines().peers;
+        let free = self.free_runner();
+        let mut fallback: Option<(Placed, String)> = None;
+        for item in on {
+            match place(Some(item), &me, &peers, free) {
+                Placed::Here => return (Placed::Here, item.clone()),
+                Placed::There => {
+                    let reachable = keys.iter().zip(&peers).any(|(key, peer)| admits(item, peer) && !self.is_offline(&key.key));
+                    if reachable {
+                        return (Placed::There, item.clone());
+                    }
+                    fallback.get_or_insert((Placed::There, item.clone()));
+                }
+                nowhere => {
+                    fallback.get_or_insert((nowhere, item.clone()));
+                }
+            }
+        }
+        fallback.unwrap_or((Placed::Here, "here".into()))
+    }
+
+    pub fn holders(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut holders: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        for machine in std::iter::once(self.this_machine()).chain(self.peers()) {
+            for role in &machine.roles {
+                holders.entry(role.clone()).or_default().push(machine.name.clone());
+            }
+        }
+        holders
     }
 
     pub fn placements(&self) -> (Vec<String>, Vec<String>) {
@@ -199,7 +229,7 @@ impl Tasks {
         if git(folder, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).is_ok() {
             return Err("a merge is in progress in its worktree, which can't travel: finish the merge in a stage on this machine first".into());
         }
-        let project = identity(&offer.repo).ok_or("the repo has neither a remote nor a first commit to know it by on another machine")?;
+        let project = identity(&offer.repo).or_else(|| crate::projects::identity_off_loop(Path::new(&offer.repo))).ok_or("the repo has neither a remote nor a first commit to know it by on another machine")?;
         let id = new_id()?;
         let packed = transfer::pack(folder, &id)?;
         let mut replica = self.replica.borrow_mut();
@@ -329,6 +359,10 @@ impl Tasks {
         self.send_payload(&saved.peer, &saved.id, args, path, Asked::WorkSent(saved.id.clone()));
     }
 
+    pub(super) fn send_payload_then(&self, peer: &str, id: &str, args: Value, path: PathBuf, then: planner_moving::PeerThen) {
+        self.send_payload(peer, id, args, path, Asked::Then(then));
+    }
+
     fn send_payload(&self, peer: &str, id: &str, args: Value, path: PathBuf, asked: Asked) {
         let token = self.next.get() + 1;
         self.next.set(token);
@@ -434,9 +468,8 @@ impl Tasks {
         }
     }
 
-    pub(super) fn take_worker(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let Some(peer) = string(args, kanna_net::PEER).map(String::from) else { return responder.reply(Err(bad("a worker comes from another machine's daemon, over a transfer stream"))) };
-        self.came_back(&peer);
+    pub(super) fn take_worker(self: &Rc<Self>, peer: &str, args: &Value, responder: Responder) {
+        self.came_back(peer);
         let (id, file) = (string(args, "worker").unwrap_or_default().to_string(), string(args, "file").unwrap_or_default().to_string());
         if !self.machines().peers.iter().any(|p| p.key == peer) {
             let _ = fs::remove_file(&file);
@@ -447,7 +480,7 @@ impl Tasks {
             return responder.reply(Err(bad(format!("\"{id}\" isn't a worker's ID"))));
         }
         if args.get("back") == Some(&Value::Bool(true)) {
-            return self.take_result(&id, &peer, args, &file, responder);
+            return self.take_result(&id, peer, args, &file, responder);
         }
         if let Some(saved) = transfer::saved(&self.db, &id).filter(|s| s.role == IN && s.state != "receiving") {
             let _ = fs::remove_file(&file);
@@ -465,7 +498,7 @@ impl Tasks {
             return responder.reply(Err(bad("a worker needs its branch and commits")));
         };
         let doc = json!({ "birth": string(args, "birth"), "epoch": args["epoch"], "repo": repo, "branch": branch, "pre": packed.pre, "wip": packed.wip });
-        let saved = Saved { id: id.clone(), task: id.clone(), role: IN.into(), peer: peer.clone(), state: "receiving".into(), doc };
+        let saved = Saved { id: id.clone(), task: id.clone(), role: IN.into(), peer: peer.to_string(), state: "receiving".into(), doc };
         if let Err(error) = self.db.atomically(|conn| transfer::save(conn, &saved)) {
             return responder.reply(Err(KmuxError::new("failed", format!("couldn't save the worker {id}: {error}"))));
         }
@@ -525,6 +558,7 @@ impl Tasks {
         let repo = saved.text("repo").unwrap_or_default().to_string();
         let scratch = folder.join(SCRATCH);
         let n = spec["n"].as_u64().unwrap_or(1);
+        let carried: Vec<(String, String)> = spec["env"].as_object().into_iter().flatten().filter(|(key, _)| key.starts_with("KANNA_MERGE_")).filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string()))).collect();
         let mut vars = vec![
             ("KANNA_TASK", text("task")),
             ("KANNA_TASK_NAME", text("taskName")),
@@ -538,6 +572,7 @@ impl Tasks {
         if let Some(instance) = string(&spec, "instance") {
             vars.push(("KANNA_INSTANCE", instance.to_string()));
         }
+        vars.extend(carried.iter().map(|(key, value)| (key.as_str(), value.clone())));
         let files = config_files(Path::new(&repo));
         let made = fs::create_dir_all(&scratch).map_err(|e| format!("can't make {}: {e}", scratch.display())).and_then(|_| match string(&spec, "kind") {
             Some("run") => {

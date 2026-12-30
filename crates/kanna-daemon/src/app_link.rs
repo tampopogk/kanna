@@ -7,6 +7,7 @@ use crate::wire::Wire;
 use crate::settings::Settings;
 use crate::sizes::{Driver, Size, Sizes};
 use crate::terminals::Terminals;
+use crate::viewers::{self, Place, Shown, Viewer};
 use crate::Event;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -246,6 +247,7 @@ struct Connection {
     attached: RefCell<HashMap<String, Option<usize>>>,
     unsent: RefCell<HashMap<String, Instant>>,
     paced: RefCell<VecDeque<(String, Vec<u8>)>>,
+    shown: RefCell<Shown>,
 }
 
 impl Connection {
@@ -276,6 +278,7 @@ pub struct AppLink {
     threads: Rc<Files>,
     serial: Rc<Serial>,
     runs: RefCell<std::rc::Weak<crate::runs::Runs>>,
+    images: RefCell<std::rc::Weak<crate::images::Images>>,
     layout: Rc<DaemonLayout>,
     apps: RefCell<BTreeMap<u64, Connection>>,
     sizes: RefCell<Sizes>,
@@ -313,6 +316,7 @@ impl AppLink {
             threads,
             serial,
             runs: RefCell::new(std::rc::Weak::new()),
+            images: RefCell::new(std::rc::Weak::new()),
             layout,
             apps: RefCell::default(),
             sizes: RefCell::default(),
@@ -470,7 +474,7 @@ impl AppLink {
         let client = remote.as_ref().map_or_else(|| kanna_mux::MAC_APP.to_string(), |from| args.get("client").and_then(Value::as_str).unwrap_or(from).to_string());
         self.seen_here.set(self.seen_here.get() || remote.is_none());
         self.terminals.wire().connect(conn, out.clone());
-        self.apps.borrow_mut().insert(conn, Connection { remote, client, out, stream, behind: Cell::new(false), cut: Cell::new(false), keeps: listener.is_some(), attached: RefCell::default(), unsent: RefCell::default(), paced: RefCell::default() });
+        self.apps.borrow_mut().insert(conn, Connection { remote, client, out, stream, behind: Cell::new(false), cut: Cell::new(false), keeps: listener.is_some(), attached: RefCell::default(), unsent: RefCell::default(), paced: RefCell::default(), shown: RefCell::default() });
         self.claim();
         let statuses: Vec<(String, String)> = self.core.upgrade().map_or(vec![], |core| {
             core.with_panes(|panes| panes.iter().filter_map(|p| p.status().map(|s| (p.id.clone(), s.to_string()))).collect())
@@ -592,19 +596,46 @@ impl AppLink {
     }
 
     fn viewer(&self, args: &Value) -> Option<u64> {
-        let shown_by = self.shown_by(args);
-        let apps = self.apps.borrow();
-        let holder = shown_by.and_then(|client| apps.iter().find(|(_, app)| app.client == client && app.remote.is_none() == (client == kanna_mux::MAC_APP)).map(|(conn, _)| *conn));
-        drop(apps);
-        holder.or_else(|| self.target())
+        match self.place(args) {
+            Place::App(client) => self.app_of(&client).or_else(|| self.target()),
+            Place::Task(workspace) => viewers::last_used(&self.viewers(&workspace)),
+            Place::Nowhere => self.target(),
+        }
     }
 
-    fn shown_by(&self, args: &Value) -> Option<String> {
+    fn holder(&self, args: &Value) -> Option<u64> {
+        match self.place(args) {
+            Place::App(client) => self.app_of(&client).or_else(|| self.target()),
+            _ => self.target(),
+        }
+    }
+
+    fn app_of(&self, client: &str) -> Option<u64> {
+        self.apps.borrow().iter().find(|(_, app)| app.client == client && app.remote.is_none() == (client == kanna_mux::MAC_APP)).map(|(conn, _)| *conn)
+    }
+
+    fn viewers(&self, workspace: &str) -> Vec<Viewer> {
+        let wire = self.terminals.wire();
+        self.apps
+            .borrow()
+            .iter()
+            .map(|(conn, app)| {
+                let shown = app.shown.borrow();
+                Viewer { conn: *conn, here: app.remote.is_none(), shows: shown.shows(workspace), used: shown.used(wire.used_at(*conn)) }
+            })
+            .collect()
+    }
+
+    fn place(&self, args: &Value) -> Place {
+        self.workspace_in(args).map_or(Place::Nowhere, |workspace| Place::of(&workspace))
+    }
+
+    fn workspace_in(&self, args: &Value) -> Option<Value> {
         let view = self.layout.view();
         let workspaces = view["workspaces"].as_array()?;
         let has = |w: &&Value, pane: &str| w["panes"].as_array().is_some_and(|panes| panes.iter().any(|p| p == pane));
         let named = args["workspace"].as_str().or_else(|| args["workspace"]["id"].as_str());
-        let workspace = match (named, string(args, "window")) {
+        match (named, string(args, "window")) {
             (Some(id), _) => workspaces.iter().find(|w| w["id"] == id),
             (None, Some(window)) => {
                 let id = view["windows"].as_array()?.iter().find(|w| w["id"] == window).and_then(|w| string(w, "workspace"))?.to_string();
@@ -615,9 +646,8 @@ impl AppLink {
                 let pane = self.core.upgrade().and_then(|core| core.pane(pane)).map_or_else(|| pane.to_string(), |p| p.id);
                 workspaces.iter().find(|w| has(w, &pane))
             }
-        }?;
-        let place = &workspace["where"];
-        ["desk", "planner", "quiz"].iter().find_map(|key| string(place, key)).map(String::from)
+        }
+        .cloned()
     }
 
     fn target(&self) -> Option<u64> {
@@ -663,6 +693,9 @@ impl AppLink {
         let prefix = view_prefix(conn);
         self.diffs.leave(|view| view.starts_with(&prefix));
         self.files.leave(|view| view.starts_with(&prefix));
+        if let Some(images) = self.images.borrow().upgrade() {
+            images.leave(|view| view.starts_with(&prefix));
+        }
         if let Some(logs) = self.logs.borrow().as_ref() {
             logs.leave(|view| view.starts_with(&prefix));
         }
@@ -781,6 +814,15 @@ impl AppLink {
             }
             ("file.unsubscribe", Some(view)) => {
                 self.files.unsubscribe(&view);
+                if let Some(images) = self.images.borrow().upgrade() {
+                    images.leave(|shown| shown == view);
+                }
+                return None;
+            }
+            ("file.images", Some(view)) => {
+                let images = self.images.borrow().upgrade();
+                let reply = images.map_or_else(|| Err(KmuxError::new("app_gone", "the daemon is stopping")), |images| images.subscribe(&view, &args));
+                self.answer_subscribe(conn, &message, reply);
                 return None;
             }
             ("markup.subscribe", Some(view)) => {
@@ -847,6 +889,18 @@ impl AppLink {
                 }
             }
             "update" => self.updated(&pane, &args),
+            "showing" => {
+                self.with_app(conn, |app| {
+                    app.shown.borrow_mut().showing(&args);
+                    true
+                });
+            }
+            "active" => {
+                self.with_app(conn, |app| {
+                    app.shown.borrow_mut().active(&args, Instant::now());
+                    true
+                });
+            }
             "settings" => {
                 if self.target() == Some(conn) {
                     self.terminals.set_settings(Settings::from_value(&args));
@@ -972,6 +1026,10 @@ impl AppLink {
         }
     }
 
+    pub fn connect_images(&self, images: &Rc<crate::images::Images>) {
+        *self.images.borrow_mut() = Rc::downgrade(images);
+    }
+
     pub fn connect_runs(&self, runs: &Rc<crate::runs::Runs>) {
         *self.runs.borrow_mut() = Rc::downgrade(runs);
     }
@@ -1053,7 +1111,8 @@ impl AppLink {
             let apps = self.apps.borrow();
             Some(self.last_used.get()).filter(|conn| apps.contains_key(conn)).or_else(|| apps.keys().next_back().copied())
         };
-        let conn = self.viewer(&args).or_else(|| any().filter(|_| viewless));
+        let asked = if cmd == "desk" || cmd.starts_with(APP_PREFIX) { self.holder(&args) } else { self.viewer(&args) };
+        let conn = asked.or_else(|| any().filter(|_| viewless));
         let Some(conn) = conn else { return responder.reply(Err(no_app(cmd))) };
         self.ask_to(conn, cmd, args, self.timeout, responder);
     }

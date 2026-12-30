@@ -572,7 +572,7 @@ extension AppController {
     @objc func deferTask() {
         if deskView?.shelveSelected() == true { return }
         guard let window = keyWindow?["id"]?.string, let pane = keyWindow?["dock"]?["pane"]?.string else { return }
-        request("tasks", ["action": "shelve", "task": .string(pane)]) { [weak self] reply in
+        request("tasks", ["action": "shelve", "task": .string(MachineIDs.bare(taskID(pane)))], on: .some(nil)) { [weak self] reply in
             guard let self, reply["ok"]?.bool != true, let controller = controllers[window] else { return }
             controller.note = refusal(reply, otherwise: "it didn't move")
             refresh()
@@ -583,7 +583,7 @@ extension AppController {
     @objc func activateDeskTask2() { activateDeskTask(2) }
 
     private func keyedDeskTask(_ place: Int) -> (task: String, window: String)? {
-        guard let window = keyWindow, window["desk"]?.bool == true, let id = window["id"]?.string, let tasks = controllers[id]?.others else { return nil }
+        guard let window = keyWindow, window["desk"]?.bool == true, let id = window["id"]?.string, let tasks = controllers[id]?.switchable else { return nil }
         return DeskOrder.task(tasks, key: place).map { ($0.id, id) }
     }
 

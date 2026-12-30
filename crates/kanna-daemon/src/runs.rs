@@ -1149,11 +1149,13 @@ impl Runs {
         self.soon.set(true);
     }
 
-    fn placed(&self, on: Option<&str>) -> Placed {
-        match (on, self.tasks.upgrade()) {
-            (Some(on), Some(tasks)) if on != "here" && on != self.host => tasks.placement(Some(on)),
-            (Some(on), None) if on != "here" && on != self.host => Placed::Nowhere("no such machine: the daemon is stopping".into()),
-            _ => Placed::Here,
+    fn placed(&self, on: &[String]) -> (Placed, String) {
+        if on.first().is_none_or(|first| first == "here" || *first == self.host) {
+            return (Placed::Here, "here".into());
+        }
+        match self.tasks.upgrade() {
+            Some(tasks) => tasks.placement_of(on),
+            None => (Placed::Nowhere("no such machine: the daemon is stopping".into()), on.join(", ")),
         }
     }
 
@@ -1237,12 +1239,14 @@ impl Runs {
     }
 
     fn checked(&self, text: &str, shown: &str, prompts: &BTreeMap<String, String>, name: &str) -> Result<Pipeline, KmuxError> {
-        let (machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
-        let context = Context { prompts: prompts.clone(), machine: Some(self.host.clone()), machines, roles, name: Some(name.to_string()), ..Context::default() };
+        let (mut machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
+        machines.extend(self.tasks.upgrade().map(|tasks| tasks.machines().me.name).filter(|me| !me.is_empty()));
+        let holders = self.tasks.upgrade().map(|tasks| tasks.holders()).unwrap_or_default();
+        let context = Context { prompts: prompts.clone(), machine: Some(self.host.clone()), machines, roles, name: Some(name.to_string()), holders, ..Context::default() };
         let pipeline = kanna_pipe::parse(text).map_err(|errors| KmuxError::new("invalid", errors.iter().map(|e| e.at(shown)).collect::<Vec<_>>().join("\n")))?;
         let unbuilt = unbuilt(&pipeline);
-        let nowhere: Vec<String> = pipeline.stages.iter().filter_map(|stage| match self.placed(stage.on.as_deref()) {
-            Placed::Nowhere(why) => Some(format!("{shown}:{}: {} is on {}: {why}", stage.line, stage.name, stage.on.as_deref().unwrap_or("here"))),
+        let nowhere: Vec<String> = pipeline.stages.iter().filter_map(|stage| match self.placed(&stage.on).0 {
+            Placed::Nowhere(why) => Some(format!("{shown}:{}: {} is on {}: {why}", stage.line, stage.name, stage.placement())),
             _ => None,
         }).collect();
         if !nowhere.is_empty() {
@@ -1695,14 +1699,19 @@ impl Runs {
         let asking: Vec<String> = self.live.borrow().iter().filter(|l| l.row.state == "waiting" && l.visits.iter().any(|v| matches!(v.work, Work::Ask { .. }) && !v.ending)).map(|l| l.row.task.clone()).collect();
         let want: HashSet<String> = asking.iter().filter_map(|task| tasks.agent_pane(task)).collect();
         let had = self.flagged.replace(want.clone());
+        let mut flipped = false;
         for pane in had.union(&want) {
             let waits = want.contains(pane);
             if core.pane(pane).is_some_and(|p| p.waits_on_you != waits) {
                 core.with_pane_mut(pane, |p| p.waits_on_you = waits);
+                flipped = true;
                 if let Some(on_status) = self.on_status.borrow().as_ref() {
                     on_status(pane);
                 }
             }
+        }
+        if flipped {
+            tasks.changed();
         }
     }
 
@@ -2380,11 +2389,13 @@ impl Runs {
 
     fn open_beside(self: &Rc<Self>, id: &str, n: u32, cwd: &str, command: &str, last: Option<(String, bool)>, opened: impl FnOnce(&Rc<Self>, &str, &str) + 'static) {
         let Some(core) = self.core.upgrade() else { return };
-        let task = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| l.doc.home.clone().unwrap_or_else(|| l.row.task.clone())).unwrap_or_default();
+        let (task, owned) = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| (l.doc.home.clone().unwrap_or_else(|| l.row.task.clone()), l.doc.owner.is_some())).unwrap_or_default();
+        let homeless = owned && self.tasks.upgrade().is_some_and(|tasks| !tasks.has_workspace(&task));
         let workspace = self.tasks.upgrade().and_then(|tasks| tasks.entry(&task)).and_then(|entry| entry.workspace);
         let args = match (&last, workspace) {
             (Some((old, true)), Some(workspace)) if old.contains('@') => json!({ "type": "term", "workspace": workspace, "tab": true, "cwd": cwd, "cmd": command, "wait": false }),
             (Some((old, true)), _) => json!({ "type": "term", "from": old, "cwd": cwd, "cmd": command, "wait": false }),
+            _ if homeless => json!({ "type": "term", "queue": true, "claim": tasks::WINDOWLESS, "cwd": cwd, "cmd": command, "wait": false }),
             _ => json!({ "type": "term", "background": true, "workspace": task, "cwd": cwd, "cmd": command, "wait": false }),
         };
         let (this, id) = (Rc::downgrade(self), id.to_string());
@@ -2875,13 +2886,14 @@ impl Runs {
         if let Kind::Ask { question } = &running.kind {
             return self.ask(id, n, role, stage_row, row_doc, question);
         }
-        let afar = match (role, self.placed(running.on.as_deref())) {
+        let (placed, on) = self.placed(&running.on);
+        let afar = match (role, placed) {
             (Role::Main(_) | Role::Base, Placed::There) => true,
-            (Role::Main(_) | Role::Base, Placed::Nowhere(why)) => return self.stop(id, "stopped", &format!("{} is on {}: {why}", running.name, running.on.as_deref().unwrap_or("here")), Some("daemon"), true),
+            (Role::Main(_) | Role::Base, Placed::Nowhere(why)) => return self.stop(id, "stopped", &format!("{} is on {}: {why}", running.name, running.placement()), Some("daemon"), true),
             _ => false,
         };
         if afar {
-            return self.launch_afar(id, n, role, &running, item.as_ref().filter(|_| !step.attempts).map(|i| i.text.clone()), stage_row, row_doc);
+            return self.launch_afar(id, n, role, &running, on, item.as_ref().filter(|_| !step.attempts).map(|i| i.text.clone()), stage_row, row_doc);
         }
         let files = tasks::config_files(Path::new(&row.repo));
         let mut vars = self.vars(&row, &doc, &stage_row, &step.stage);
@@ -2954,15 +2966,15 @@ impl Runs {
         });
     }
 
-    fn launch_afar(self: &Rc<Self>, id: &str, n: u32, role: Role, running: &Stage, part: Option<String>, mut stage_row: StageRow, mut row_doc: Value) {
+    fn launch_afar(self: &Rc<Self>, id: &str, n: u32, role: Role, running: &Stage, on: String, part: Option<String>, mut stage_row: StageRow, mut row_doc: Value) {
         let Some((doc, row)) = self.live.borrow().iter().find(|l| l.row.id == id).map(|l| (l.doc.clone(), l.row.clone())) else { return };
         let Ok(tasks) = self.tasks() else { return };
-        let on = running.on.clone().unwrap_or_default();
         let label = label(&stage_row);
         let task = tasks.entry(&row.task);
         let mut spec = json!({
             "run": row.id, "task": row.task, "taskName": task.as_ref().and_then(|t| t.name.clone()), "stage": stage_row.stage, "instance": opt(stage_row.instance.as_deref()), "label": label,
             "n": n, "base": doc.base, "within": command_timeout(running.within), "verdicts": running.verdicts(),
+            "env": doc.env.iter().filter(|(key, _)| key.starts_with("KANNA_MERGE_") && key.as_str() != "KANNA_MERGE_ENTRIES").collect::<BTreeMap<_, _>>(),
         });
         let sessions = match &running.kind {
             Kind::Agent(agent) => {
@@ -3626,8 +3638,10 @@ impl Runs {
                 prompts.entry(name).or_insert(text);
             }
         }
-        let (machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
-        Context { prompts, machine: Some(self.host.clone()), machines, roles, ..Context::default() }
+        let (mut machines, roles) = self.tasks.upgrade().map(|tasks| tasks.placements()).unwrap_or_default();
+        machines.extend(self.tasks.upgrade().map(|tasks| tasks.machines().me.name).filter(|me| !me.is_empty()));
+        let holders = self.tasks.upgrade().map(|tasks| tasks.holders()).unwrap_or_default();
+        Context { prompts, machine: Some(self.host.clone()), machines, roles, holders, ..Context::default() }
     }
 
     fn adopt(&self, id: &str, by: &str, revision: kanna_pipe::Revision, context: &Context, more: Value) -> Result<(i64, String), String> {

@@ -79,15 +79,16 @@ A new stream kind, `phone`, opened by a key with the `phone` role. It stays out 
 |---|---|---|
 | `hello` | The machine's name, every project with its planner machine, your machines' keys and addresses, the log, the relay and its token. A machine with no relay leaves out both, and the phone keeps the ones it has | [Machines and Stats §3](mobile-machines.md#3-the-link-moves) |
 | `chat.read {repo, after}`, `chat.send`, `chat.choose` | The conversation | [chat §3](mobile-chat.md#3-the-conversation) |
+| `chat.answer {repo, id, seq, answers}`, `task.answer {task, id, seq, answers}` | Answer an agent's question dialog | [questions §7](mobile-questions.md#7-wire-and-store) |
 | `machines {repo}` | The repo's machines | [Machines and Stats §6](mobile-machines.md#6-machines) |
 | `planner.move {repo, machine}` | Sets the planner machine | [Machines and Stats §4](mobile-machines.md#4-moving-the-planner) |
-| `tasks.list {repo}`, `task.read {task}`, `task.send {task, id, text}`, `task.pick {task, desk, room?}` | The Shelf | [Shelf](mobile-shelf.md) |
+| `tasks.list {repo}`, `task.read {task}`, `task.send {task, id, text}`, `task.pick {task, room?}` | The Shelf | [Shelf](mobile-shelf.md) |
 | `stats {repo}` | The [same reply](stats.md#4-adding-a-metric) as `kanna stats --json` | |
 | `quiz.map`, `quiz.rounds`, `quiz.answer`, `quiz.ahead` | The Quiz tab | [quiz §2](mobile-quiz.md#2-the-stream) |
 
 Notices: `chat {repo, item}`, `planner {repo, status, since}`, `tasks {repo}`, `projects`, `quiz {repo}`.
 
-- **`repo` is a project's identity** (`url:host/path`, [links §4](machine-links.md#4-projects-desks-and-claims)); each daemon turns it into its own clone's path.
+- **`repo` is a project's identity** (`url:host/path`, [links §4](machine-links.md#4-projects-and-the-desk)); each daemon turns it into its own clone's path.
 
 ## 4. The path
 

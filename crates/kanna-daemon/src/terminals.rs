@@ -143,9 +143,14 @@ impl Terminals {
         });
     }
 
-    fn spec(&self, pane: &Pane, terminal: &str) -> Spec {
+    pub fn env(&self) -> Vec<(String, Option<String>)> {
         let mut env: Vec<(String, Option<String>)> = vec![("KANNA_INSTANCE".into(), None), ("KANNA_PANE".into(), None)];
         env.extend(self.env.iter().map(|(k, v)| (k.clone(), Some(v.clone()))));
+        env
+    }
+
+    fn spec(&self, pane: &Pane, terminal: &str) -> Spec {
+        let mut env = self.env();
         env.push(("KANNA_TERMINAL".into(), Some(pane.id.clone())));
         let (cols, rows) = self.sizes.borrow().get(&pane.id).copied().unwrap_or((COLS, ROWS));
         let command = pane.command.clone().filter(|c| !c.is_empty());

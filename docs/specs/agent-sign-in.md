@@ -118,7 +118,7 @@ flowchart LR
 
 | Part | Where |
 |---|---|
-| Accounts, secrets, the holder | `crates/kanna-daemon/src/accounts.rs`: `Accounts` (the book in `agent-accounts.json`, secrets behind `Secrets`: `Keychain` or `Files`, each wrapped in `Bounded`), `Service` (the `accounts` command, peers' requests, the supply thread), `CodexRefresher` (runs `codex app-server` over stdio on the login in a private folder, `account/read {refreshToken: true}`) |
+| Accounts, secrets, the holder | `crates/kanna-daemon/src/accounts.rs`: `Accounts` (the book in `agent-accounts.json`, secrets behind `Secrets`: `Keychain` or `Files`, each wrapped in `Bounded`), `Service` (the `accounts` command, peers' requests, the supply thread), `CodexRefresher` (runs the `codex` [a terminal finds](task-transfer.md#4-the-handoff), `codex app-server` over stdio on the login in a private folder, `account/read {refreshToken: true}`) |
 | Peers' requests | `machines.rs`: a peer's `accounts` request arrives as `Event::PeerRequest` with the peer's name; peers may only `supply` and ask for a `token`, both behind `accounts::answer`; an app's `accounts` request is refused in `kanna-net`'s `serve` and by `refuse_link`. `Caller` makes a call to a peer from a plain thread; revoking runs `Service::withdraw` first |
 | Own login first | `accounts::status_of` (runs a status command bounded, kills it past the wait), `claude_signed_in` and `claude_command` (`--with-account`), `codex_remote::signed_in`; both take the agent's program |
 | Codex | `codex_remote.rs`: `supplied`, `sign_in`, `renew`; `messages::Rpc` is the WebSocket client both use |

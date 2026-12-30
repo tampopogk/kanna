@@ -1101,8 +1101,12 @@ impl LayoutHost for Model {
             self.dock_workspace(pane, Edge::Left, Where::Quiz(at.app.clone().unwrap_or_else(|| MAC_APP.into())), false);
             return Ok(None);
         }
+        if at.queue {
+            self.dock_workspace(pane, Edge::Left, Where::Queue(at.app.clone().unwrap_or_else(|| MAC_APP.into())), false);
+            return Ok(None);
+        }
         if let Some(edge) = at.dock {
-            let place = if at.shelf { Where::Shelf } else { Where::Desk(at.app.clone().unwrap_or_else(|| MAC_APP.into())) };
+            let place = if at.shelf { Where::Shelf } else { Where::Desk };
             self.dock_workspace(pane, edge, place, at.frozen);
             return Ok(None);
         }

@@ -1,4 +1,5 @@
 use crate::db::Db;
+use crate::desk;
 use kanna_mux::json::{json, Map, Value};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
@@ -11,6 +12,7 @@ pub const RUN: &str = "run.";
 pub const WORKER: &str = "work-";
 
 pub const MACHINE: &str = "machine";
+pub const QUEUE: &str = "queue-";
 
 pub const MAX_MS: i64 = 1 << 47;
 
@@ -93,10 +95,6 @@ impl Record {
         self.fields.iter().filter(|(_, (_, value))| !value.is_null()).filter_map(|(field, _)| field.strip_prefix(prefix)).collect()
     }
 
-    pub fn since(&self, field: &str) -> Option<&Hlc> {
-        self.fields.get(field).map(|(at, _)| at)
-    }
-
     pub fn born(&self) -> Hlc {
         Hlc::parse(&self.birth).unwrap_or(Hlc { ms: 0, n: 0, device: self.birth.clone() })
     }
@@ -110,10 +108,14 @@ impl Record {
     }
 
     fn see(&mut self, op: &Op) -> bool {
-        match self.fields.get(&op.field) {
+        let (field, value) = match op.field.as_str() {
+            "claim" => ("desk", desk::of_claim(op)),
+            field => (field, op.value.clone()),
+        };
+        match self.fields.get(field) {
             Some((at, _)) if *at >= op.at => false,
             _ => {
-                self.fields.insert(op.field.clone(), (op.at.clone(), op.value.clone()));
+                self.fields.insert(field.to_string(), (op.at.clone(), value));
                 true
             }
         }
@@ -190,11 +192,12 @@ pub struct Replica {
     clock: (i64, i64),
     seen: HashMap<String, (i64, i64)>,
     records: BTreeMap<(String, String), Record>,
+    revision: u64,
 }
 
 impl Replica {
     pub fn empty() -> Replica {
-        Replica { me: String::new(), clock: (0, 0), seen: HashMap::new(), records: BTreeMap::new() }
+        Replica { me: String::new(), clock: (0, 0), seen: HashMap::new(), records: BTreeMap::new(), revision: 0 }
     }
 
     pub fn open(db: &Db) -> rusqlite::Result<Replica> {
@@ -235,7 +238,13 @@ impl Replica {
         *seen = (*seen).max((op.at.ms, op.at.n));
         self.clock = self.clock.max((op.at.ms, op.at.n));
         let record = self.records.entry((op.task.clone(), op.birth.clone())).or_insert_with(|| Record { task: op.task.clone(), birth: op.birth.clone(), ..Default::default() });
-        record.see(op)
+        let news = record.see(op);
+        self.revision += u64::from(news);
+        news
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn record(&self, task: &str, birth: &str) -> Option<&Record> {
@@ -247,7 +256,11 @@ impl Replica {
     }
 
     pub fn records(&self) -> impl Iterator<Item = &Record> {
-        self.records.values().filter(|r| r.task != MACHINE && !r.task.starts_with(WORKER))
+        self.records.values().filter(|r| r.task != MACHINE && !r.task.starts_with(WORKER) && !r.task.starts_with(QUEUE))
+    }
+
+    pub fn queue_records(&self) -> impl Iterator<Item = &Record> {
+        self.records.values().filter(|r| r.task.starts_with(QUEUE))
     }
 
     pub fn workers(&self) -> impl Iterator<Item = &Record> {
@@ -266,6 +279,10 @@ impl Replica {
         let current = self.record(task, birth).cloned().unwrap_or_default();
         let changed: Vec<(&str, Value)> = fields.iter().filter(|(field, value)| current.fields.get(*field).is_none_or(|(_, v)| v != value)).cloned().collect();
         changed.into_iter().map(|(field, value)| Op { at: self.tick(), task: task.to_string(), birth: birth.to_string(), field: field.to_string(), value }).collect()
+    }
+
+    pub fn restate(&mut self, task: &str, birth: &str, field: &str, value: Value) -> Op {
+        Op { at: self.tick(), task: task.to_string(), birth: birth.to_string(), field: field.to_string(), value }
     }
 
     pub fn commit(&mut self, conn: &Connection, ops: &[Op]) -> rusqlite::Result<usize> {

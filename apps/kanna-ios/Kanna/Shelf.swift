@@ -19,7 +19,9 @@ extension WorkItem {
         return "\(place), after \(after)"
     }
 
-    func line(_ overrideNeed: Bool = true) -> AttributedString {
+    var awayMachine: String { machine ?? "its machine" }
+
+    func line(naming: Bool) -> AttributedString {
         var parts: [String] = []
         switch status {
         case .merging: parts = [queue?.stage ?? "queued", queue?.why ?? queuePlace]
@@ -27,13 +29,17 @@ extension WorkItem {
         case .ready: parts = ["ready"]
         case .conflicts: parts = ["conflicts"]
         case .stale: parts = ["stale", "behind \(after)"]
-        case .idle where !after.isEmpty, .stopped where !after.isEmpty: parts = [status.words.lowercased(), "merges after \(after)", machine ?? ""]
+        case .idle where !after.isEmpty, .stopped where !after.isEmpty: parts = [status.words.lowercased(), "merges after \(after)"]
         case .blocked: parts = ["blocked by \(after)"]
         case .waiting: parts = ["not started"]
-        case .needs: parts = ["needs you", age, machine ?? ""]
-        default: parts = [status.words.lowercased(), age, machine ?? ""]
+        default: parts = [status.words.lowercased(), age]
         }
-        if unreachable { parts = ["as last seen", machine.map { "\($0) can't be reached" } ?? ""] }
+        if away {
+            parts += starts ? ["starts when \(awayMachine) is back"] : ["as last known", "\(awayMachine) is away"]
+        } else {
+            if let why { parts = ["didn't start", why] }
+            if naming { parts.append(machine ?? "") }
+        }
         var out = AttributedString(parts.filter { !$0.isEmpty }.joined(separator: " · "))
         if status == .needs || status == .merging, let r = out.range(of: "needs you") {
             out[r].foregroundColor = K.warn
@@ -73,20 +79,17 @@ struct ShelfView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 2)
                     Group {
-                        ForEach(store.repo.desks) { desk in
-                            let list = store.repo.tasks.filter { $0.desk == desk.machine }
-                            let rows = filtered(list)
-                            if !rows.isEmpty {
-                                GroupHead(title: "\(desk.machine)'s Desk", count: "\(list.count) of 3")
-                                ForEach(rows) { TaskRow(item: $0) }
-                            }
+                        let desk = store.onDesk
+                        if !filtered(desk).isEmpty {
+                            GroupHead(title: "Desk", count: "\(desk.count) of \(store.repo.deskLimit)")
+                            ForEach(filtered(desk)) { TaskRow(item: $0) }
                         }
-                        let merging = store.repo.tasks.filter { $0.desk == nil && $0.status == .merging }.sorted { ($0.queue?.position ?? .max) < ($1.queue?.position ?? .max) }
+                        let merging = store.repo.tasks.filter { !$0.desk && $0.status == .merging }.sorted { ($0.queue?.position ?? .max) < ($1.queue?.position ?? .max) }
                         if !filtered(merging).isEmpty {
                             GroupHead(title: "Merging", count: "\(merging.count)")
                             ForEach(filtered(merging)) { TaskRow(item: $0) }
                         }
-                        let shelf = store.repo.tasks.filter { $0.desk == nil && $0.status != .merging }
+                        let shelf = store.repo.tasks.filter { !$0.desk && $0.status != .merging }
                         GroupHead(title: "Shelf", count: "\(shelf.count)")
                         ForEach(filtered(shelf)) { TaskRow(item: $0) }
                         if query.isEmpty {
@@ -109,10 +112,11 @@ struct ShelfView: View {
 
 struct TaskRow: View {
     var item: WorkItem
+    @Environment(Store.self) private var store
 
     var body: some View {
         NavigationLink(value: item.id) {
-            Row(title: item.name, sub: item.line()) { Dot(status: item.status) } trail: { ChevronRight() }
+            Row(title: item.name, sub: item.line(naming: store.repo.machines > 1)) { Dot(status: item.status) } trail: { ChevronRight() }
         }
         .buttonStyle(.plain)
     }
@@ -145,10 +149,10 @@ struct TaskDetail: View {
 
     private func meta(_ t: WorkItem) -> String {
         var parts = [t.status.words]
-        if t.desk == nil && (t.status == .waiting || t.status == .blocked) { parts.append("on the Shelf") }
+        if !t.desk && (t.status == .waiting || t.status == .blocked) { parts.append("on the Shelf") }
         if t.status == .working, !t.age.isEmpty { parts.append(t.age) }
         if t.status == .merging, let stage = t.queue?.stage { parts.append(stage) }
-        if t.status != .waiting && t.status != .blocked, let m = t.machine { parts.append(m) }
+        if store.repo.machines > 1, let m = t.machine { parts.append(m) }
         parts.append(t.agent)
         return parts.joined(separator: " · ")
     }
@@ -158,7 +162,11 @@ struct TaskDetail: View {
         if let t = item {
             VStack(spacing: 0) {
                 OfflineBanner()
-                if t.status == .needs {
+                if t.away {
+                    Banner(icon: "moon.zzz", color: K.muted, background: K.panel, title: "\(t.awayMachine) is away", detail: "This is the task as last known")
+                } else if t.asksInTerminal {
+                    Banner(icon: "exclamationmark.circle", color: K.warn, background: K.warnTint, title: "Needs you", detail: "It asks in its terminal. Answer here, or at the Mac")
+                } else if t.status == .needs {
                     Banner(icon: "exclamationmark.circle", color: K.warn, background: K.warnTint, title: "Needs you", detail: "Stopped \(t.age) ago, waiting for an answer")
                 }
                 if t.status == .failed {
@@ -187,7 +195,7 @@ struct TaskDetail: View {
                                         Dot(status: wait.status)
                                         VStack(alignment: .leading, spacing: 0) {
                                             Text(wait.name).foregroundStyle(K.text)
-                                            Text("\(wait.status.words.lowercased()) on \(wait.desk ?? "the Shelf")'s Desk, not ready yet").font(.system(size: 13)).foregroundStyle(K.muted)
+                                            Text("\(wait.status.words.lowercased()) on the \(wait.desk ? "Desk" : "Shelf"), not ready yet").font(.system(size: 13)).foregroundStyle(K.muted)
                                         }
                                         Spacer(minLength: 0)
                                         ChevronRight()
@@ -213,31 +221,32 @@ struct TaskDetail: View {
             }
             .background(K.bg)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Composer(placeholder: t.status == .needs ? "Answer the task" : "Message this task") { store.message(task: id, text: $0) }
+                Composer(placeholder: t.status == .needs && !t.asksInTerminal ? "Answer the task" : "Message this task") { store.message(task: id, text: $0) }
             }
             .pushedNav()
             .task(id: id) { await store.read(id) }
-            .sheet(isPresented: Binding(get: { store.pendingPick == id }, set: { if !$0 { store.pendingPick = nil } })) { WhichDesk(id: id) }
-            .sheet(isPresented: Binding(get: { store.fullFor == id && store.pickFull != nil }, set: { if !$0 { store.pickFull = nil; store.fullFor = nil } })) { FullDesk() }
+            .sheet(isPresented: Binding(get: { store.fullFor == id }, set: { if !$0 { store.fullFor = nil } })) { FullDesk() }
         }
     }
 
     @ViewBuilder private func deskLine(_ t: WorkItem) -> some View {
         if t.status == .merging {
             Text(t.queuePlace.isEmpty ? "In the merge queue" : "In the merge queue · \(t.queuePlace)").font(.system(size: 13)).foregroundStyle(K.muted)
-        } else if let desk = t.desk {
-            let closed = store.repo.desks.first { $0.machine == desk }?.open == false
-            Text(closed ? "On \(desk)'s Desk · shows when it next opens" : "On \(desk)'s Desk").font(.system(size: 13)).foregroundStyle(K.muted)
+        } else if t.desk {
+            Text(deskWords(t)).font(.system(size: 13)).foregroundStyle(K.muted)
         } else {
-            let blocked = t.status == .blocked
-            if t.unreachable {
-                Text("\(t.machine ?? "Its machine") can't be reached, so it can't be picked").font(.system(size: 13)).foregroundStyle(K.muted)
-            } else {
-                PrimaryButton(title: t.picking ? "Picking…" : "Pick for a Desk", off: blocked || !store.live || t.picking) { store.pick(id) }
-                    .padding(.top, 6)
-                    .accessibilityIdentifier("pick")
+            PrimaryButton(title: t.picking ? "Moving…" : "Move to Desk", off: t.status == .blocked || !store.live || t.picking) { store.pick(id) }
+                .padding(.top, 6)
+                .accessibilityIdentifier("pick")
+            if t.away, t.status != .blocked {
+                Text("It starts when \(t.awayMachine) is back").font(.system(size: 13)).foregroundStyle(K.muted)
             }
         }
+    }
+
+    private func deskWords(_ t: WorkItem) -> String {
+        if t.away { return t.starts ? "On the Desk · starts when \(t.awayMachine) is back" : "On the Desk" }
+        return t.why.map { "On the Desk · didn't start: \($0)" } ?? "On the Desk"
     }
 }
 
@@ -311,48 +320,19 @@ struct SheetCancel: View {
     }
 }
 
-struct WhichDesk: View {
-    var id: String
-    @Environment(Store.self) private var store
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SheetHead(title: "Which Desk?", detail: "It starts when it's picked.")
-            ForEach(store.repo.desks) { desk in
-                let count = store.deskCount(desk.machine)
-                let state = count >= 3 ? "full" : desk.open ? "open now" : "closed, shows when it opens"
-                let closedNote = count >= 3 && !desk.open ? " · closed" : ""
-                Button { store.choose(desk: desk.machine, for: id) } label: {
-                    Row(title: desk.machine, sub: AttributedString("\(count) of 3 · \(state)\(closedNote)")) {
-                        Dot(status: desk.open ? .idle : .stopped)
-                    } trail: {
-                        if count >= 3 { ChevronRight() }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            SheetCancel { store.pendingPick = nil }
-            Spacer(minLength: 0)
-        }
-        .presentationDetents([.height(250)])
-        .presentationBackground(K.panel)
-    }
-}
-
 struct FullDesk: View {
     @Environment(Store.self) private var store
 
     var body: some View {
-        let desk = store.pickFull ?? ""
         VStack(spacing: 0) {
-            SheetHead(title: "\(desk)'s Desk is full", detail: "Move one to the Shelf to make room.")
-            ForEach(store.repo.tasks.filter { $0.desk == desk }) { t in
+            SheetHead(title: "The Desk is full", detail: "Move one to the Shelf to make room.")
+            ForEach(store.onDesk) { t in
                 Button { store.shelve(t.id) } label: {
-                    Row(title: t.name, sub: AttributedString("\(t.status.words.lowercased()) · \(t.age)")) { Dot(status: t.status) } trail: { EmptyView() }
+                    Row(title: t.name, sub: t.line(naming: store.repo.machines > 1)) { Dot(status: t.status) } trail: { EmptyView() }
                 }
                 .buttonStyle(.plain)
             }
-            SheetCancel { store.pickFull = nil; store.fullFor = nil }
+            SheetCancel { store.fullFor = nil }
             Spacer(minLength: 0)
         }
         .presentationDetents([.height(300)])
