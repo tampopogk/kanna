@@ -114,11 +114,13 @@ sequenceDiagram
 
 ## 4. The compile cache
 
+**Off since December 2026** ([fast builds §3](fast-builds.md#3-built)): with sccache 0.14 and cargo 1.99, the same crates compiled into a second build folder got 0 of 11 hits, so the cache cost a lookup and a write per crate and saved nothing. `KANNA_SCCACHE=1` turns it back on, as below.
+
 `.cargo/config.toml` sets `build.rustc-wrapper` to `scripts/rustc-wrapper.sh`, so every `cargo` run, scripted or not, goes through it:
 
 ```mermaid
 flowchart TD
-    A["rustc call"] --> B{"KANNA_SCCACHE=0, or<br/>no sccache on PATH?"}
+    A["rustc call"] --> B{"KANNA_SCCACHE not 1, or<br/>no sccache on PATH?"}
     B -->|yes| R["rustc"]
     B -->|no| C{"sccache already failed<br/>for this cargo (marker)?"}
     C -->|yes| R
@@ -131,7 +133,7 @@ flowchart TD
 - **Why not sccache alone:** it doesn't cache proc-macros or build scripts (dylibs and binaries), and on macOS each worktree's proc-macro dylib differs in its linker UUID and signature, so every crate that uses a proc-macro misses too. Measured, a second worktree hit 76% of what it sent and still spent 82s in cargo ([§7](#7-measured)); the seed is a clone.
 - **What it doesn't cache:** our own crates (incremental), binaries, proc-macros and build-script runs.
 - **Its own server and folder:** port 4227 (not the default 4226), `SCCACHE_DIR` the store's `sccache/`, `SCCACHE_CACHE_SIZE` 30G unless set. The server starts with the first compile and stops after 10 idle minutes.
-- **Degrades to plain `rustc`:** with sccache missing, `KANNA_SCCACHE=0`, or sccache unable to run (a sandbox that forbids its server's socket exits 2 before compiling). The marker (`$TMPDIR/kanna-sccache-off.PID`, per cargo process) keeps a failing sccache from being tried once per crate. Builds are as fast as before, never broken.
+- **Degrades to plain `rustc`:** with sccache missing, `KANNA_SCCACHE` not `1`, or sccache unable to run (a sandbox that forbids its server's socket exits 2 before compiling). The marker (`$TMPDIR/kanna-sccache-off.PID`, per cargo process) keeps a failing sccache from being tried once per crate. Builds are as fast as before, never broken.
 
 ## 5. Eviction
 

@@ -13,19 +13,23 @@ fn main() {
     }
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let checkout = manifest.join("../..").canonicalize().unwrap_or_else(|_| manifest.join("../.."));
-    let version = std::env::var("KANNA_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| tag_version(&checkout));
+    println!("cargo::rerun-if-env-changed=KANNA_COMMIT");
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let baked = channel != "dev" || set("KANNA_VERSION").is_some() || set("KANNA_COMMIT").is_some();
+    let version = if baked { set("KANNA_VERSION").unwrap_or_else(|| tag_version(&checkout)) } else { dev_version(&checkout) };
     if !valid_version(&version) {
         panic!("KANNA_VERSION is \"{version}\": use X.Y.Z or X.Y.Z-PRERELEASE");
     }
     let dot_git = checkout.join(".git");
-    println!("cargo::rerun-if-changed={}", dot_git.display());
+    if baked {
+        println!("cargo::rerun-if-changed={}", dot_git.display());
+    }
     let worktree = if dot_git.is_file() { checkout.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { String::new() };
     println!("cargo::rustc-env=KANNA_BUILD_CHANNEL={channel}");
     println!("cargo::rustc-env=KANNA_BUILD_VERSION={version}");
     println!("cargo::rustc-env=KANNA_BUILD_CHECKOUT={}", checkout.display());
     println!("cargo::rustc-env=KANNA_BUILD_WORKTREE={worktree}");
-    println!("cargo::rerun-if-env-changed=KANNA_COMMIT");
-    let commit = std::env::var("KANNA_COMMIT").ok().filter(|c| !c.is_empty()).or_else(|| head(&checkout)).unwrap_or_else(|| "unknown".into());
+    let commit = if baked { set("KANNA_COMMIT").or_else(|| head(&checkout)).unwrap_or_else(|| "unknown".into()) } else { String::new() };
     println!("cargo::rustc-env=KANNA_BUILD_COMMIT={commit}");
     let services = manifest.join("cloud.json");
     println!("cargo::rerun-if-changed={}", services.display());
@@ -54,7 +58,25 @@ fn tag_version(checkout: &std::path::Path) -> String {
             }
         }
     }
-    tags::dev_version(checkout).unwrap_or_else(|| panic!("no vX.Y.Z tag to read the version from in {}: run git fetch --tags, or set KANNA_VERSION", checkout.display()))
+    tags::dev_version(checkout).unwrap_or_else(|| no_tag(checkout))
+}
+
+fn dev_version(checkout: &std::path::Path) -> String {
+    let version = tags::dev_version(checkout).unwrap_or_else(|| no_tag(checkout));
+    if let Some(dir) = tags::git(checkout, &["rev-parse", "--absolute-git-dir"]) {
+        let stamp = PathBuf::from(dir).join(tags::DEV_VERSION_STAMP);
+        if std::fs::read_to_string(&stamp).ok().as_deref().map(str::trim) != Some(version.as_str()) {
+            let _ = std::fs::write(&stamp, format!("{version}\n"));
+        }
+        if stamp.is_file() {
+            println!("cargo::rerun-if-changed={}", stamp.display());
+        }
+    }
+    version
+}
+
+fn no_tag(checkout: &std::path::Path) -> ! {
+    panic!("no vX.Y.Z tag to read the version from in {}: run git fetch --tags, or set KANNA_VERSION", checkout.display())
 }
 
 fn head(checkout: &std::path::Path) -> Option<String> {

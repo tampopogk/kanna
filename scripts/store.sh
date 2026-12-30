@@ -99,10 +99,17 @@ kanna_store_prune() {
   [ -d "$store" ] || return 0
   refs="$(kanna_store_refs "$1")"
   grace="${KANNA_STORE_GRACE_MIN:-1440}"
+  seeds="$(cd "$store/cargo" 2>/dev/null && for family in $(ls | grep -v '\.' | sed 's/-[^-]*$//' | sort -u); do
+    newest="$(ls -dt "$family"-* | grep -v '\.' | head -1)"
+    [ -n "$(find "$newest" -maxdepth 0 -mmin "-${KANNA_SEED_GRACE_MIN:-43200}" 2>/dev/null)" ] && echo "$newest"
+  done)"
   for entry in "$store"/*/*; do
     [ -d "$entry" ] || continue
     base="$(basename "$entry")"
-    case "$(basename "$(dirname "$entry")")" in sccache) continue ;; esac
+    case "$(basename "$(dirname "$entry")")" in
+      sccache) continue ;;
+      cargo) printf '%s\n' "$seeds" | grep -qxF "$base" && continue ;;
+    esac
     case "$base" in
       *.lock) continue ;;
       *.tmp-*)
@@ -188,6 +195,54 @@ kanna_targets_ready() {
   kanna_evict "$1"
 }
 
+kanna_trim_build() {
+  [ -d "$1/deps" ] || return 0
+  python3 - "$1" "${KANNA_INCREMENTAL_DAYS:-7}" <<'TRIM' || true
+import os, shutil, sys, time
+
+folder, days = sys.argv[1], float(sys.argv[2])
+sets = {}
+with os.scandir(os.path.join(folder, "deps")) as entries:
+    for entry in entries:
+        parts = entry.name.split(".")
+        if len(parts) != 5 or parts[3:] != ["rcgu", "o"]:
+            continue
+        try:
+            at = entry.stat(follow_symlinks=False).st_mtime
+        except OSError:
+            continue
+        sets.setdefault(parts[0], {}).setdefault(parts[1], [at, []])
+        built = sets[parts[0]][parts[1]]
+        built[0] = max(built[0], at)
+        built[1].append(entry.path)
+freed = 0
+for built in sets.values():
+    newest = max(built, key=lambda name: built[name][0])
+    for name, (_, paths) in built.items():
+        if name == newest:
+            continue
+        for path in paths:
+            try:
+                os.unlink(path)
+                freed += 1
+            except OSError:
+                pass
+stale = 0
+incremental = os.path.join(folder, "incremental")
+if days > 0 and os.path.isdir(incremental):
+    with os.scandir(incremental) as entries:
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False) and time.time() - entry.stat(follow_symlinks=False).st_mtime > days * 86400:
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                    stale += 1
+            except OSError:
+                pass
+if freed or stale:
+    print(f"==> Trimmed {folder}: {freed} object files of earlier builds, {stale} incremental folders unused for {days:g} days", file=sys.stderr)
+TRIM
+}
+
 kanna_cargo_family() {
   kanna_store_key "$(rustc -vV)" "$2" "$(kanna_cargo_profile "$1")" | cut -c1-8
 }
@@ -215,6 +270,14 @@ kanna_cargo_seed_build() {
   echo "$folder" > "$out/seed"
 }
 
+kanna_cargo_seed_ensure() {
+  kanna_main_checkout "$1" >/dev/null || return 0
+  seed_triple="${2:-$(kanna_host_triple)}"
+  seed_key="$(kanna_cargo_family "$1" "$seed_triple")-$(kanna_cargo_inputs "$1" | shasum -a 256 | cut -c1-8)"
+  [ -d "$(kanna_store_root "$1")/cargo/$seed_key" ] || echo "==> Building the Rust dependencies' seed for this Cargo.lock ($seed_key), for the worktrees that start after it lands" >&2
+  kanna_store "$1" cargo "$seed_key" kanna_cargo_seed_build "$1" "$seed_triple" "$3" >/dev/null || return 0
+}
+
 kanna_cargo_seed() {
   kanna_main_checkout "$1" >/dev/null || return 0
   seed_triple="${2:-$(kanna_host_triple)}"
@@ -227,7 +290,7 @@ kanna_cargo_seed() {
   main="$(kanna_main_checkout "$1")" || main="$1"
   if [ -d "$store/cargo/$seed_key" ]; then
     entry="$(kanna_store "$1" cargo "$seed_key" kanna_cargo_seed_build "$1" "$seed_triple" "$3")" || return 0
-  elif [ "$(kanna_cargo_inputs "$1")" = "$(kanna_cargo_inputs "$main" head)" ]; then
+  elif [ "${KANNA_SEED_BUILD:-1}" != 0 ] && [ "$(kanna_cargo_inputs "$1")" = "$(kanna_cargo_inputs "$main" head)" ]; then
     echo "==> Building the Rust dependencies' seed for main's Cargo.lock ($seed_key)" >&2
     entry="$(kanna_store "$1" cargo "$seed_key" kanna_cargo_seed_build "$1" "$seed_triple" "$3")" || return 0
   else

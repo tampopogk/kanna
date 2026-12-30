@@ -15,8 +15,8 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-case "$channel" in production|staging|dev) export KANNA_CHANNEL="$channel" ;; *) usage ;; esac
-echo "==> Channel: $KANNA_CHANNEL"
+case "$channel" in production|staging) export KANNA_CHANNEL="$channel" ;; dev) unset KANNA_CHANNEL ;; *) usage ;; esac
+echo "==> Channel: $channel"
 . "$scripts/env.sh"
 . "$scripts/store.sh"
 kanna_targets "$repo_root" || exit 1
@@ -37,6 +37,8 @@ kanna_ghosttykit "$repo_root"
 echo "==> kanna, kanna-daemon, kanna-keeper, libkanna_ffi (cargo build --workspace --profile $cargo_profile into ${rust_dir#"$repo_root/"})"
 kanna_cargo_seed "$repo_root" "$triple" "$macos_target"
 kanna_cargo_stamp "$repo_root" "$macos_target" "$triple"
+kanna_dev_version "$repo_root"
+kanna_trim_build "$rust_dir"
 if [[ "$triple" == "$host" ]]; then
   cargo build --manifest-path "$repo_root/Cargo.toml" --workspace --profile "$cargo_profile"
 else
@@ -44,4 +46,4 @@ else
 fi
 
 echo "==> Swift app and ${arch_dir#"$repo_root/"}/Kanna.app (scripts/build-kanna-app.sh)"
-"$scripts/build-kanna-app.sh" "$KANNA_CHANNEL" --arch "$(kanna_triple_arch "$triple")"
+"$scripts/build-kanna-app.sh" "$channel" --arch "$(kanna_triple_arch "$triple")"

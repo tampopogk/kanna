@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::process::Command;
 
+pub const DEV_VERSION_STAMP: &str = "kanna-dev-version";
+
 pub fn git(checkout: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git").arg("-C").arg(checkout).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())

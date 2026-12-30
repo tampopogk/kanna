@@ -30,7 +30,20 @@ pub const VERSION: &str = env!("KANNA_BUILD_VERSION");
 
 pub const PROTOCOL: u32 = 7;
 
-pub const COMMIT: &str = env!("KANNA_BUILD_COMMIT");
+pub fn commit() -> &'static str {
+    static READ: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let baked = env!("KANNA_BUILD_COMMIT");
+    if !baked.is_empty() {
+        return baked;
+    }
+    READ.get_or_init(|| head(Path::new(env!("KANNA_BUILD_CHECKOUT"))).unwrap_or_else(|| "unknown".into()))
+}
+
+fn head(checkout: &Path) -> Option<String> {
+    let out = std::process::Command::new("git").arg("-C").arg(checkout).args(["rev-parse", "--short=12", "HEAD"]).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").stdin(std::process::Stdio::null()).output().ok()?;
+    let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !commit.is_empty()).then_some(commit)
+}
 
 pub const CLOUD: &str = env!("KANNA_BUILD_CLOUD");
 
@@ -216,7 +229,7 @@ impl Build {
             ("instance", self.default_instance()),
             ("folder", self.channel.folder().to_string()),
             ("version", VERSION.to_string()),
-            ("commit", COMMIT.to_string()),
+            ("commit", commit().to_string()),
         ]
         .iter()
         .map(|(key, value)| format!("{key}={value}\n"))

@@ -12,6 +12,10 @@ KANNA_ZIG_SHA256_aarch64_macos="b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9
 KANNA_ZIG_SHA256_x86_64_macos="4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98f25f95529c6"
 KANNA_ZIG_SHA256_aarch64_linux="9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8"
 KANNA_ZIG_SHA256_x86_64_linux="1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
+KANNA_NEXTEST_VERSION="0.9.154"
+KANNA_NEXTEST_SHA256_universal_apple_darwin="0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8"
+KANNA_NEXTEST_SHA256_x86_64_unknown_linux_gnu="4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31"
+KANNA_NEXTEST_SHA256_aarch64_unknown_linux_gnu="991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80"
 
 kanna_macos_target() {
   cargo_target="$(sed -n 's/^MACOSX_DEPLOYMENT_TARGET *= *{ *value *= *"\([0-9.]*\)".*/\1/p' "$1/.cargo/config.toml" 2>/dev/null)"
@@ -89,6 +93,13 @@ kanna_cargo_stamp() {
   mkdir -p "$cargo_dir" && echo "$2" > "$cargo_stamp"
 }
 
+kanna_dev_version() {
+  dev_stamp="$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)/kanna-dev-version"
+  [ -f "$dev_stamp" ] || return 0
+  dev_last="$(git -C "$1" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -1)"
+  [ -z "$dev_last" ] || [ "$(cat "$dev_stamp")" = "${dev_last#v}-dev" ] || rm -f "$dev_stamp"
+}
+
 kanna_zig_build() {
   arch="$2" os="$3"
   name="zig-$arch-$os-$KANNA_ZIG_VERSION"
@@ -115,6 +126,32 @@ kanna_zig() {
   case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) echo "no Zig download for $(uname -s)" >&2; return 1 ;; esac
   entry="$(kanna_store "$1" zig "$(kanna_store_key "$KANNA_ZIG_VERSION" "$arch" "$os")" kanna_zig_build "$arch" "$os")" || return 1
   echo "$entry/zig"
+}
+
+kanna_nextest_build() {
+  name="cargo-nextest-$KANNA_NEXTEST_VERSION-$2.tar.gz"
+  eval "sum=\${KANNA_NEXTEST_SHA256_$(echo "$2" | tr - _):-}"
+  [ -n "$sum" ] || { echo "no cargo-nextest download for $2" >&2; return 1; }
+  echo "Downloading cargo-nextest $KANNA_NEXTEST_VERSION"
+  mkdir -p "$1.download" "$1.unpacked" || return 1
+  curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$KANNA_NEXTEST_VERSION/$name" -o "$1.download/$name" &&
+    echo "$sum  $1.download/$name" | shasum -a 256 -c - >/dev/null &&
+    tar -xzf "$1.download/$name" -C "$1.unpacked" && [ -x "$1.unpacked/cargo-nextest" ] &&
+    mv "$1.unpacked" "$1"
+  status=$?
+  rm -rf "$1.download" "$1.unpacked"
+  [ "$status" = 0 ] || echo "cargo-nextest download failed or its checksum didn't match" >&2
+  return "$status"
+}
+
+kanna_nextest() {
+  case "$(uname -s)" in
+    Darwin) nextest_target=universal-apple-darwin ;;
+    Linux) nextest_target="$(uname -m)-unknown-linux-gnu" ;;
+    *) echo "no cargo-nextest download for $(uname -s)" >&2; return 1 ;;
+  esac
+  entry="$(kanna_store "$1" nextest "$(kanna_store_key "$KANNA_NEXTEST_VERSION" "$nextest_target")" kanna_nextest_build "$nextest_target")" || return 1
+  echo "$entry/cargo-nextest"
 }
 
 kanna_ghostty_source_build() {
@@ -318,18 +355,21 @@ kanna_clone() {
 kanna_borrow_swiftpm() {
   borrow_triple="${2:-$(kanna_host_triple)}"
   here="$(kanna_arch_dir "$1" "$borrow_triple")/kanna-build"
-  [ -e "$here" ] && return
+  into="$here"
+  [ -L "$into" ] && into="$(readlink "$into")"
+  [ -e "$into" ] && [ -n "$(ls -A "$into")" ] && return
   main="$(kanna_main_checkout "$1")" || return 0
   from="$main/target/kanna-build"
   [ -f "$from/workspace-state.json" ] && [ -d "$from/checkouts" ] && [ -d "$from/repositories" ] && [ -d "$from/artifacts" ] || return 0
-  mkdir -p "$here.borrowing"
-  if kanna_clone "$from/repositories" "$here.borrowing/repositories" && kanna_clone "$from/checkouts" "$here.borrowing/checkouts" &&
-     kanna_clone "$from/artifacts" "$here.borrowing/artifacts" &&
-     sed -e "s#$main/#$1/#g" -e "s#$1/target/kanna-build/#$here/#g" "$from/workspace-state.json" > "$here.borrowing/workspace-state.json"; then
-    mv "$here.borrowing" "$here"
+  mkdir -p "$into.borrowing"
+  if kanna_clone "$from/repositories" "$into.borrowing/repositories" && kanna_clone "$from/checkouts" "$into.borrowing/checkouts" &&
+     kanna_clone "$from/artifacts" "$into.borrowing/artifacts" &&
+     sed -e "s#$main/#$1/#g" -e "s#$1/target/kanna-build/#$here/#g" "$from/workspace-state.json" > "$into.borrowing/workspace-state.json" &&
+     { [ ! -d "$into" ] || rmdir "$into"; }; then
+    mv "$into.borrowing" "$into"
     echo "Borrowed $from's Swift packages"
   else
-    rm -rf "$here.borrowing"
+    rm -rf "$into.borrowing"
   fi
 }
 
