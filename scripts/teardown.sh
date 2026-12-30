@@ -30,9 +30,10 @@ if [ -d "$folder" ]; then
   rm -rf "$folder" || exit 1
 fi
 for pair in $(kanna_build_dirs); do
-  if [ -L "$worktree/${pair%%:*}" ] || [ -d "$worktree/${pair%%:*}" ]; then
-    echo "==> Removing $worktree/${pair%%:*}"
-    kanna_remove "$worktree/${pair%%:*}" || exit 1
+  entry="$(kanna_build_dir "$worktree" "$pair")" || continue
+  if [ -L "$entry" ] || [ -d "$entry" ]; then
+    echo "==> Removing $entry"
+    kanna_remove "$entry" || exit 1
   fi
 done
 if [ -L "$target" ]; then

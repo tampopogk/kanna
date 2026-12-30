@@ -115,7 +115,8 @@ strays() {
     done
   fi
   for pair in $(kanna_build_dirs); do
-    [[ -d "$1/${pair%%:*}" && ! -L "$1/${pair%%:*}" ]] && echo "$pair"
+    entry="$(kanna_build_dir "$1" "$pair")" || continue
+    [[ -d "$entry" && ! -L "$entry" ]] && echo "$pair"
   done
   return 0
 }
@@ -209,7 +210,7 @@ do_remove_ended() {
     [[ "$(task_state "$wt")" == ended ]] || continue
     [[ -e "$wt/target" || -L "$wt/target" || -n "$(strays "$wt")" ]] || continue
     if busy "$wt"; then say "Leaving ${wt#"$main/"}: its task has ended, but a build is running there"; continue; fi
-    here="$(kb "$wt/target" $(kanna_build_dirs | sed -e 's/:.*//' -e "s#^#$wt/#"))"
+    here="$(kb "$wt/target" $(for pair in $(kanna_build_dirs); do kanna_build_dir "$wt" "$pair"; done))"
     removed_kb=$((removed_kb + here))
     if [[ -n "$mounted" ]]; then
       gone="target/ and apps/kanna/.build ($(human "$here") on this disk) and $(away "$wt")"
@@ -218,8 +219,13 @@ do_remove_ended() {
     else
       if [[ -n "$dry" ]]; then say "Would remove the folders in ${wt#"$main/"}/target ($(human "$here")), keeping its links to the volume"; continue; fi
       say "Removing the folders in ${wt#"$main/"}/target, keeping its links to the volume"
-      find "$wt/target/" -mindepth 1 -maxdepth 1 ! -type l 2>/dev/null | while IFS= read -r entry; do kanna_remove "$entry"; done
-      for pair in $(kanna_build_dirs); do [[ -L "$wt/${pair%%:*}" ]] || kanna_remove "$wt/${pair%%:*}"; done
+      if [[ -d "$wt/target" && ! -L "$wt/target" ]]; then
+        find "$wt/target" -mindepth 1 -maxdepth 1 ! -type l 2>/dev/null | while IFS= read -r entry; do kanna_remove "$entry"; done
+      fi
+      for pair in $(kanna_build_dirs); do
+        entry="$(kanna_build_dir "$wt" "$pair")" || continue
+        [[ -L "$entry" ]] || kanna_remove "$entry"
+      done
     fi
   done <<<"$all"
   if [[ -n "$mounted" && -d "$main/target/_shared/sccache" ]] && ! ps -axo comm= 2>/dev/null | grep -q sccache; then

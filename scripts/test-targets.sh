@@ -87,7 +87,7 @@ grep -E "live +.kanna-worktrees/task-11111111" -q "$dir/said" || fail "report: d
 
 unplug || fail "unplug"
 wt2="$(worktree task-33333333)"
-printf '#!/bin/sh\necho "{\\"tasks\\": [{\\"task\\": \\"task-33333333\\"}], \\"shelf\\": [{\\"task\\": \\"task-11111111\\"}], \\"merging\\": []}"\n' >"$dir/kanna"
+printf '#!/bin/sh\necho "{\\"tasks\\": [{\\"task\\": \\"task-33333333\\"}], \\"shelf\\": [{\\"task\\": \\"task-11111111\\"}, {\\"task\\": \\"task-22222222\\"}], \\"merging\\": []}"\n' >"$dir/kanna"
 setup "$wt2" || fail "unplugged: setup exit $?"
 (cd "$wt2" && cargo build -q) 2>"$dir/cargo" || fail "unplugged: plain cargo: $(cat "$dir/cargo")"
 (. "$scripts/env.sh" && kanna_targets "$wt") 2>/dev/null
@@ -96,10 +96,17 @@ setup "$wt2" || fail "unplugged: setup exit $?"
 mkdir -p "$main/target/_shared/ghosttykit/k1" && echo kit >"$main/target/_shared/ghosttykit/k1/lib" && chmod -R a-w "$main/target/_shared/ghosttykit/k1"
 ln -s "$main/target/_shared/ghosttykit/k1" "$wt2/target/ghosttykit"
 [[ -f "$wt2/target/debug/libprobe.rlib" && ! -L "$wt2/target/debug" ]] || fail "unplugged: didn't build on this disk: $(ls -l "$wt2/target")"
+gone="$(worktree task-44444444)" && mkdir -p "$gone/target/debug" "$gone/target/Kanna.app" "$gone/apps/kanna/.build" && ln -s "$root/repo/task-44444444/tmp" "$gone/target/tmp"
+elsewhere="$(worktree task-55555555)" && mkdir -p "$dir/outside/debug" && echo keep >"$dir/outside/debug/out" && ln -s "$dir/outside" "$elsewhere/target"
+targets sweep || fail "unplugged sweep: exit $?: $(cat "$dir/said")"
+[[ ! -e "$gone/target/debug" && ! -e "$gone/target/Kanna.app" && ! -e "$gone/apps/kanna/.build" && -L "$gone/target/tmp" ]] || fail "unplugged sweep: didn't remove the ended task's folders, or removed its links: $(ls -la "$gone/target" "$gone/apps/kanna")"
+[[ -f "$dir/outside/debug/out" ]] || fail "unplugged sweep: followed a target/ link out of the worktree"
+[[ -d "$wt2/target/debug" && -d "$old/target/debug" ]] || fail "unplugged sweep: removed a live task's build, or task-22222222's"
 targets move || fail "unplugged: move exit $?"
 grep -q "isn't mounted" "$dir/said" || fail "unplugged: move didn't say the volume isn't mounted: $(cat "$dir/said")"
 [[ -d "$wt2/target/debug" && ! -L "$wt2/target/debug" ]] || fail "unplugged: move moved something"
 
+printf '#!/bin/sh\necho "{\\"tasks\\": [{\\"task\\": \\"task-33333333\\"}], \\"shelf\\": [{\\"task\\": \\"task-11111111\\"}, {\\"task\\": \\"task-44444444\\"}, {\\"task\\": \\"task-55555555\\"}], \\"merging\\": []}"\n' >"$dir/kanna"
 plug || fail "plug"
 targets move --dry-run || fail "dry run: exit $?"
 grep -q "Would move .kanna-worktrees/task-33333333/target/debug" "$dir/said" || fail "dry run: didn't list task-33333333's debug: $(cat "$dir/said")"
@@ -120,6 +127,10 @@ kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null; pids=()
 targets move || fail "move again: exit $?"
 [[ -z "$(real_dirs "$wt")" && -z "$(real_dirs "$wt2")" ]] || fail "move: left $(real_dirs "$wt") $(real_dirs "$wt2")"
 (cd "$wt" && cargo build -q) 2>"$dir/cargo" || fail "after the move: plain cargo: $(cat "$dir/cargo")"
+mkdir -p "$dir/swift-elsewhere" && rm -rf "$wt2/apps/kanna/.build" && ln -s "$dir/swift-elsewhere" "$wt2/apps/kanna/.build"
+(. "$scripts/env.sh" && kanna_targets "$wt2") 2>/dev/null
+[[ "$(readlink "$wt2/apps/kanna/.build")" == "$dir/swift-elsewhere" && -d "$dir/swift-elsewhere" ]] || fail "a .build link elsewhere: kanna_targets moved or relinked it"
+rm "$wt2/apps/kanna/.build"
 
 mkdir -p "$repo/task-22222222/debug" && echo away >"$repo/task-22222222/debug/out"
 targets sweep --dry-run || fail "sweep dry run: exit $?"
