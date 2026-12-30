@@ -11,7 +11,7 @@ use crate::Event;
 use kanna_mux::json::{json, num, string, Map, Value};
 use kanna_mux::{CoreHandle, KmuxError, Responder};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -30,6 +30,8 @@ const IDLE_LIMIT: f64 = 3600.0;
 const SETTLE: f64 = 3.0;
 
 const CODE_LINES: u64 = 200;
+
+const STREAM: u64 = 2;
 
 const PEER_WAIT: Duration = Duration::from_secs(3);
 
@@ -60,6 +62,15 @@ fn fields(value: Value) -> Map {
         Value::Object(map) => map,
         _ => Map::new(),
     }
+}
+
+fn one_desk(args: &Value) -> bool {
+    args.get("stream").and_then(Value::as_u64).is_some_and(|stream| stream >= STREAM)
+}
+
+fn before_one_desk(item: &mut Value, desk: &str) {
+    item["desk"] = if item["desk"] == true { json!(desk) } else { Value::Null };
+    item["unreachable"] = json!(item["awaySince"].is_number());
 }
 
 fn notify(notice: &Value) {
@@ -290,7 +301,7 @@ impl Phone {
         }
         let reachable: Vec<Value> = machines.iter().map(|m| json!({ "name": m["name"], "key": m["key"], "addrs": if m["key"] == me.as_str() { machine["addrs"].clone() } else { m["addrs"].clone() } })).collect();
         let log = self.caller.as_ref().and_then(Caller::log);
-        responder.reply(Ok(Map::from_iter([("name".to_string(), machine["name"].clone()), ("key".to_string(), machine["key"].clone()), ("addrs".to_string(), machine["addrs"].clone()), ("relay".to_string(), machine["relay"].clone()), ("relay_token".to_string(), json!(self.caller.as_ref().and_then(Caller::relay_token))), ("projects".to_string(), Value::Array(projects)), ("machines".to_string(), Value::Array(reachable)), ("log".to_string(), log.unwrap_or(Value::Null))])));
+        responder.reply(Ok(Map::from_iter([("stream".to_string(), json!(STREAM)), ("name".to_string(), machine["name"].clone()), ("key".to_string(), machine["key"].clone()), ("addrs".to_string(), machine["addrs"].clone()), ("relay".to_string(), machine["relay"].clone()), ("relay_token".to_string(), json!(self.caller.as_ref().and_then(Caller::relay_token))), ("projects".to_string(), Value::Array(projects)), ("machines".to_string(), Value::Array(reachable)), ("log".to_string(), log.unwrap_or(Value::Null))])));
     }
 
     fn here_machine(&self) -> Map {
@@ -646,7 +657,7 @@ impl Phone {
 
     fn here_shelf(&self, args: &Value) -> Result<Map, KmuxError> {
         let project = string(args, "project").ok_or_else(|| bad("say which project"))?;
-        Ok(Map::from_iter([("tasks".to_string(), Value::Array(self.tasks.shelf_here(project))), ("open".to_string(), json!(self.app.attached_here()))]))
+        Ok(Map::from_iter([("tasks".to_string(), Value::Array(self.tasks.shelf_here(project)))]))
     }
 
     fn ask(&self, host: Option<&str>, cmd: &str, args: Value, wait: Duration, then: impl FnOnce(Result<Value, KmuxError>) + 'static) {
@@ -703,27 +714,33 @@ impl Phone {
     }
 
     fn tasks_list(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let project = match self.path_of(args) {
-            Ok(_) => string(args, "repo").unwrap_or_default().to_string(),
+        let path = match self.path_of(args) {
+            Ok(path) => path,
             Err(error) => return responder.reply(Err(error)),
         };
-        let mine = self.machine();
-        let tasks = Rc::new(RefCell::new(self.tasks.shelf_here(&project)));
-        let desks = Rc::new(RefCell::new(cfg!(target_os = "macos").then(|| json!({ "machine": mine, "open": self.app.attached_here() })).into_iter().collect::<Vec<_>>()));
+        let project = string(args, "repo").unwrap_or_default().to_string();
+        let current = one_desk(args);
+        let live = Rc::new(RefCell::new(self.tasks.shelf_here(&project)));
         let now = Instant::now();
         let peers = self.peers();
+        let machines = peers.len() + 1;
         let left = Rc::new(std::cell::Cell::new(peers.len()));
         let answer = Rc::new(RefCell::new(Some(responder)));
         let this = Rc::downgrade(self);
         let finish = {
-            let (tasks, desks, project) = (tasks.clone(), desks.clone(), project.clone());
+            let (live, project) = (live.clone(), project.clone());
             Rc::new(move || {
                 let (Some(this), Some(responder)) = (this.upgrade(), answer.borrow_mut().take()) else { return };
-                let mut tasks = tasks.take();
-                let shown: HashSet<String> = tasks.iter().filter_map(|t| t["id"].as_str().map(String::from)).collect();
-                tasks.extend(this.tasks.shelf_records(&project, &shown));
+                let (mut tasks, limit) = this.tasks.one_desk(&path, live.take());
                 let (done, landed) = this.tasks.done_lately(&project);
-                responder.reply(Ok(Map::from_iter([("tasks".to_string(), Value::Array(tasks)), ("desks".to_string(), Value::Array(desks.take())), ("done".to_string(), Value::Array(done)), ("landed".to_string(), Value::Array(landed))])));
+                let mut reply = Map::from_iter([("machines".to_string(), json!(machines)), ("limit".to_string(), limit), ("done".to_string(), Value::Array(done)), ("landed".to_string(), Value::Array(landed))]);
+                if !current {
+                    let desk = this.machine();
+                    tasks.iter_mut().for_each(|item| before_one_desk(item, &desk));
+                    reply.insert("desks".to_string(), json!([{ "machine": desk, "open": this.app.attached_here() }]));
+                }
+                reply.insert("tasks".to_string(), Value::Array(tasks));
+                responder.reply(Ok(reply));
             })
         };
         if peers.is_empty() {
@@ -731,14 +748,11 @@ impl Phone {
         }
         for peer in peers {
             let name = peer["name"].as_str().unwrap_or_default().to_string();
-            let mac = peer["capabilities"]["os"] == "macos";
-            let (tasks, desks, left, finish) = (tasks.clone(), desks.clone(), left.clone(), finish.clone());
+            let (live, left, finish) = (live.clone(), left.clone(), finish.clone());
             let done = move |reply: Option<Value>| {
-                if let Some(reply) = &reply {
-                    tasks.borrow_mut().extend(reply["tasks"].as_array().cloned().unwrap_or_default());
-                }
-                if mac {
-                    desks.borrow_mut().push(json!({ "machine": name, "open": reply.is_some_and(|r| r["open"] == true) }));
+                for mut item in reply.and_then(|r| r["tasks"].as_array().cloned()).unwrap_or_default() {
+                    item["machine"] = json!(name);
+                    live.borrow_mut().push(item);
                 }
                 left.set(left.get() - 1);
                 if left.get() == 0 {
@@ -763,14 +777,24 @@ impl Phone {
 
     fn task_read(self: &Rc<Self>, args: &Value, responder: Responder) {
         let Some(task) = string(args, "task").map(String::from) else { return responder.reply(Err(bad("say which task"))) };
+        let (this, current) = (self.clone(), one_desk(args));
+        let shown = move |mut page: Map| {
+            if let Some(item) = page.get_mut("task") {
+                this.tasks.placed_item(item);
+                if !current {
+                    before_one_desk(item, &this.machine());
+                }
+            }
+            page
+        };
         match self.tasks.owner_of(&task) {
             None => responder.reply(Err(KmuxError::new("not_found", format!("no task {task}")))),
-            Some(None) => responder.reply(self.read_here(&task)),
+            Some(None) => responder.reply(self.read_here(&task).map(shown)),
             Some(Some(owner)) => {
                 let tasks = self.tasks.clone();
-                self.ask(Some(&owner), COMMAND, json!({ "request": "here.read", "task": task }), PEER_WAIT, move |reply| match reply {
-                    Ok(reply) => responder.reply(Ok(fields(reply))),
-                    Err(error) => responder.reply(tasks.task_record(&task).ok_or(error)),
+                self.ask(Some(&owner), COMMAND, json!({ "request": "here.read", "task": task }), PEER_WAIT, move |reply| {
+                    let page = reply.map(fields).or_else(|error| tasks.task_record(&task).ok_or(error));
+                    responder.reply(page.map(shown));
                 });
             }
         }
@@ -811,22 +835,9 @@ impl Phone {
     }
 
     fn task_pick(self: &Rc<Self>, args: &Value, responder: Responder) {
-        let (Some(task), Some(desk)) = (string(args, "task").map(String::from), string(args, "desk").map(String::from)) else { return responder.reply(Err(bad("say which task and which Desk"))) };
-        let Some(owner) = self.tasks.owner_of(&task) else { return responder.reply(Err(KmuxError::new("not_found", format!("no task {task}")))) };
-        let this = Rc::downgrade(self);
-        let room = string(args, "room").map(String::from);
-        let freed = room.clone();
-        let pick = move |responder: Responder| {
-            let Some(this) = this.upgrade() else { return };
-            let request = json!({ "action": "pick", "task": task, "desk": desk, "room": freed });
-            this.ask(owner.as_deref(), "tasks", request, ACT_WAIT, move |reply| responder.reply(reply.map(fields)));
-        };
-        let Some(room) = room.as_deref() else { return pick(responder) };
-        let Some(holder) = self.tasks.owner_of(room) else { return responder.reply(Err(KmuxError::new("not_found", format!("no task {room}")))) };
-        self.ask(holder.as_deref(), "tasks", json!({ "action": "shelve", "task": room }), ACT_WAIT, move |reply| match reply {
-            Ok(_) => pick(responder),
-            Err(error) => responder.reply(Err(error)),
-        });
+        let Some(task) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
+        let request = json!({ "action": "pick", "task": task, "room": args.get("room").cloned().unwrap_or(Value::Null), "by": PHONE });
+        self.ask(None, "tasks", request, ACT_WAIT, move |reply| responder.reply(reply.map(fields)));
     }
 
     fn status(&self, path: &str) -> (String, f64) {

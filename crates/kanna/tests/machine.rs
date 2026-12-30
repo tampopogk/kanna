@@ -370,7 +370,60 @@ fn a_request_for_a_view_goes_to_the_app_that_shows_the_workspace_on_this_machine
     assert_eq!(raised["ok"], true, "{raised}");
     assert_eq!(far.next(|m| m["cmd"] == "toast")["args"]["title"], "about the planner", "a toast about a workspace goes to the app showing it");
 
+    let repo = vm.dir.join("home/.kanna-v4/repos/local/notes");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(vm.dir.join("home/.kanna-v4/config.json"), r#"{"version": 1, "shelf": {"runners": 0}}"#).unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    let placed = |desk: bool| {
+        let made = vm.kanna_in(&repo, &["task", "new", "Shown", "go", "--agent", "/bin/cat", "--json"]).json()["task"]["id"].as_str().unwrap().to_string();
+        let started = vm.kanna_in(&repo, &["task", if desk { "pick" } else { "start" }, &made, "--json"]).json();
+        let pane = started["pane"].as_str().unwrap_or_else(|| panic!("{started}")).to_string();
+        let listed = ask(&vm, "list", json!({}));
+        let workspace = listed["panes"].as_array().unwrap().iter().find(|p| p["id"] == pane.as_str()).unwrap_or_else(|| panic!("{pane}: {listed}"))["workspace"].as_str().unwrap().to_string();
+        (pane, workspace)
+    };
+    let ((desk, desk_ws), (shelf, shelf_ws)) = (placed(true), placed(false));
+    let mut raise = |pane: &str, text: &str, link: &mut Link| {
+        let raised = ask(&vm, "toast", json!({ "title": text, "pane": pane }));
+        assert_eq!(raised["ok"], true, "{raised}");
+        assert_eq!(link.next(|m| m["cmd"] == "toast")["args"]["title"], text);
+    };
+    raise(&desk, "neither was used, so the machine's own", &mut here);
+    let mut say = |link: &mut Link, cmd: &str, args: Value| {
+        link.send(json!({ "cmd": cmd, "args": args }));
+        link.send(json!({ "id": 90, "cmd": "nothing" }));
+        link.next(|m| m["id"] == 90);
+    };
+    say(&mut here, "active", json!({ "ago": 60 }));
+    say(&mut far, "active", json!({ "ago": 5 }));
+    raise(&desk, "neither shows it, so the last used", &mut far);
+    raise(&shelf, "the same for a Shelf task", &mut far);
+    say(&mut here, "showing", json!({ "workspaces": [desk_ws, shelf_ws] }));
+    raise(&desk, "the one that shows it", &mut here);
+    say(&mut far, "showing", json!({ "workspaces": [desk_ws] }));
+    raise(&desk, "both show it, so the last used of them", &mut far);
+    raise(&shelf, "only one shows this one", &mut here);
+    say(&mut far, "showing", json!({ "workspaces": [] }));
+    let shot = shoot(&desk);
+    answer(&mut here, &desk);
+    assert_eq!(shot.join().unwrap()["ok"], true, "a screenshot goes the same way");
+    say(&mut far, "showing", json!({ "workspaces": [desk_ws] }));
+    say(&mut here, "showing", json!({ "workspaces": [] }));
+    raise(&desk, "only the other machine's app shows it", &mut far);
+    for action in ["activate", "park"] {
+        let relayed = asking(&vm, "desk", json!({ "action": action, "task": desk }));
+        let asked = here.next(|m| m["cmd"] == "desk");
+        assert_eq!((&asked["args"]["action"], &asked["args"]["task"]), (&json!(action), &json!(desk)), "{asked}");
+        here.send(json!({ "id": asked["id"], "ok": true, "task": desk, "desk": "d1" }));
+        assert_eq!(relayed.join().unwrap()["ok"], true, "{action} changes what the machine asked shows, whichever app shows the task");
+    }
+    say(&mut here, "active", json!({ "ago": 0 }));
+    raise(&viewed, "a planner's workspace stays its own app's", &mut far);
+
     drop(here);
+    wait_for("vm to see its own app go", || ask(&vm, "debug.app", json!({}))["error"]["code"] == "no_app");
+    raise(&desk, "the app that showed it is gone", &mut far);
+    assert_eq!(ask(&vm, "desk", json!({ "action": "park", "task": desk }))["error"]["code"], "no_app", "a park waits for vm's own app, and leaves the other machine's as it is");
     let shot = shoot(&viewed);
     answer(&mut far, &viewed);
     assert_eq!(shot.join().unwrap()["ok"], true, "with vm's own app gone, the app showing the workspace still answers");

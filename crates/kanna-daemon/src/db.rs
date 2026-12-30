@@ -1001,6 +1001,7 @@ impl Db {
         Err(rusqlite::Error::InvalidParameterName("every task ID tried was taken".into()))
     }
 
+    #[cfg(test)]
     pub fn put(&self, row: &Row, change: Option<&Change>) -> rusqlite::Result<()> {
         self.put_with(row, change, |_| Ok(()))
     }
@@ -1474,7 +1475,7 @@ impl Db {
     }
 
     pub fn agent_since(&self, task: &str) -> rusqlite::Result<Option<(Status, f64)>> {
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare_cached(
             "select what, at, json_extract(doc, '$.status') from task_events
              where task = ?1 and what in ('status', 'stopped', 'started') order by at desc, id desc",
         )?;
@@ -1577,6 +1578,8 @@ impl Db {
         for (table, column, verb) in [("tasks", "repo", "update"), ("messages", "repo", "update"), ("quiz_rounds", "repo", "update"), ("quiz_ready", "repo", "update"), ("quiz_map", "repo", "update or replace"), ("quiz_notes", "repo", "update or replace"), ("phone_chat", "repo", "update"), ("samples", "repo", "update or replace"), ("projects", "path", "update or replace"), ("planners", "path", "update or replace")] {
             count += tx.execute(&format!("{verb} {table} set {column} = {} where {}", moved(column), under(column)), [from, to])?;
         }
+        let (told, repo) = ("news:", "substr(key, 6)");
+        tx.execute(&format!("update or replace meta set key = '{told}' || {} where key like '{told}%' and {}", moved(repo), under(repo)), [from, to])?;
         let folder = "json_extract(doc, '$.folder')";
         count += tx.execute(&format!("update tasks set doc = json_set(doc, '$.folder', {}) where {}", moved(folder), under(folder)), [from, to])?;
         tx.execute(&format!("delete from never_import where {}", under("path")), [from])?;
@@ -1655,6 +1658,16 @@ impl Db {
 
     pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn.query_row("select value from meta where key = ?1", [key], |r| r.get(0)).optional()
+    }
+
+    pub fn metas(&self, prefix: &str) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut statement = self.conn.prepare("select key, value from meta where substr(key, 1, length(?1)) = ?1")?;
+        let rows = statement.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn drop_meta(&self, key: &str) -> rusqlite::Result<()> {
+        self.conn.execute("delete from meta where key = ?1", [key]).map(|_| ())
     }
 
     pub fn terminals(&self) -> rusqlite::Result<(Vec<TerminalRow>, TerminalCounters)> {

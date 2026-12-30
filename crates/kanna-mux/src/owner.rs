@@ -133,6 +133,10 @@ impl LayoutOwner {
         }
     }
 
+    pub fn planners(&self) -> Vec<String> {
+        self.model.workspaces().iter().filter(|ws| matches!(ws.place, Where::Planner(_))).map(|ws| ws.dock.pane.clone()).collect()
+    }
+
     pub fn saved_planners(&self) -> HashSet<String> {
         let workspaces = self.saved.as_ref().and_then(|saved| saved.get("workspaces")).and_then(Value::as_array).into_iter().flatten();
         workspaces.filter(|ws| matches!(Where::read(ws.get("where")), Some(Where::Planner(_)))).filter_map(|ws| ws.get("dock")?.get("pane")?.as_str().map(String::from)).collect()
@@ -743,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_is_claimed_by_an_app_held_on_the_shelf_and_claimed_again_across_a_relaunch() {
+    fn a_task_is_on_the_desk_held_on_the_shelf_and_on_the_desk_again_across_a_relaunch() {
         let dir = folder("claim");
         let file = StateFile::new(&dir.join("layout.json").to_string_lossy());
         let (mut owner, _) = LayoutOwner::open(Some(file.clone()), false);
@@ -753,18 +757,17 @@ mod tests {
         place(&mut owner, "p3", json!({ "from": "p1" }));
         let workspace = |owner: &LayoutOwner| owner.view()["workspaces"][0].clone();
         let before = workspace(&owner);
-        assert_eq!((before["id"].clone(), before["where"].clone(), owner.view()["windows"].clone()), (json!("ws-1"), json!({ "desk": "mac" }), json!([])), "a task's workspace is in no window");
+        assert_eq!((before["id"].clone(), before["where"].clone(), owner.view()["windows"].clone()), (json!("ws-1"), json!("desk"), json!([])), "a task's workspace is in no window");
         assert_eq!(before["tabs"].as_array().map(Vec::len), Some(2));
         let listed = command(&mut owner, "task", json!({ "action": "list" }));
-        assert_eq!((listed["tasks"][0]["id"].clone(), listed["tasks"][0]["where"].clone()), (json!("p1"), json!({ "desk": "mac" })), "{listed}");
-        assert_eq!(command(&mut owner, "task", json!({ "action": "list", "app": "ios" }))["tasks"], json!([]), "another app's Shelf is its own");
+        assert_eq!((listed["tasks"][0]["id"].clone(), listed["tasks"][0]["where"].clone()), (json!("p1"), json!("desk")), "{listed}");
 
         let held = command(&mut owner, "task", json!({ "action": "hold", "task": "p1" }));
-        assert_eq!((held["task"].clone(), held["was"].clone()), (json!("p1"), json!({ "desk": "mac" })), "{held}");
+        assert_eq!((held["task"].clone(), held["was"].clone()), (json!("p1"), json!("desk")), "{held}");
         assert_eq!(workspace(&owner)["where"], "shelf");
         assert_eq!(command(&mut owner, "task", json!({ "action": "list" }))["tasks"], json!([]));
-        assert_eq!(command(&mut owner, "task", json!({ "action": "claim", "task": "p1" }))["error"]["code"], "bad_request");
-        let claimed = command(&mut owner, "task", json!({ "action": "claim", "task": "ws-1", "app": "ios" }));
+        assert_eq!(command(&mut owner, "task", json!({ "action": "claim" }))["error"]["code"], "bad_request");
+        let claimed = command(&mut owner, "task", json!({ "action": "claim", "task": "ws-1" }));
         assert_eq!((claimed["task"].clone(), claimed["workspace"].clone(), claimed["was"].clone()), (json!("p1"), json!("ws-1"), json!("shelf")), "{claimed}");
         assert_eq!(owner.handle(&json!({ "call": "attach", "panes": table(&["p1", "p2", "p3"]) }))["placed"], json!([]));
         owner.save().unwrap();
@@ -772,7 +775,7 @@ mod tests {
         let (mut again, _) = LayoutOwner::open(Some(file), false);
         assert_eq!(again.handle(&json!({ "call": "attach", "panes": table(&["p1", "p2", "p3"]) }))["placed"], json!([]));
         let after = workspace(&again);
-        assert_eq!(after["where"], json!({ "desk": "ios" }));
+        assert_eq!(after["where"], json!("desk"));
         for field in ["dock", "tabs", "tab", "root", "focused"] {
             assert_eq!(after[field], before[field], "{field}");
         }
@@ -788,7 +791,7 @@ mod tests {
         place(&mut owner, "p2", json!({ "from": "p1" }));
         place(&mut owner, "p3", json!({ "from": "p2" }));
         let opened = serve_place(&mut owner, "p4", json!({ "workspace": "ws-1", "tab": true }));
-        assert_eq!((opened["window"].clone(), opened["workspace"].clone()), (Value::Null, json!({ "id": "ws-1", "where": { "desk": "mac" } })), "{opened}");
+        assert_eq!((opened["window"].clone(), opened["workspace"].clone()), (Value::Null, json!({ "id": "ws-1", "where": "desk" })), "{opened}");
         let workspace = |owner: &LayoutOwner| owner.view()["workspaces"][0].clone();
         assert_eq!(workspace(&owner)["panes"], json!(["p2", "p3", "p4", "p1"]));
         assert_eq!(command(&mut owner, "focus", json!({ "pane": "p3" }))["ok"], true);
@@ -838,7 +841,7 @@ mod tests {
         let (mut owner, _) = LayoutOwner::open(Some(file.clone()), false);
         owner.handle(&json!({ "call": "attach", "panes": [] }));
         let reply = owner.handle(&json!({ "call": "serve", "request": { "op": "place", "pane": { "id": "p1", "name": "agent", "type": "term" }, "at": { "dock": "left" } } }));
-        assert_eq!(reply, json!({ "ok": true, "window": null, "tab": null, "dock": "left", "workspace": { "id": "ws-1", "where": { "desk": "mac" } } }));
+        assert_eq!(reply, json!({ "ok": true, "window": null, "tab": null, "dock": "left", "workspace": { "id": "ws-1", "where": "desk" } }));
         let workspace = |owner: &LayoutOwner| owner.view()["workspaces"][0].clone();
         assert_eq!((workspace(&owner)["title"].clone(), workspace(&owner)["tabs"].clone(), workspace(&owner)["root"].clone()), (json!("agent"), json!([]), Value::Null));
         assert_eq!(command(&mut owner, "zoom", json!({ "pane": "p1" }))["zoomed"], true);
@@ -897,9 +900,10 @@ mod tests {
         assert_eq!(owner.view()["workspaces"][0]["parkedAt"], Value::Null);
         assert_eq!(command(&mut owner, "task", json!({ "action": "list" }))["tasks"], json!([]), "a planner isn't a task");
         assert_eq!(command(&mut owner, "task", json!({ "action": "hold", "task": "p1" }))["error"]["code"], "not_found");
-        assert_eq!(command(&mut owner, "task", json!({ "action": "claim", "task": "ws-1", "app": "mac" }))["error"]["code"], "not_found");
+        assert_eq!(command(&mut owner, "task", json!({ "action": "claim", "task": "ws-1" }))["error"]["code"], "not_found");
         assert_eq!(command(&mut owner, "task", json!({ "action": "planner", "task": "ws-1", "app": "daemon" }))["was"], json!({ "planner": "mac" }));
         assert_eq!(owner.view()["workspaces"][0]["where"], json!({ "planner": "daemon" }));
+        assert_eq!(owner.planners(), ["p1"], "the planners' panes, without the tasks'");
         assert_eq!(command(&mut owner, "task", json!({ "action": "planner", "task": "ws-1", "app": "mac" }))["was"], json!({ "planner": "daemon" }));
         assert_eq!(command(&mut owner, "move", json!({ "pane": "p1", "dock": "right" }))["error"]["code"], "not_a_task");
 
@@ -963,7 +967,7 @@ mod tests {
 
         let window = |owner: &mut LayoutOwner, args: Value| command(owner, "window", args);
         let assigned = window(&mut owner, json!({ "action": "assign", "window": "win-2", "workspace": "p1" }));
-        assert_eq!((assigned["window"].clone(), assigned["workspace"].clone()), (json!("win-2"), json!({ "id": "ws-1", "where": { "desk": "mac" } })), "{assigned}");
+        assert_eq!((assigned["window"].clone(), assigned["workspace"].clone()), (json!("win-2"), json!({ "id": "ws-1", "where": "desk" })), "{assigned}");
         let freed = window(&mut owner, json!({ "action": "free", "window": "win-2" }));
         assert_eq!((freed["workspace"].clone(), freed["was"]["id"].clone()), (Value::Null, json!("ws-1")), "{freed}");
         assert_eq!(window(&mut owner, json!({ "action": "assign", "window": "win-3", "workspace": "ws-1" }))["error"]["code"], "lead");
@@ -997,7 +1001,7 @@ mod tests {
         let view = owner.view();
         assert_eq!(ids(&view), [json!("win-2")], "a Desk window is the app's now");
         let workspaces: Vec<(Value, Value, Value)> = view["workspaces"].as_array().unwrap().iter().map(|s| (s["id"].clone(), s["dock"]["pane"].clone(), s["where"].clone())).collect();
-        assert_eq!(workspaces, [(json!("ws-1"), json!("p1"), json!({ "desk": "mac" })), (json!("ws-2"), json!("p4"), json!({ "desk": "mac" })), (json!("ws-3"), json!("p6"), json!({ "planner": "mac" }))], "its lead is a planner");
+        assert_eq!(workspaces, [(json!("ws-1"), json!("p1"), json!("desk")), (json!("ws-2"), json!("p4"), json!("desk")), (json!("ws-3"), json!("p6"), json!({ "planner": "mac" }))], "its lead is a planner");
         assert_eq!((view["workspaces"][0]["focused"].clone(), view["workspaces"][2]["zoomed"].clone()), (json!("p2"), json!("p6")));
         owner.save().unwrap();
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1023,7 +1027,7 @@ mod tests {
         assert_eq!(problem, None);
         assert_eq!(owner.handle(&json!({ "call": "attach", "panes": table(&["p1", "p2", "p3", "p4"]) }))["placed"], json!([]));
         let saved = owner.export();
-        assert_eq!((saved["workspaces"][0]["id"].clone(), saved["workspaces"][0].get("task").cloned(), saved["workspaces"][0]["where"].clone(), saved["workspaces"][0]["windows"][0]["id"].clone()), (json!("ws-1"), None, json!({ "desk": "mac" }), json!("win-3")), "{saved}");
+        assert_eq!((saved["workspaces"][0]["id"].clone(), saved["workspaces"][0].get("task").cloned(), saved["workspaces"][0]["where"].clone(), saved["workspaces"][0]["windows"][0]["id"].clone()), (json!("ws-1"), None, json!("desk"), json!("win-3")), "{saved}");
         assert_eq!((saved["workspaces"][1]["where"].clone(), saved["counters"]["workspace"].clone()), (json!({ "planner": "mac" }), json!(2)));
         assert_eq!(owner.view()["windows"][0]["workspace"], "ws-1", "its window follows");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1047,7 +1051,7 @@ mod tests {
         assert_eq!(owner.handle(&json!({ "call": "attach", "panes": table(&["p1", "p2", "p3"]) }))["placed"], json!([]));
         let saved = owner.export();
         let places: Vec<(Value, Value)> = saved["workspaces"].as_array().unwrap().iter().map(|s| (s["where"].clone(), s.get("leftAt").cloned().unwrap_or(Value::Null))).collect();
-        assert_eq!(places, [(json!({ "desk": "ios" }), json!(100)), (json!("shelf"), Value::Null), (json!({ "planner": "mac" }), Value::Null)]);
+        assert_eq!(places, [(json!("desk"), json!(100)), (json!("shelf"), Value::Null), (json!({ "planner": "mac" }), Value::Null)]);
         assert_eq!(saved["version"], json!(4));
         let _ = std::fs::remove_dir_all(&dir);
     }

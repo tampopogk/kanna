@@ -22,11 +22,11 @@ task_shelf() {
   in_repo task list | placed | grep -qE '^'"$(sid 1)"' +Fix it +Desk' || { in_repo task list; return 1; }
   check wait_for 5 is "Fix it" status idle || { echo "task_shelf line $LINENO"; return 1; }
   KANNA_TERMINAL=term-1 kanna task send planner "done" >/dev/null || { echo "task_shelf line $LINENO"; return 1; }
-  in_repo task list | placed | grep -qE '^'"$(sid 1)"' +Fix it +Desk +replied ' || { echo "task_shelf: a message waiting for the planner isn't replied"; in_repo task list; return 1; }
+  in_repo task list | placed | grep -qE '^'"$(sid 1)"' +Fix it +Desk +replied( |$)' || { echo "task_shelf: a message waiting for the planner isn't replied"; in_repo task list; return 1; }
   git -C "$wt" -c user.email=e@e -c user.name=e commit -q --allow-empty -m work || { echo "task_shelf line $LINENO"; return 1; }
-  in_repo task list | placed | grep -qE '^'"$(sid 1)"' +Fix it +Desk +replied ' || { echo "task_shelf: an unmerged task reads as merged"; in_repo task list; return 1; }
+  in_repo task list | placed | grep -qE '^'"$(sid 1)"' +Fix it +Desk +replied( |$)' || { echo "task_shelf: an unmerged task reads as merged"; in_repo task list; return 1; }
   git -C "$repo" -c user.email=e@e -c user.name=e merge -q --no-ff -m merged "${wt##*/}" || { echo "task_shelf line $LINENO"; return 1; }
-  in_repo task list | placed | grep -qE '^'"$(sid 1)"' +Fix it +Desk +merged ' || { echo "task_shelf: a task merged into main isn't merged"; in_repo task list; return 1; }
+  in_repo task list | placed | grep -qE '^'"$(sid 1)"' +Fix it +Desk +merged( |$)' || { echo "task_shelf: a task merged into main isn't merged"; in_repo task list; return 1; }
   in_repo --json task list | grep -q '"merged":true' || { echo "task_shelf: --json doesn't say merged"; return 1; }
   expected="named $(sid 1) \"Fixed\""; says kanna task name term-1 Fixed || { echo "task_shelf line $LINENO"; return 1; }
   for n in 3 4 5; do in_repo task new "More $n" --agent "$agent" >/dev/null || return 1; done
@@ -172,7 +172,7 @@ move_to_shelf() {
   touch "$wt/work-in-progress"
   (cd "$repo" && kanna task new "Newer" "hello there" --agent "$agent") >/dev/null || { echo "move_to_shelf line $LINENO"; return 1; }
   local pid; pid="$(pane Later pid)"
-  expected="moved term-1 to the Shelf as $(sid 1), still running: \`kanna task pick $(sid 1)\` brings it back"; says kanna task shelve Later || { echo "move_to_shelf line $LINENO"; return 1; }
+  expected="moved $(sid 1) to the Shelf, still running: \`kanna task pick $(sid 1)\` brings it back"; says kanna task shelve Later || { echo "move_to_shelf line $LINENO"; return 1; }
   check test "$(ws $(tid 1) where)" == shelf || { echo "move_to_shelf: $(sid 1)'s workspace isn't on the Shelf"; state; return 1; }
   check test "$(pane Later pid)" == "$pid" || { echo "move_to_shelf: the deferred agent stopped"; kanna workspace list --all; return 1; }
   (cd "$repo" && kanna task list) | placed | grep -qE '^'"$(sid 1)"' +Later +Shelf' || { (cd "$repo" && kanna task list); return 1; }
@@ -185,13 +185,13 @@ move_to_shelf() {
   check test -f "$wt/work-in-progress" || { echo "move_to_shelf line $LINENO"; return 1; }
   started="$(kanna task pick $(tid 1))" || { echo "move_to_shelf line $LINENO"; return 1; }
   [[ "$started" == "moved $(sid 1) to the Desk: term-1 in ${wt/#$HOME/\~} ("* ]] || { echo "move_to_shelf: it didn't come back as it was: $started"; return 1; }
-  check test "$(ws $(tid 1) where)" == '{"desk": "mac"}' || { echo "move_to_shelf line $LINENO"; return 1; }
+  check test "$(ws $(tid 1) where)" == desk || { echo "move_to_shelf line $LINENO"; return 1; }
   check test "$(pane Later pid)" == "$pid" || { echo "move_to_shelf: the agent was started again"; kanna workspace list --all; return 1; }
   check test "$(ls "$repo/.kanna-worktrees" | wc -l | tr -d ' ')" == 1 || { echo "move_to_shelf line $LINENO"; return 1; }
   kanna open --name mine --window new >/dev/null || { echo "move_to_shelf line $LINENO"; return 1; }
   local refused; refused="$(kanna task shelve mine 2>&1)" && { echo "move_to_shelf: a pane that isn't a task was shelved: $refused"; return 1; }
-  [[ "$refused" == *'no running task "mine"'* ]] || { echo "move_to_shelf: shelving a pane that isn't a task should say why: $refused"; return 1; }
-  [[ "$(kanna task shelve nothing 2>&1)" == *'no running task "nothing"'* ]] || { echo "move_to_shelf line $LINENO"; return 1; }
+  [[ "$refused" == *'no task "mine"'* ]] || { echo "move_to_shelf: shelving a pane that isn't a task should say why: $refused"; return 1; }
+  [[ "$(kanna task shelve nothing 2>&1)" == *'no task "nothing"'* ]] || { echo "move_to_shelf line $LINENO"; return 1; }
 }
 
 scenario drag_to_shelf M4
@@ -205,7 +205,7 @@ drag_to_shelf() {
   kanna task activate first >/dev/null && kanna task park first >/dev/null || return 1
   check wait_for 5 eval '[[ "$(desk page)" == True && "$(desk active)" == "$front" && "$(desk tasks.1.task)" == "$back" ]]' || { echo "drag_to_shelf: the Desk view doesn't show both tasks"; raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}'; return 1; }
   drag_row "$back" desk || { echo "drag_to_shelf: the drag onto the Desk didn't run"; return 1; }
-  check test "$(ws $(tid 2) where)" == '{"desk": "mac"}' || { echo "drag_to_shelf: a drag dropped on the Desk moved the task"; state; return 1; }
+  check test "$(ws $(tid 2) where)" == desk || { echo "drag_to_shelf: a drag dropped on the Desk moved the task"; state; return 1; }
   check test "$(desk active)" == "$front" || { echo "drag_to_shelf: a drag dropped on the Desk made the task active"; return 1; }
   drag_row "$back" shelf || { echo "drag_to_shelf: the drag onto the Shelf didn't run"; return 1; }
   check wait_for 5 eval '[[ "$(ws $(tid 2) where)" == shelf ]]' || { echo "drag_to_shelf: the dragged task isn't on the Shelf"; state; return 1; }
@@ -270,7 +270,7 @@ shelf_and_back() {
   local pulled; pulled="$(kanna task activate Later)" && [[ "$pulled" =~ " active on "(d[0-9]+)$ ]] || { echo "shelf_and_back line $LINENO: $pulled"; return 1; }
   w="${BASH_REMATCH[1]}"
   check wait_for 10 eval '[[ "$(desk window.dock.pane)" == "$(pane Later id)" ]]' || { raw '{"id":1,"cmd":"debug.desk","args":{"window":"'"$w"'"}}'; return 1; }
-  check test "$(ws $(tid 1) where)" == '{"desk": "mac"}' || { echo "shelf_and_back: $(sid 1)'s workspace isn't on the app's Shelf"; state; return 1; }
+  check test "$(ws $(tid 1) where)" == desk || { echo "shelf_and_back: $(sid 1)'s workspace isn't on the app's Shelf"; state; return 1; }
   check wait_for 5 shows Later "mock-agent" || { echo "shelf_and_back line $LINENO"; return 1; }
   local task pid; task="$(pane Later id)" pid="$(pane Later pid)"
   KANNA_TERMINAL="$task" kanna open --name side --cmd 'echo SIDE-READY; exec cat' >/dev/null || { echo "shelf_and_back line $LINENO"; return 1; }
@@ -545,7 +545,7 @@ while time.monotonic() - start < 10:
             listed = "no answer"
         place, row = "", []
         for line in listed.splitlines():
-            place = line.strip() if line.strip() in ("Desk", "Shelf") else place
+            place = line.split()[0] if line.split()[:1] in (["Desk"], ["Shelf"]) else place
             row += [place + "  " + line] if "Line tables" in line else []
         print(took, round((time.monotonic() - asked) * 1000), *(row or [listed])); sys.exit(0)
     time.sleep(0.005)
@@ -1013,7 +1013,7 @@ for t in tasks: print(t["id"], ("asking" if t.get("asked") else "running") if t.
   kanna send-key "$asks" return >/dev/null || { echo "shelf_runners line $LINENO"; return 1; }
   sleep 6
   check is "$asks" state running || { echo "shelf_runners: a task on the Desk was stopped"; return 1; }
-  [[ "$(kanna task shelve "$asks")" == *"to the Shelf as $(sid 2)"* ]] || { echo "shelf_runners: the resumed task didn't move back to the Shelf"; return 1; }
+  [[ "$(kanna task shelve "$asks")" == "moved $(sid 2) to the Shelf"* ]] || { echo "shelf_runners: the resumed task didn't move back to the Shelf"; return 1; }
   check wait_for 15 eval '[[ "$(of $(tid 2) 2)" == stopped:finished ]]' || { echo "shelf_runners: a task moved to the Shelf idle didn't stop"; shelf; return 1; }
   runners 0
   in_repo task new "Seven" "work 1" --agent "$fake/codex" >/dev/null || { echo "shelf_runners line $LINENO"; return 1; }

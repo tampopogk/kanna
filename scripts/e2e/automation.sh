@@ -834,7 +834,7 @@ w = [w for w in json.load(sys.stdin)["workers"] if (w.get("terminal") or "").end
 print(w[0]["terminal"] if w else "-")'; }
   check wait_for 60 eval '[[ "$(worker)" == term-*@vm ]]' || { echo "pipeline_remote: the stage didn't start in a worker terminal on vm"; kanna run show "$run"; tail -20 "$out/daemon.log" "$out/daemon-vm.log"; return 1; }
   local far; far="$(worker)"
-  check test "$(vmk task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print(len(r["tasks"]), len(r.get("shelf") or []))')" == "0 0" || { echo "pipeline_remote: the worker is a task on vm"; vmk task list --all --json; return 1; }
+  check test "$(vmk task list --all --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print(sum(t["here"] for t in r["tasks"] + r["shelf"]))')" == 0 || { echo "pipeline_remote: the worker is a task on vm"; vmk task list --all --json; return 1; }
   [[ "$(cd "$repo" && kanna task list)" == *"Far  "* ]] && check test "$(cd "$repo" && kanna task list --json | python3 -c 'import json, sys; r = json.load(sys.stdin); print(len(r["tasks"]) + len(r.get("shelf") or []))')" == 1 || { echo "pipeline_remote: not one row for the task"; (cd "$repo" && kanna task list); return 1; }
   (cd "$repo" && kanna task pick "$task") >/dev/null || { echo "pipeline_remote line $LINENO"; return 1; }
   local w opened; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "pipeline_remote line $LINENO: $opened"; return 1; }

@@ -11,21 +11,27 @@ struct DeskTask: Equatable {
     let detail: String
     var agent: String?
     var place: String?
-    var offline = false
+    var offline: String?
     var made = 0
     var stack: String?
     var task: String?
+    var machine: String?
+    var why: String?
+    var opens = true
 
     var identity: String { task ?? id }
 
     @MainActor private var rest: AgentRest { AgentRest(status: status, since: idleSince, now: Date().timeIntervalSince1970 + Self.skew) }
 
-    @MainActor var meta: String { offline ? "offline" : rest.short }
+    @MainActor var meta: String { offline != nil ? "offline" : rest.short }
 
-    @MainActor var sub: String {
-        let said = offline ? AgentRest(status: status, since: nil, now: 0).long.map { "last known: \($0)" } : rest.long
-        return [said, stack, detail.isEmpty ? nil : detail, offline ? "offline" : nil].compactMap { $0 }.joined(separator: " · ")
+    @MainActor var text: DeskRowText {
+        if let offline { return DeskText.away(offline, was: status, machine: machine) }
+        let stacked = stack != nil && ["stale", "conflicts", "untested", "ready"].contains(status)
+        return DeskText.row(state: stacked ? nil : status, idle: rest.lasted, machine: machine, why: why, stack: stack, agent: ShelfTask.program(agent), branch: detail)
     }
+
+    @MainActor var sub: String { text.text }
 
     @MainActor static var skew: Double = 0
 
@@ -37,11 +43,12 @@ struct DeskTask: Equatable {
 
     @MainActor
     static func dot(_ task: DeskTask, in rect: NSRect) {
-        guard task.offline else {
+        let still = ["stopped", "blocked"].contains(task.status)
+        guard task.offline != nil || still else {
             color(task.status).setFill()
             return NSBezierPath(ovalIn: rect).fill()
         }
-        NSColor.systemRed.setStroke()
+        (still && task.offline == nil ? NSColor.tertiaryLabelColor : .systemRed).setStroke()
         let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 0.75, dy: 0.75))
         ring.lineWidth = 1.5
         ring.stroke()
@@ -75,6 +82,9 @@ struct ShelfTask: Equatable {
     var running = false
     var failedEntry: String? = nil
     var holding: String? = nil
+    var machine: String? = nil
+    var offline: String? = nil
+    var state: String? = nil
 
     static func holding(_ entry: JSON, running: Bool, status: String?) -> String? {
         guard running else { return entry["stopped"]?.string == "yielded" ? "yielded its runner" : asked(entry) }
@@ -209,14 +219,14 @@ struct DeskPage: Equatable {
     var tasks: [DeskTask] = []
     var keys: [String: String] = [:]
     var shelf: [ShelfTask] = []
-    var running = 0
+    var tally = DeskCount(0, of: DeskPage.limit)
     var project = ""
     var cheer = ""
     var note = ""
 
     static let limit = 3
 
-    var full: Bool { running >= Self.limit }
+    var full: Bool { tally.full }
 }
 
 @MainActor
@@ -574,6 +584,8 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     }
 
     private(set) var groupTitles: [String] = []
+    private(set) var deskTally = ""
+    private(set) var deskOver = false
 
     var shelfLogs: [(task: String, center: NSPoint)] {
         rowViews.compactMap { $0 as? ShelfRow }.compactMap { row in row.logCenter.map { (row.task.id, $0) } }
@@ -737,8 +749,8 @@ final class DeskView: NSView, NSSearchFieldDelegate {
     }
 
     func shelveSelected() -> Bool {
-        guard let task = selectedTask, task.onDesk else { return false }
-        onShelve?(task.id)
+        guard let task = selectedTask, task.onDesk, let selection else { return false }
+        onShelve?(selection)
         return true
     }
 
@@ -862,7 +874,11 @@ final class DeskView: NSView, NSSearchFieldDelegate {
         line.frame.origin = NSPoint(x: left, y: y)
         y += line.frame.height + 22
         let deskTop = y
-        y = header("Desk", detail: page.project, count: "\(page.running) of \(DeskPage.limit) tasks", y: y, left: left, width: width).bottom
+        let head = header("Desk", detail: page.project, count: page.tally.text, y: y, left: left, width: width)
+        if page.tally.over { head.tally.textColor = .systemOrange }
+        deskOver = page.tally.over
+        deskTally = page.tally.text
+        y = head.bottom
         deskHead = NSRect(x: left, y: deskTop, width: width, height: y - deskTop)
         if page.tasks.isEmpty {
             let none = label("Nothing on the Desk.", color: .secondaryLabelColor)
@@ -891,11 +907,11 @@ final class DeskView: NSView, NSSearchFieldDelegate {
         let shelfTop = y
         let hits = page.shelf.filter { $0.matches(query) }
         let selection = self.selection
-        let head = header("Shelf", detail: nil, count: query.isEmpty ? "\(page.shelf.count) waiting" : "\(hits.count) of \(page.shelf.count)", y: y, left: left, width: width)
+        let shelfHeader = header("Shelf", detail: nil, count: query.isEmpty ? "\(page.shelf.count) waiting" : "\(hits.count) of \(page.shelf.count)", y: y, left: left, width: width)
         let widest = ["\(page.shelf.count) waiting", "\(page.shelf.count) of \(page.shelf.count)"].map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width }.max() ?? 0
-        (shelfHead, shelfTally) = (head.title, head.tally)
-        placeSearch(shown: !page.shelf.isEmpty, right: head.tally.frame.maxX - ceil(widest), middle: head.tally.frame.midY, left: left)
-        y = head.bottom
+        (shelfHead, shelfTally) = (shelfHeader.title, shelfHeader.tally)
+        placeSearch(shown: !page.shelf.isEmpty, right: shelfHeader.tally.frame.maxX - ceil(widest), middle: shelfHeader.tally.frame.midY, left: left)
+        y = shelfHeader.bottom
         if page.shelf.isEmpty {
             let none = label("Empty. Ask the planning agent for tasks.", color: .secondaryLabelColor)
             none.frame.origin = NSPoint(x: left, y: y + 4)
@@ -999,7 +1015,7 @@ final class DeskView: NSView, NSSearchFieldDelegate {
                 follow(event.locationInWindow)
                 let over = lifted?.over == true
                 land()
-                if over { onShelve?(row.task.id) }
+                if over { onShelve?(row.task.identity) }
                 return
             case .keyDown where event.keyCode == 53:
                 if moved { land() }
@@ -1246,6 +1262,11 @@ private final class ShelfRow: NSView {
 
     func refresh() {
         let small = NSFont.systemFont(ofSize: 12)
+        if let offline = task.offline {
+            let away = DeskText.away(offline, was: task.state, machine: task.machine)
+            sub.attributedStringValue = DeskRow.painted(away)
+            return
+        }
         let detail = NSMutableAttributedString(string: task.waits.isEmpty ? "" : "waits for " + task.waits.joined(separator: ", ") + " · ", attributes: [.font: small, .foregroundColor: NSColor.systemOrange])
         if let failed = task.failed {
             detail.append(NSAttributedString(string: "merge failed", attributes: [.font: small, .foregroundColor: NSColor.systemRed]))
@@ -1258,6 +1279,10 @@ private final class ShelfRow: NSView {
             let color: NSColor = stack.hasPrefix("ready") ? .systemGreen : stack.hasPrefix("merges") ? .secondaryLabelColor : .systemOrange
             detail.append(NSAttributedString(string: stack + " · ", attributes: [.font: small, .foregroundColor: color]))
         }
+        let word = task.waits.isEmpty && task.failed == nil && task.holding == nil && task.stack == nil ? (task.status ?? task.state).map(DeskText.word) : nil
+        if let word { detail.append(NSAttributedString(string: word + " · ", attributes: [.font: small, .foregroundColor: word == "needs you" ? NSColor.systemOrange : .secondaryLabelColor])) }
+        if let machine = DeskText.on(task.machine) { detail.append(NSAttributedString(string: machine + " · ", attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor])) }
+        if let branch = task.branch { detail.append(ShelfTask.marked(branch + " · ", query, font: small, color: .secondaryLabelColor)) }
         detail.append(ShelfTask.marked(task.message.map { $0 + " · " } ?? "", query, font: small, color: .secondaryLabelColor))
         detail.append(NSAttributedString(string: task.after, attributes: [.font: small, .foregroundColor: NSColor.secondaryLabelColor]))
         sub.attributedStringValue = detail
@@ -1265,11 +1290,11 @@ private final class ShelfRow: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = NSRect(x: 10.5, y: bounds.midY - 4, width: 8, height: 8)
-        if let dot = task.dot {
+        if task.offline == nil, let dot = task.dot {
             DeskTask.color(dot).setFill()
             return NSBezierPath(ovalIn: NSRect(x: 10, y: bounds.midY - 4, width: 8, height: 8)).fill()
         }
-        NSColor.tertiaryLabelColor.setStroke()
+        (task.offline == nil ? NSColor.tertiaryLabelColor : .systemRed).setStroke()
         let ring = NSBezierPath(ovalIn: rect)
         ring.lineWidth = 1.4
         if task.dashed { ring.setLineDash([2, 2], count: 2, phase: 0) }
@@ -1419,7 +1444,21 @@ private final class DeskRow: NSView {
     var goShown: Bool { !hints.go.isHidden }
     var highlit: Bool { layer?.backgroundColor != nil }
 
-    func refresh() { sub.stringValue = task.sub }
+    func refresh() { sub.attributedStringValue = Self.painted(task.text) }
+
+    static func painted(_ text: DeskRowText) -> NSAttributedString {
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingTail
+        let font = NSFont.systemFont(ofSize: 12)
+        let lead: NSColor = switch text.tone {
+        case .plain: .secondaryLabelColor
+        case .warn: .systemOrange
+        case .bad: .systemRed
+        }
+        let out = NSMutableAttributedString(string: text.text, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: cut])
+        out.addAttribute(.foregroundColor, value: lead, range: NSRange(location: 0, length: (text.lead as NSString).length))
+        return out
+    }
 
     private var hover = false
 

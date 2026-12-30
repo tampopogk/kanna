@@ -123,7 +123,7 @@ impl Tasks {
             .iter()
             .filter(|(pane, _)| self.holding.borrow().get(pane).is_some_and(|h| h.next <= now && !h.processes.is_empty()))
             .filter(|(pane, _)| self.turns.borrow().get(pane).is_some_and(Turn::waiting))
-            .filter(|(_, entry)| !self.picking.borrow().contains(&entry.id) && !self.waiting.borrow().iter().any(|m| m.recipient == entry.id))
+            .filter(|(_, entry)| !self.acting.borrow().contains_key(&entry.id) && !self.waiting.borrow().iter().any(|m| m.recipient == entry.id))
             .filter(|(_, entry)| self.contended.borrow().for_repo(&entry.repo))
             .cloned()
             .collect();

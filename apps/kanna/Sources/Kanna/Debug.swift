@@ -36,6 +36,7 @@ extension AppController {
         }
         commands["debug.type"] = { [weak self] args in
             guard let self else { return [:] }
+            used()
             if args["focused"]?.bool == true {
                 guard let text = args["text"]?.string, let window = keyWindow?["id"]?.string.flatMap({ controllers[$0]?.window }) else {
                     throw KannaError("bad_request", "debug.type needs text and a key window")
@@ -222,7 +223,7 @@ extension AppController {
                     "minimized": .bool(controller.window.isMiniaturized),
                     "windowZoomed": .bool(controller.window.isZoomed), "visible": .bool(controller.window.isVisible),
                     "header": controller.agentHeader.isHidden ? .null : .string(controller.agentHeader.text),
-                    "shelf": .array(controller.shelf.map { .string($0.id) }), "agents": .array(controller.shelf.map { $0.agent.map { .string($0) } ?? .null }), "running": .number(Double(controller.running)),
+                    "shelf": .array(controller.shelf.map { .string($0.id) }), "agents": .array(controller.shelf.map { $0.agent.map { .string($0) } ?? .null }), "running": .number(Double(controller.tally.count)), "tally": .string(controller.deskView.deskTally), "over": .bool(controller.deskView.deskOver),
                     "waiting": .string(controller.deskStrip.waitingText), "stripLayout": controller.deskStrip.geometry, "note": .string(controller.note), "noteShown": .bool(controller.deskView.noteShown), "cheer": .string(controller.cheer),
                     "lead": controller.leadShown.map { .string($0) } ?? .null, "pages": .array(controller.tabBar.pageItems.map { .string($0.title) }),
                     "buildsPage": .bool(!controller.buildsPage.isHidden), "builds": .array(controller.buildsPage.macs.map { mac in ["name": .string(mac.name), "summary": .string(mac.summary), "rows": .array(mac.rows.map { ["job": .string($0.job), "mark": .string($0.mark), "label": .string($0.label), "state": .string($0.state), "note": .string($0.note)] }), "recent": .array(mac.recent.map { ["job": .string($0.job), "label": .string($0.label), "state": .string($0.state)] })] }),
@@ -546,6 +547,7 @@ extension AppController {
 
     private func pressKey(_ args: JSON) throws -> [String: JSON] {
         guard let name = args["key"]?.string else { throw KannaError("bad_request", "debug.key needs a key") }
+        used()
         var window = keyWindow?["id"]?.string.flatMap { controllers[$0]?.window }
         if let reference = args["pane"]?.string {
             let view = try terminal(reference)

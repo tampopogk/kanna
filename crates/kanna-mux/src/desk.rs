@@ -66,7 +66,7 @@ impl Model {
     pub(crate) fn task(&mut self, args: &Value, panes: &Panes) -> Result<Map, KmuxError> {
         let string = |key: &str| args.get(key).and_then(Value::as_str);
         match string("action").unwrap_or("") {
-            "list" => Ok(self.task_list(string("app"), panes)),
+            "list" => Ok(self.task_list(panes)),
             "hold" => {
                 let reference = string("task").ok_or_else(|| bad_request("hold needs a task"))?;
                 let s = self.task_workspace(reference, panes)?;
@@ -81,12 +81,11 @@ impl Model {
             }
             "claim" => {
                 let reference = string("task").ok_or_else(|| bad_request("claim needs a task"))?;
-                let app = string("app").ok_or_else(|| bad_request("claim needs the app that has it out"))?;
                 let s = self.task_workspace(reference, panes)?;
                 let was = self.workspaces[s].place.to_json();
-                if self.workspaces[s].place != Where::Desk(app.into()) {
+                if self.workspaces[s].place != Where::Desk {
                     let mut ws = self.workspaces.remove(s);
-                    ws.place = Where::Desk(app.into());
+                    ws.place = Where::Desk;
                     ws.left_at = Some(now());
                     self.workspaces.insert(0, ws);
                 }
@@ -104,7 +103,7 @@ impl Model {
         }
     }
 
-    pub fn task_list(&self, app: Option<&str>, panes: &Panes) -> Map {
+    pub fn task_list(&self, panes: &Panes) -> Map {
         let entry = |ws: &Workspace| {
             Value::Object(reply([
                 ("id", ws.dock.pane.clone().into()),
@@ -116,7 +115,7 @@ impl Model {
                 ("tabs", num(ws.tabs.tabs.len() as f64)),
             ]))
         };
-        let out = |ws: &&Workspace| matches!(&ws.place, Where::Desk(by) if app.is_none_or(|app| app == by));
+        let out = |ws: &&Workspace| ws.place == Where::Desk;
         reply([("tasks", Value::Array(self.workspaces.iter().filter(out).map(entry).collect()))])
     }
 }

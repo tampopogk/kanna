@@ -385,7 +385,7 @@ v = w
 for k in sys.argv[2].split("."): v = v[int(k)] if k.isdigit() else v.get(k)
 print(json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else v)' "$1" "$2"
 }
-placed() { awk -F'  +' 'BEGIN { OFS = "  " } /^(Desk|Shelf)$/ { where = $1; next } NF > 1 { $2 = $2 OFS where; print }'; }
+placed() { awk -F'  +' 'BEGIN { OFS = "  " } /^(Desk( .* [0-9]+ of [0-9]+)?|Shelf)$/ { where = /^Desk/ ? "Desk" : "Shelf"; next } NF > 1 { $2 = $2 OFS where; print }'; }
 machine_runners() {
   local mine="$KANNA_AGENTS_HOME/.kanna-v4/config.json"
   sed -E 's/"shelf": \{"runners": [0-9]+\}/"shelf": {"runners": '"$1"'}/' "$mine" >"$mine.new" && mv "$mine.new" "$mine"

@@ -66,7 +66,7 @@ A repo has one planner machine for the phone. It holds the chat, the quiz and St
 | Working · 2m | A turn runs, and it's on the phone's message |
 | Working on something else · 14m | A turn runs with the phone's message still waiting: you're at the Mac, or it's a task's message |
 | Asks you | The last item is an unanswered `ask`, or its agent waits on a question dialog the phone can answer ([questions](mobile-questions.md)) |
-| Needs you at studio | It reports `blocked` for anything but a question dialog, with its [last words](mobile-shelf.md#3-last-words); the phone can't answer an approval |
+| Needs you at studio | It reports `blocked` for anything but a question dialog, with its [last words](mobile-shelf.md#last-words); the phone can't answer an approval |
 | Starting on studio | Windowless planner starting (§4) |
 | Not running | No planner runs on the machine: your next message starts one (§4) |
 
@@ -139,6 +139,6 @@ stateDiagram-v2
 
 - **Reading the planner's replies from its terminal or transcript:** the agent decides what's worth saying, which is how the user gets no noise. It's also what the user asked for.
 - **`kanna phone ask` blocking until the tap:** a phone may not answer for hours, and [nobody waits on an answer](agent-messaging.md#1-sending).
-- **A task answering the phone itself:** it answers in its own chat, and the phone reads its [last words](mobile-shelf.md#3-last-words).
+- **A task answering the phone itself:** it answers in its own chat, and the phone reads its [last words](mobile-shelf.md#last-words).
 - **Replicating the chat to every machine:** only the phone reads it, and the phone keeps its own copy.
 - **Carrying the conversation when the planner moves:** an agent's session stays on its machine. A handoff like [a task's](task-transfer.md#4-the-handoff) can come later if moving turns out to be common.

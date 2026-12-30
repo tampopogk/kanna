@@ -298,7 +298,7 @@ pub fn read(state: &Value, panes: &HashSet<String>) -> Result<SavedLayout, KmuxE
                 let id = string(item, "shows").unwrap_or(&dock.pane).to_string();
                 claim(&id)?;
                 let tabs = std::mem::take(&mut window.tabs);
-                let mut ws = read_workspace(&id, item, dock, tabs, Where::Desk(MAC_APP.into()));
+                let mut ws = read_workspace(&id, item, dock, tabs, Where::Desk);
                 ws.left_at.get_or_insert(0.0);
                 workspaces.push(ws);
             }
@@ -315,7 +315,7 @@ pub fn read(state: &Value, panes: &HashSet<String>) -> Result<SavedLayout, KmuxE
         let place = match Where::read(item.get("where")) {
             Some(place) => place,
             None if item.get("backlog").and_then(Value::as_bool) == Some(true) => Where::Shelf,
-            None => Where::Desk(MAC_APP.into()),
+            None => Where::Desk,
         };
         let ws_id = string(item, "workspace").unwrap_or(id);
         match reader.side(item, "dock", id, "docks")? {
@@ -331,7 +331,7 @@ pub fn read(state: &Value, panes: &HashSet<String>) -> Result<SavedLayout, KmuxE
     for item in state.get("workspaces").and_then(Value::as_array).into_iter().flatten() {
         let id = string(item, "id").filter(|id| item.is_object() && !id.is_empty()).ok_or_else(|| bad(&format!("workspace {}", quoted(item.get("id")))))?;
         let tabs = reader.tabs(item)?;
-        let place = Where::read(item.get("where")).unwrap_or_else(|| Where::Desk(MAC_APP.into()));
+        let place = Where::read(item.get("where")).unwrap_or_else(|| Where::Desk);
         let dock = reader.side(item, "dock", id, "docks")?;
         let gone = dock.is_none();
         match dock {

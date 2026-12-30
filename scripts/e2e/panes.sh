@@ -460,7 +460,7 @@ with open("big.min.js", "w") as f: f.write("x" * (5 << 20) + "\n")'
   printf 'fn a() {}\nfn b() {}\n' >a.rs
   dgit add . && dgit commit -qm store
   cd - >/dev/null
-  local lines; lines="$(wc -l <"$out/daemon.log")" app_lines; app_lines="$(wc -l <"$out/app.log")"
+  local lines app_lines; lines="$(wc -l <"$out/daemon.log")"; app_lines="$(wc -l <"$out/app.log")"
   bounded() { raw "{\"id\":1,\"cmd\":\"debug.diff\",\"args\":{\"pane\":\"bounded\"${2:-}}}" | field "$1"; }
   (cd "$repo" && kanna open --window new diff --merge-base main --name bounded >/dev/null) || return 1
   check wait_for 60 eval '[[ "$(bounded bound)" != None ]]' || { echo "no bounded view: bound $(bounded bound), error $(bounded error)"; return 1; }

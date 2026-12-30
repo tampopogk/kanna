@@ -506,24 +506,24 @@ extension AppController {
     func open(_ toast: Toast) {
         if toast.recordPath != nil { return openCrashRecord(toast) }
         let ws = toast.pane.flatMap(workspace(holding:))
-        if let ws, claimed(ws, as: "desk"), let task = ws["dock"]?["pane"]?.string {
+        if let ws, onDesk(ws), let task = ws["dock"]?["pane"]?.string {
             activateTask(task, into: frontDesk?.id)
             if let pane = toast.pane { layoutCommand("focus", ["pane": .string(pane)]) }
-        } else if let ws, claimed(ws, as: "planner"), let desk = physical.desks.first(where: { $0.planner == ws["id"]?.string }) {
+        } else if let ws, planned(ws), let desk = physical.desks.first(where: { $0.planner == ws["id"]?.string }) {
             show(window: desk.id)
             if let pane = toast.pane { layoutCommand("focus", ["pane": .string(pane)]) }
-        } else if let task = toast.task, ws == nil || ws?["where"]?.string == "shelf" {
+        } else if let task = toast.task, ws == nil || ws?["where"]?.string != nil {
             let desk = frontDesk?.id
-            request("tasks", ["action": "pick", "task": .string(task)]) { [weak self] reply in
+            request("tasks", ["action": "pick", "task": .string(MachineIDs.bare(task))], on: .some(nil)) { [weak self] reply in
                 guard let self else { return }
-                guard reply["ok"]?.bool == true, let pane = toast.pane ?? reply["pane"]?.string else {
+                guard reply["ok"]?.bool == true else {
                     if let desk, let controller = controllers[desk] {
                         controller.note = refusal(reply, otherwise: "it didn't start")
                         refresh()
                     }
                     return
                 }
-                toastShowing = (pane, desk)
+                toastShowing = (task, toast.pane, desk)
                 showToastPane()
             }
         } else if let pane = toast.pane {
@@ -532,9 +532,10 @@ extension AppController {
     }
 
     func showToastPane() {
-        guard let (pane, desk) = toastShowing, let ws = workspace(holding: pane), claimed(ws, as: "desk"), let task = ws["dock"]?["pane"]?.string else { return }
+        guard let (task, pane, desk) = toastShowing, let entry = deskEntry(of: task), let workspace = workspaceID(entry),
+              let dock = published["workspaces"]?.array?.first(where: { $0["id"]?.string == workspace })?["dock"]?["pane"]?.string else { return }
         toastShowing = nil
-        activateTask(task, into: desk)
-        layoutCommand("focus", ["pane": .string(pane)])
+        activateTask(dock, into: desk)
+        layoutCommand("focus", ["pane": .string(pane ?? dock)])
     }
 }

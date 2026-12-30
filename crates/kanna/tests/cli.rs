@@ -433,8 +433,8 @@ commands: accounts, agents, arrange, build, build.cancel, build.jobs, build.pool
     let notes = daemon.kanna_as("term-5", &["open", "--name", "notes", "--no-wait"]).ok();
     assert!(notes.starts_with(&format!("opened term-6 (notes) in ws-1 ({task}, on the Desk), tab-")), "{notes}");
     let listed = daemon.kanna_in(&repo, &["task", "list"]).ok();
-    assert_eq!(listed, format!("Desk\n{task}  agent  running  exec\n\nShelf\n(empty)"));
-    assert_eq!(daemon.kanna_in(&repo, &["task", "list", "AGE"]).ok(), format!("Desk\n{task}  agent  running  exec"));
+    assert_eq!(listed, format!("Desk · 1 of 3\n{task}  agent  running  exec\n\nShelf\n(empty)"));
+    assert_eq!(daemon.kanna_in(&repo, &["task", "list", "AGE"]).ok(), format!("Desk · 1 of 3\n{task}  agent  running  exec"));
     assert_eq!(daemon.kanna(&["task", "list", "--all"]).ok(), format!("Desk\n{task}  agent  running  exec  ~/.kanna-v4/repos/local/repo\n\nShelf\n(empty)"));
     assert_eq!(daemon.kanna(&["task", "list", "agent", "notes"]).ok(), "no task matches \"agent notes\"");
     assert_eq!(daemon.kanna(&["--json", "task", "list", "nothing"]).json()["tasks"], json!([]));
@@ -487,7 +487,7 @@ fn task_list_finds_a_task_by_its_id_pane_or_branch_and_says_when_one_is_done() {
     let only_first = |query: &[&str]| {
         let listed = kanna(&[&["task", "list"], query].concat()).ok();
         let row = listed.lines().nth(1).unwrap_or("");
-        assert!(listed.lines().count() == 2 && listed.starts_with("Desk\n") && row.starts_with(&short(&first)) && row.contains("Planner save prompt defaults to yes"), "kanna task list {query:?}:\n{listed}");
+        assert!(listed.lines().count() == 2 && listed.starts_with("Desk · 1 of 3\n") && row.starts_with(&short(&first)) && row.contains("Planner save prompt defaults to yes"), "kanna task list {query:?}:\n{listed}");
     };
     only_first(&[&first]);
     only_first(&[&short(&first)]);
@@ -593,7 +593,7 @@ fn send_key_presses_keys_as_the_program_expects_them_without_the_app() {
     daemon.kanna(&["open", "--window", "new", "--name", "bytes", "--cmd", BYTES]).ok();
     wait_for("the program", || daemon.kanna(&["read", "bytes"]).ok().contains("READY"));
     assert_eq!(daemon.kanna(&["send-key", "bytes", "up", "ctrl+c", "return", "shift+tab", "A", "esc"]).ok(), "");
-    assert!(daemon.kanna(&["read", "bytes"]).ok().contains("1b 4f 41 03 0d 1b 5b 5a 41 1b"), "{}", daemon.kanna(&["read", "bytes"]).ok());
+    wait_for("every key's bytes", || daemon.kanna(&["read", "bytes"]).ok().contains("1b 4f 41 03 0d 1b 5b 5a 41 1b"));
     daemon.kanna(&["send-key", "bytes", "cmd+c"]).fails(2, "cmd+c only means something to Kanna.app, not to the program in bytes (term-1)");
     daemon.kanna(&["send-key", "bytes", "up", "hello"]).fails(2, "\"hello\" isn't a key; to type text, use kanna send");
     daemon.kanna(&["send-key", "bytes", "hyper+a"]).fails(2, "hyper+a: modifiers are ctrl, alt and shift");
@@ -827,7 +827,9 @@ fn a_running_kanna_supports_every_command() {
 
 #[test]
 fn instances_are_folders_that_answer() {
-    let dir = scratch("instances");
+    let dir = std::path::PathBuf::from(format!("/tmp/ki{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("home")).unwrap();
     let support = if cfg!(target_os = "macos") { dir.join("home/Library/Application Support") } else { dir.join("home/.local/share") };
     let build = kanna_build::Build::current();
     let mine = build.channel.instance_folder(&build.default_instance());

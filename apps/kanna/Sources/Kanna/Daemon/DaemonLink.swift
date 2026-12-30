@@ -25,7 +25,7 @@ final class DaemonLink: TerminalLink {
     var onSnapshot: ((String) -> Void)?
     var onStatus: ((String, String?) -> Void)?
     var onFolder: ((String, String, JSON?) -> Void)?
-    var onShelf: (([JSON], [JSON]) -> Void)?
+    var onShelf: (([JSON], [JSON]?) -> Void)?
     var onDiff: ((String, JSON) -> Void)?
     var onDiffPiece: ((String, JSON) -> Void)?
     var onLog: ((String, JSON) -> Void)?
@@ -254,7 +254,7 @@ final class DaemonLink: TerminalLink {
         case "stats":
             if let repo = args["repo"]?.string { onStats?(repo) }
         case "tasks":
-            if case .array(let tasks)? = args["shelf"] { onShelf?(tasks, args["desk"]?.array ?? []) }
+            if case .array(let tasks)? = args["shelf"] { onShelf?(tasks, args["projects"]?.array) }
         case "toast":
             onToast?(args)
         case "quit":

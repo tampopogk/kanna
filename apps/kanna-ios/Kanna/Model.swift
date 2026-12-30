@@ -183,7 +183,7 @@ struct WorkItem: Identifiable {
     let id: String
     var name: String
     var status: Status
-    var desk: String?
+    var desk = false
     var machine: String?
     var agent = "claude"
     var asksInTerminal = false
@@ -192,7 +192,9 @@ struct WorkItem: Identifiable {
     var branch: String?
     var firstMessage: String?
     var thread: [Message] = []
-    var unreachable = false
+    var away = false
+    var starts = false
+    var why: String?
     var picking = false
     var queue: QueueSpot?
     var failed: String?
@@ -211,7 +213,8 @@ struct Repo: Identifiable {
     var lastLine = ""
     var chat: [ChatItem] = []
     var tasks: [WorkItem] = []
-    var desks: [Desk] = []
+    var machines = 1
+    var deskLimit = 3
     var done: [String] = []
     var landed: [String] = []
     var down = false

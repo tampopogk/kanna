@@ -21,6 +21,7 @@ mod ios_apps;
 mod tasks;
 mod db;
 mod exits;
+mod desk;
 mod desk_news;
 mod host;
 mod keeper;
@@ -78,6 +79,7 @@ mod terminals;
 mod traffic;
 mod transfer;
 mod toasts;
+mod viewers;
 mod wire;
 
 use app_link::{AppLink, Outbox, APP_ASK, APP_PREFIX, HELLO};
@@ -403,10 +405,7 @@ fn run() -> Result<(), String> {
     *tasks.agent_programs.borrow_mut() = agent_programs::Lookup::new(terminals.env());
     let planners = Rc::downgrade(&layout);
     *tasks.planners.borrow_mut() = Some(Box::new(move || {
-        let Some(layout) = planners.upgrade() else { return vec![] };
-        let view = layout.view();
-        let workspaces = view["workspaces"].as_array().cloned().unwrap_or_default();
-        workspaces.iter().filter(|w| w["where"].get("planner").is_some()).filter_map(|w| w["dock"]["pane"].as_str().map(String::from)).collect()
+        planners.upgrade().map_or(vec![], |layout| layout.planners())
     }));
     let planners = Rc::downgrade(&layout);
     *tasks.windowless.borrow_mut() = Some(Box::new(move || {
@@ -811,6 +810,7 @@ fn run() -> Result<(), String> {
     projects::on_found(Rc::new(move || {
         if let Some(tasks) = found_tasks.upgrade() {
             tasks.mark_changed();
+            tasks.projects_found();
         }
         if let Some(app) = found_app.upgrade() {
             app.project_found();

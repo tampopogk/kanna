@@ -150,18 +150,22 @@ impl Tasks {
     }
 
     pub(super) fn moving_to(&self, task: &str) -> Option<String> {
-        let saved = transfer::under_way(&self.db, OUT).into_iter().find(|t| t.task == task)?;
-        Some(saved.text("to").unwrap_or("another machine").to_string())
+        self.moving_out().remove(task)
+    }
+
+    pub(super) fn moving_out(&self) -> HashMap<String, String> {
+        transfer::under_way(&self.db, OUT).into_iter().rev().map(|t| (t.task.clone(), t.text("to").unwrap_or("another machine").to_string())).collect()
     }
 
     pub(super) fn move_task(self: &Rc<Self>, args: &Value, responder: Responder) {
         let Some(core) = self.core.upgrade() else { return responder.reply(Err(gone())) };
         let Some(reference) = string(args, "task") else { return responder.reply(Err(bad("say which task"))) };
         let Some(to) = string(args, "to").filter(|t| !t.is_empty()) else { return responder.reply(Err(bad("say which machine: kanna task move TASK MACHINE"))) };
-        let Some(entry) = self.entries.borrow().iter().find(|e| e.id == reference).cloned() else {
-            let on_desk = self.running.borrow().iter().any(|r| r.entry.id == reference);
+        let resting = |e: &Entry| e.id == reference && !self.on_desk(e);
+        let Some(entry) = self.entries.borrow().iter().find(|e| resting(e)).cloned() else {
+            let on_desk = self.is_open(reference);
             return responder.reply(Err(match on_desk {
-                true => KmuxError::new("on_desk", format!("{reference} is on a Desk: move it to the Shelf first (kanna task shelve {reference})")),
+                true => KmuxError::new("on_desk", format!("{reference} is on the Desk: move it to the Shelf first (kanna task shelve {reference})")),
                 false => not_found(reference),
             }));
         };
@@ -651,7 +655,7 @@ impl Tasks {
         let starting = Starting {
             opening: None,
             entry: Entry { folder: None, session: None, message: first, ..entry },
-            app: None,
+            desk: false,
             by: Some("daemon".into()),
             responder: Answer::Then(Box::new(move |result| {
                 if let Some(this) = this.upgrade() {

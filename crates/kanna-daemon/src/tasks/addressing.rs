@@ -188,7 +188,7 @@ impl Tasks {
     }
 
     fn is_on_desk(&self, id: &str) -> bool {
-        self.running.borrow().iter().any(|r| r.entry.id == id && r.place == Place::Desk)
+        self.open_tasks().iter().any(|e| e.id == id && self.on_desk(e))
     }
 
     pub(crate) fn addressed(&self, message: &Message) -> String {

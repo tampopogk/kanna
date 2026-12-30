@@ -82,7 +82,7 @@ impl Tasks {
         }
         let entries = self.entries.borrow();
         let (started, waiting) = entries.iter().partition::<Vec<&Entry>, _>(|e| e.folder.is_some());
-        let desk = self.running.borrow().len();
+        let desk = self.open_tasks().iter().filter(|e| self.on_desk(e)).count();
         let terminals = self.move_hooks.borrow().as_ref().map_or(0, |hooks| (hooks.terminals)());
         let plan = Map::from_iter([
             ("from".to_string(), json!(im::label(&self.state))),

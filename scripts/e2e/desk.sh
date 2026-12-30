@@ -570,7 +570,7 @@ desk_scrolls() {
   (cd "$repo" && kanna task new "The Shelf strip shows every parked task's time beside its name" "hello" --agent "$agent" && kanna task new "Long titles truncate before the times and the strip never overflows" "hello" --agent "$agent") >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
   kanna task pick $(tid 21) >/dev/null && kanna task pick $(tid 22) >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
   check wait_for 10 eval '[[ "$(desk running)" == 3 ]]' || { desk running; return 1; }
-  kanna task activate "Task 20" >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
+  kanna task activate $(tid 21) >/dev/null && kanna task activate $(tid 22) >/dev/null && kanna task activate "Task 20" >/dev/null || { echo "desk_scrolls line $LINENO"; return 1; }
   check wait_for 10 eval '[[ "$(desk strip)" == True && "$(desk title)" == *" — Task 20" ]]' || { desk stripLayout; return 1; }
   fits() { desk stripLayout "$1" | python3 -c 'import json, sys; g = json.load(sys.stdin); items = g["items"]
 last = g["hintRight"] if g["countLeft"] is None else g["countLeft"]
@@ -845,7 +845,7 @@ desk_zoom() {
   sleep 0.5; check shown_alone desk_zoom-task-zoomed tab || { echo "desk_zoom: the zoomed pane doesn't fill the window"; return 1; }
   key "cmd+."
   check wait_for 5 eval '[[ "$(dwin d1 dock)" == None ]]' || { echo "desk_zoom: ⌘. didn't park the task"; return 1; }
-  check test "$(ws $(tid 1) where):$(ws $(tid 1) tabs.0.title)" == "{\"desk\": \"mac\"}:log" || { echo "desk_zoom: $(sid 1)'s workspace isn't on the Shelf with its tabs"; state; return 1; }
+  check test "$(ws $(tid 1) where):$(ws $(tid 1) tabs.0.title)" == "desk:log" || { echo "desk_zoom: $(sid 1)'s workspace isn't on the Shelf with its tabs"; state; return 1; }
   check test "$(dwin d1 focused):$(dwin d1 zoomed)" == "$planner:None" || { echo "desk_zoom: the Shelf view came up zoomed"; kanna workspace list --all; return 1; }
   check test "$(desk page)" == True || { echo "desk_zoom: no full Shelf beside the planner"; return 1; }
   key cmd+shift+return
@@ -1155,10 +1155,17 @@ row_motion() {
   sleep 0.5
   n="$(new_task arriving)" || return 1
   check wait_for 5 eval '[[ "$(desk shelf)" == "[\"$n\"]" ]]' || { moved "the new task isn't on the Shelf"; return 1; }
-  raw "{\"id\":1,\"cmd\":\"debug.click\",\"args\":{\"shelf\":\"$n\",\"window\":\"d1\"}}" | grep -q '"ok":true' || { moved "the arriving row couldn't be clicked"; return 1; }
-  check test "$(desk motion.deskView.arrived)" == "[\"shelf/$n\"]" || { moved "the arrival wasn't the last update"; return 1; }
-  check test "$(desk motion.deskView.why)" == animated || { moved "one row arriving didn't animate"; return 1; }
-  check wait_for 5 eval '[[ "$(ws "$n" where)" == "{\"desk\": \"mac\"}" ]]' || { moved "clicking the row as it arrived didn't move it to the Desk"; state; return 1; }
+  local seen; seen="$(python3 -c 'import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect(sys.argv[1]); lines = s.makefile()
+def ask(cmd, **args):
+    s.sendall((json.dumps({"id": 1, "cmd": cmd, "args": {"window": "d1", **args}}) + "\n").encode())
+    return json.loads(lines.readline())
+motion = ask("debug.desk")["motion"]["deskView"]
+print(json.dumps({"motion": motion, "clicked": ask("debug.click", shelf=sys.argv[2]).get("ok")}))' "$KANNA_SOCKET" "$n")"
+  check test "$(echo "$seen" | field clicked)" == True || { moved "the arriving row couldn't be clicked: $seen"; return 1; }
+  check test "$(echo "$seen" | field motion.arrived)" == "[\"shelf/$n\"]" || { moved "the arrival wasn't the last update before the click: $seen"; return 1; }
+  check test "$(echo "$seen" | field motion.why)" == animated || { moved "one row arriving didn't animate: $seen"; return 1; }
+  check wait_for 5 eval '[[ "$(ws "$n" where)" == desk ]]' || { moved "clicking the row as it arrived didn't move it to the Desk"; state; return 1; }
   check wait_for 5 eval '[[ "$(desk tasks | count)" == 3 && "$(desk shelf)" == "[]" ]]' || { moved "the row didn't end on the Desk"; return 1; }
   check test "$(desk motion.deskView.why)" == animated || { moved "a row moving from the Shelf to the Desk didn't animate"; return 1; }
   m="$(pane arriving id)"

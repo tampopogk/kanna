@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One Desk</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1b1e24; --panel2: #22262d; --line: #2c313a; --text: #e6e8eb; --muted: #8b93a0;
+  --accent: #7aa2ff; --ok: #5fcf93; --warn: #f0b35a; --bad: #ef6b6b; --term: #16181c; --machine: #b48cff;
+  --page: #0d0e10; --shadow: 0 20px 50px rgba(0,0,0,.5);
+  --mono: "SF Mono", ui-monospace, Menlo, monospace; --sans: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --panel: #f4f5f7; --panel2: #eaecf0; --line: #d8dce2; --text: #1d2026; --muted: #6b7280;
+  --accent: #2f63d8; --ok: #1f9d5c; --warn: #b7791f; --bad: #cf3f3f; --term: #fbfbfc; --machine: #7c4dcc;
+  --page: #dfe2e7; --shadow: 0 20px 50px rgba(0,0,0,.18);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 13px/1.45 var(--sans); }
+main { padding: 20px; max-width: 1840px; margin: 0 auto; }
+body.picture main { padding: 14px; max-width: none; }
+body.picture .intro { display: none; }
+.intro h1 { font-size: 15px; margin: 0 0 4px; }
+.intro p { color: var(--muted); margin: 0 0 12px; max-width: 980px; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+button { font: 12px var(--sans); color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover, button.on { border-color: var(--accent); }
+.macs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.macs.single { grid-template-columns: 1fr; }
+.mac .label { display: flex; gap: 8px; color: var(--muted); font-size: 12px; padding: 0 2px 6px; }
+.mac .label b { color: var(--text); }
+.mac .label .cut { color: var(--bad); }
+.window { border-radius: 10px; overflow: hidden; border: 1px solid #000; box-shadow: var(--shadow); background: var(--bg); height: 640px; display: flex; flex-direction: column; }
+.bar { height: 36px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 12px; font-size: 12px; }
+.lights { display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: var(--line); }
+.content { flex: 1; display: flex; min-height: 0; }
+.agent { flex: 0 0 34%; min-width: 0; display: flex; flex-direction: column; }
+.head { flex: none; height: 34px; padding: 0 14px; display: flex; align-items: center; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.head .away { color: var(--bad); margin-left: 8px; }
+.term { flex: 1; background: var(--term); font: 12px/1.6 var(--mono); padding: 10px 12px; white-space: pre-wrap; overflow: hidden; }
+.term i { color: var(--machine); font-style: normal; } .term em { color: var(--warn); font-style: normal; } .term u { color: var(--muted); text-decoration: none; }
+.term.stale { opacity: .55; }
+.docs { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+.dtabs { height: 34px; flex: none; display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--muted); white-space: nowrap; overflow: hidden; }
+.dtabs span { cursor: pointer; } .dtabs .on { color: var(--text); }
+.list { flex: 1; overflow: auto; padding: 24px 28px; }
+.group { margin-bottom: 24px; }
+.gh { padding: 0 0 6px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; }
+.gh b { color: var(--text); } .gh .over { color: var(--warn); }
+.row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin: 0 -10px; border-radius: 8px; cursor: pointer; }
+.row:hover { background: var(--panel); }
+.row.active { background: color-mix(in srgb, var(--panel) 65%, transparent); }
+.row .t { flex: 1; min-width: 0; }
+.row .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.shelf .n { font-weight: 500; }
+.row .s { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .s .needs { color: var(--warn); } .row .s .away { color: var(--bad); }
+.row .go { color: var(--muted); white-space: nowrap; }
+.row.desk .go { display: none; } .row.desk:hover .go { display: flex; gap: 10px; }
+.row:hover .go:not(.off) { color: var(--accent); }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ok); }
+.dot.working { background: var(--accent); } .dot.needs { background: var(--warn); }
+.dot.stopped { background: transparent; border: 1.4px solid var(--muted); }
+.dot.away { background: transparent; border: 1.5px solid var(--bad); }
+.none { color: var(--muted); }
+.notebar { flex: none; margin: 0 28px 16px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); color: var(--warn); font-size: 12px; }
+.doc { flex: 1; padding: 22px 28px; overflow: hidden; } .doc h2 { margin: 0 0 6px; font-size: 20px; } .doc p { color: var(--muted); }
+.strip { height: 30px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); overflow: hidden; }
+.strip span.item { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; min-width: 0; overflow: hidden; }
+.strip .item:hover { background: var(--panel); color: var(--text); }
+.strip .hint { margin-left: auto; white-space: nowrap; padding: 3px 8px; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <div class="intro">
+    <h1>One Desk, two Macs</h1>
+    <p>The same project open on both Macs. The Desk and the Shelf are one list; which task is active is each Mac's own. Click a Desk row to make it active on that Mac only; move a task on either Mac and it moves on both. Cut the link, change the Desk on both, then join it again: for each task the later change wins, and nothing is thrown off a Desk that ends up over its size.</p>
+    <div class="controls">
+      <button data-do="link">Cut / join the link</button><button data-do="needs">A Studio task needs you</button><button data-do="reset">Reset</button><button data-do="theme">Light / dark</button>
+    </div>
+  </div>
+  <div class="macs" id="macs"></div>
+</main>
+<script>
+const SIZE = 3;
+const NAMES = { mbp: "gus-macbook-pro", studio: "jeremys-mac-studio" };
+const other = m => m === "mbp" ? "studio" : "mbp";
+const fixtures = () => [
+  { id: "kojo", name: "The merge pipeline says where a project merges", runs: "mbp", agent: "claude", status: "working", branch: "kojo-lands", tab: "kojo.md" },
+  { id: "ink", name: "Ink 2: drawing in the doc panes", runs: "studio", agent: "claude", status: "idle", branch: "ink-drawing", tab: "ink-markup.md" },
+  { id: "phone", name: "Phone pairing: stable ID, no accidental unpair", runs: "studio", agent: "codex", status: "working", branch: "phone-stable-id", tab: "mobile-link.md" },
+  { id: "tests", name: "Fix the flaky diff subscribe test", runs: "mbp", agent: "claude", status: "stopped", branch: "diff-subscribe", tab: "tests" },
+  { id: "stats", name: "Stats across machines", runs: "studio", agent: "claude", status: "stopped", branch: "stats-machines", tab: "stats.md" },
+  { id: "tabs", name: "Comments list is a column again", runs: "mbp", agent: "claude", status: "stopped", branch: "comments-column", tab: "comments-overlay.md" },
+];
+const START = { kojo: true, ink: true, phone: true, tests: false, stats: false, tabs: false };
+let tasks, clock, linked, macs, seen = {}, only = null;
+function reset() {
+  tasks = fixtures(); clock = 0; linked = true;
+  const places = () => Object.fromEntries(tasks.map(t => [t.id, { desk: START[t.id], at: 0, by: "mbp" }]));
+  macs = Object.fromEntries(Object.keys(NAMES).map(m => [m, { places: places(), active: null, view: "desk", note: "", left: [], news: [] }]));
+}
+const task = id => tasks.find(t => t.id === id);
+const esc = t => t.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const on = (m, desk) => tasks.filter(t => macs[m].places[t.id].desk === desk);
+const away = (m, t) => !linked && t.runs !== m;
+const words = { needs: "needs you" };
+
+function carry() {
+  if (!linked) return;
+  for (const t of tasks) {
+    const [a, b] = [macs.mbp.places[t.id], macs.studio.places[t.id]];
+    if (a.at === b.at && a.by === b.by) continue;
+    const later = a.at > b.at || (a.at === b.at && a.by > b.by) ? "mbp" : "studio";
+    const to = other(later), was = macs[to].places[t.id].desk;
+    macs[to].places[t.id] = { ...macs[later].places[t.id] };
+    if (was !== macs[to].places[t.id].desk) landed(to, t);
+  }
+  for (const t of tasks) if (macs[t.runs].places[t.id].desk && t.status === "stopped") t.status = "working";
+}
+const news = (m, t, desk) => macs[m].news.push(`task-${t.id} "${t.name}"${t.runs === m ? "" : ` (on ${NAMES[t.runs]})`} ${desk ? "moved to the Desk" : "moved to the Shelf"}`);
+function landed(m, t) {
+  const mac = macs[m], desk = mac.places[t.id].desk;
+  news(m, t, desk);
+  if (!desk && mac.active === t.id) {
+    mac.active = null; mac.view = "desk";
+    mac.note = `“${t.name}” was moved to the Shelf on ${NAMES[other(m)]}.`;
+  }
+}
+function place(m, id, desk) {
+  const mac = macs[m], t = task(id);
+  mac.note = "";
+  if (desk && on(m, true).length >= SIZE) mac.note = "The Desk is full: move a task to the Shelf first (drag it, or ⇧⌘⌫ on its row).";
+  else {
+    mac.places[id] = { desk, at: ++clock, by: m };
+    if (!desk && mac.active === id) { mac.active = null; mac.view = "desk"; }
+    if (desk && away(m, t) && t.status === "stopped") mac.note = `“${t.name}” starts when ${NAMES[t.runs]} is back.`;
+    else if (desk && t.status === "stopped") t.status = "working";
+    news(m, t, desk);
+    carry();
+  }
+  render();
+}
+function activate(m, id) {
+  const mac = macs[m];
+  if (mac.active && mac.active !== id) mac.left = [mac.active, ...mac.left.filter(x => x !== mac.active)];
+  mac.active = id; mac.view = "task"; mac.note = "";
+  render();
+}
+function said(m, t, desk) {
+  const where = `on ${NAMES[t.runs]}`;
+  if (away(m, t)) return `<span class="away">offline since 14:02</span> · was ${words[seen[t.id]] || seen[t.id]} · ${where}`;
+  return `<span class="${t.status}">${words[t.status] || t.status}</span> · ${where} · ${desk ? `${t.agent} · ` : ""}${t.branch}`;
+}
+function row(m, t) {
+  const desk = macs[m].places[t.id].desk, full = on(m, true).length >= SIZE, active = macs[m].active === t.id;
+  const go = desk ? `<span class="go"><span data-shelve="${m}:${t.id}">Move to Shelf</span><span>${active ? "Back to it" : "Make active →"}</span></span>` : `<span class="go ${full ? "off" : ""}">${full ? "Desk full" : "Move to Desk →"}</span>`;
+  return `<div class="row ${desk ? "desk" : "shelf"} ${active ? "active" : ""}" data-${desk ? "activate" : "pick"}="${m}:${t.id}"><span class="dot ${away(m, t) ? "away" : t.status}"></span><div class="t"><div class="n">${esc(t.name)}</div><div class="s">${said(m, t, desk)}</div></div>${go}</div>`;
+}
+function planner(m) {
+  if (m === "studio") return `kanna's planner is on ${NAMES.mbp}.\nOpen kanna there to carry on with it.\n\n  1  Bring it here\n  2  Start a new planner here`;
+  const news = macs[m].news.slice(-4).map(esc).join("\n");
+  return `<em>&gt;</em> You are the Kanna planning agent.\n\n<i>●</i> In kanna. What are we working on?` + (news ? `\n\n<em>&gt;</em> [message from desk] ${news}` : "");
+}
+function deskView(m) {
+  const mac = macs[m], desk = on(m, true), shelf = on(m, false);
+  return `<div class="content"><div class="agent"><div class="head">Planning · kanna · main</div><div class="term">${planner(m)}</div></div>
+    <div class="docs"><div class="dtabs"><span class="on">Desk</span><span>Machines</span><span>Builds</span><span>Stats</span><span>Schedules</span><span>Merge queue</span></div>
+    <div class="list"><div class="group"><div class="gh"><b>Desk</b><span class="${desk.length > SIZE ? "over" : ""}">${desk.length} of ${SIZE} tasks</span></div>${desk.map(t => row(m, t)).join("") || `<div class="none">Nothing on the Desk.</div>`}</div>
+    <div class="group"><div class="gh"><b>Shelf</b><span>${shelf.length} waiting</span></div>${shelf.map(t => row(m, t)).join("")}</div></div>
+    ${mac.note ? `<div class="notebar">${esc(mac.note)}</div>` : ""}</div></div>`;
+}
+function taskView(m) {
+  const mac = macs[m], t = task(mac.active), gone = away(m, t);
+  const rest = on(m, true).filter(x => x.id !== t.id).sort((a, b) => (mac.left.indexOf(a.id) + 1 || 99) - (mac.left.indexOf(b.id) + 1 || 99));
+  return `<div class="content"><div class="agent"><div class="head" title="${NAMES[t.runs]} · ${t.runs === m ? "This Mac" : "Direct · LAN"}">${t.branch} · ${NAMES[t.runs]}${gone ? `<span class="away">offline since 14:02</span>` : ""}</div>
+      <div class="term ${gone ? "stale" : ""}"><u>.kanna-worktrees/task-${t.id}</u> <em>❯</em> ${t.agent}\n\n<i>●</i> ${t.status === "needs" ? "Keep the pencil's old stroke format as a fallback, or drop it?" : `Updated docs/specs/${t.tab}\n\n<i>✻</i> <u>${t.status === "working" ? "Working…" : "Done."}</u>`}</div></div>
+    <div class="docs"><div class="dtabs"><span class="on">${t.tab}</span><span>diff</span><span>+</span></div><div class="doc"><h2>${esc(t.name)}</h2><p>${gone ? `As it was when ${NAMES[t.runs]} went offline.` : "The task's tabs, the shown one, focus and zoom are the task's: the same on whichever Mac shows it."}</p></div></div></div>
+    <div class="strip">${rest.map(x => `<span class="item" data-activate="${m}:${x.id}" title="${NAMES[x.runs]}"><span class="dot ${away(m, x) ? "away" : x.status}"></span>${esc(x.name)}</span>`).join("")}<span class="hint" data-desk="${m}">⌘. Desk</span></div>`;
+}
+function render() {
+  const shown = only ? [only] : Object.keys(NAMES);
+  const root = document.getElementById("macs");
+  root.className = `macs ${only ? "single" : ""}`;
+  root.innerHTML = shown.map(m => {
+    const mac = macs[m], t = mac.view === "task" && mac.active;
+    return `<div class="mac"><div class="label"><b>${NAMES[m]}</b>${linked ? "" : `<span class="cut">can't reach ${NAMES[other(m)]}</span>`}</div><div class="window"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><b>kanna — ${t ? esc(task(t).name) : "Desk"}</b></div>${t ? taskView(m) : deskView(m)}</div></div>`;
+  }).join("");
+}
+const acts = {
+  link() { linked = !linked; seen = Object.fromEntries(tasks.map(t => [t.id, t.status])); for (const m in macs) macs[m].note = ""; carry(); },
+  needs() { task("ink").status = "needs"; },
+  reset,
+  theme() { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "light" ? "" : "light"; },
+};
+document.addEventListener("click", e => {
+  const at = name => e.target.closest(`[data-${name}]`)?.dataset[name].split(":");
+  if (at("do")) { acts[at("do")[0]](); return render(); }
+  if (at("shelve")) return place(...at("shelve"), false);
+  if (at("pick")) return place(...at("pick"), true);
+  if (at("activate")) return activate(...at("activate"));
+  if (at("desk")) { macs[at("desk")[0]].view = "desk"; render(); }
+});
+reset();
+for (const part of location.hash.slice(1).split("&")) {
+  const [k, v] = part.split("=");
+  if (k === "picture") document.body.classList.add("picture");
+  else if (k === "only") only = v;
+  else if (k === "pick") place(...v.split(":"), true);
+  else if (k === "shelve") place(...v.split(":"), false);
+  else if (k === "active") activate(...v.split(":"));
+  else if (acts[k]) acts[k]();
+}
+render();
+</script>
+</body>
+</html>

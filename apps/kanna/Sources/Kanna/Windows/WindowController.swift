@@ -56,11 +56,13 @@ final class WindowController: NSObject, NSWindowDelegate {
     var deskTasks: [DeskTask] = []
     var active: String?
     var others: [DeskTask] { deskTasks.filter { $0.id != active } }
-    var keys: [String: String] { DeskOrder.keys(others.map(\.id)) }
+    var switchable: [DeskTask] { others.filter(\.opens) }
+    var keys: [String: String] { DeskOrder.keys(switchable.map(\.id)) }
     var deskDocks: [JSON] = []
     var shelf: [ShelfTask] = []
     var merging: [ShelfTask] = []
-    var running = 0
+    var tally = DeskCount(0, of: DeskPage.limit)
+    var dimmed: Set<String> = []
     var note = ""
     var project = ""
     var projectRoot: String?
@@ -223,6 +225,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         for id in visibleIDs {
             guard let view = panes[id] else { continue }
             panes.started(id)
+            view.alphaValue = dimmed.contains(id) ? 0.55 : 1
             view.focused = many && id == focusedID && window.isKeyWindow
             view.grip.isHidden = id == docked && dock?["frozen"]?.bool == true || fixed.contains(id)
             view.terminal?.readOnly = fixed.contains(id)
@@ -278,7 +281,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         if taskless {
         } else if desk {
             deskStrip.frame = NSRect(x: 0, y: 0, width: bounds.width, height: DeskStrip.height)
-            deskStrip.show(DeskOrder.strip(others), keys: keys, waiting: shelf.count)
+            deskStrip.show(DeskOrder.strip(switchable) + others.filter { !$0.opens }, keys: keys, waiting: shelf.count)
             bounds = NSRect(x: 0, y: DeskStrip.height, width: bounds.width, height: bounds.height - DeskStrip.height)
         }
         var side = bounds
@@ -308,7 +311,7 @@ final class WindowController: NSObject, NSWindowDelegate {
         let below = NSRect(x: side.minX, y: side.minY, width: side.width, height: max(0, side.height - bar))
         if showsDeskView {
             deskView.frame = below
-            deskView.show(DeskPage(active: active, tasks: DeskOrder.byAge(deskTasks, made: \.made), keys: keys, shelf: shelf, running: running, project: project, cheer: cheer, note: note))
+            deskView.show(DeskPage(active: active, tasks: DeskOrder.byAge(deskTasks, made: \.made), keys: keys, shelf: shelf, tally: tally, project: project, cheer: cheer, note: note))
         } else if pageShown == Self.pages[1] {
             machinesPage.frame = below
             machinesPage.show(machines, phones: phones, cloud: cloud, passkeys: cloudPasskeys)

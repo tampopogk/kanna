@@ -44,7 +44,8 @@ struct MachinesView: View {
         }
         var parts: [String] = m.linux ? ["Linux"] : []
         if m.planner { parts.append("Planner") }
-        if store.repo.desks.contains(where: { $0.machine == m.name }) { parts.append("Desk \(store.deskCount(m.name)) of 3") }
+        let onDesk = store.onDesk.filter { $0.machine == m.name }.count
+        if onDesk > 0 { parts.append("\(onDesk) on the Desk") }
         let running = store.repo.tasks.filter { $0.machine == m.name && $0.status == .working }.count
         if running > 0 { parts.append(running == 1 ? "1 task running" : "\(running) tasks running") }
         return parts.joined(separator: " · ")
@@ -167,7 +168,7 @@ struct MachineDetail: View {
                     if isPlanner {
                         Row(title: "Planner", sub: "this repo's planner") { Dot(status: plannerDot) } trail: { EmptyView() }
                     }
-                    ForEach(store.repo.tasks.filter { $0.machine == name || $0.desk == name }) { TaskLink(item: $0, onDesk: $0.desk == name) }
+                    ForEach(store.repo.tasks.filter { $0.machine == name }) { TaskLink(item: $0) }
                     if !isPlanner, machine?.has == true {
                         PrimaryButton(title: store.moving ? "Moving…" : "Run the planner here", off: !canMove(name)) { store.movePlanner(to: name) }
                             .padding(16)
@@ -220,11 +221,10 @@ struct MachineDetail: View {
 
 struct TaskLink: View {
     var item: WorkItem
-    var onDesk = false
     @Environment(Store.self) private var store
 
     private var line: String {
-        (onDesk ? "Desk task · " : "") + item.age
+        [item.desk ? "Desk task" : "", item.away ? "as last known" : item.age].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var body: some View {

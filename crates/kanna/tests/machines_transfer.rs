@@ -229,7 +229,7 @@ fn a_moved_task_is_listed_where_it_runs_and_done_from_the_sender_ends_it_there()
 
     let listed = mbp.kanna_in(&here, &["task", "list", "--include-done", "--json"]).json();
     assert!(done_ids(&listed).is_empty(), "a task running on vm isn't done: {listed}");
-    assert_eq!(listed["elsewhere"][0]["machine"], "vm", "{listed}");
+    assert_eq!(listed["shelf"][0]["machine"], "vm", "{listed}");
 
     std::thread::sleep(Duration::from_secs(2));
     mbp.kanna_in(&here, &["task", "done", &task]).ok();
@@ -237,7 +237,7 @@ fn a_moved_task_is_listed_where_it_runs_and_done_from_the_sender_ends_it_there()
     within(10, "mbp to see it finished on vm", || record(&mbp, &task)["state"] == "done");
     let listed = mbp.kanna_in(&here, &["task", "list", "--include-done", "--json"]).json();
     assert_eq!(done_ids(&listed), [task.clone()], "{listed}");
-    assert!(listed["elsewhere"].as_array().unwrap().is_empty(), "{listed}");
+    assert!(listed["shelf"].as_array().unwrap().is_empty(), "{listed}");
     let finished = &listed["done"][0];
     assert!(finished["doneAt"].as_f64().unwrap() > finished["madeAt"].as_f64().unwrap() + 2.0, "it says when it finished, not when it was made: {listed}");
 }

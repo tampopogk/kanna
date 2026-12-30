@@ -124,6 +124,12 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
     };
     let Some(reference) = request[field].as_str().map(String::from).filter(|r| task_like(r)) else { return Ok(None) };
     let found = locate(mux, &reference)?;
+    if matches!(action.as_str(), "pick" | "shelve") {
+        if let Some(id) = found["task"]["id"].as_str() {
+            request["task"] = json!(id);
+        }
+        return Ok(None);
+    }
     let Some(there) = elsewhere(&found)? else { return Ok(None) };
     let id = found["task"]["id"].as_str().unwrap_or(&reference).to_string();
     if action == "send" {
@@ -141,14 +147,16 @@ pub fn task(request: &mut Value, mux: &mut Session) -> Result<Option<Remote>, Fa
         }
         return Ok(None);
     }
-    if action == "pick" {
-        if let Some(me) = found["me"].as_str() {
-            request["desk"] = json!(me);
-        }
+    if let Some(asker) = by.as_ref().and_then(Value::as_str).zip(found["me"].as_str()).and_then(|(pane, me)| asker(pane, me)) {
+        request["by"] = json!(asker);
     }
     request["task"] = json!(id);
     mux.host = Some(there.host.clone());
     Ok(Some(there))
+}
+
+fn asker(pane: &str, me: &str) -> Option<String> {
+    (!pane.is_empty() && !me.is_empty()).then(|| format!("{pane}@{me}"))
 }
 
 pub const PLANNER_OF: &str = "planner:";
