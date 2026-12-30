@@ -69,6 +69,7 @@ kanna_rust_dir() {
 }
 
 kanna_version() {
+  kanna_targets_link "$1" || return 1
   kanna_version_shell="$(CARGO_TARGET_DIR="$1/target/kanna-version" cargo run -q --manifest-path "$1/Cargo.toml" -p kanna-build)" || return 1
   printf '%s\n' "$kanna_version_shell" | sed -n 's/^version=//p'
 }
@@ -220,6 +221,21 @@ kanna_targets_unmounted() {
 }
 
 kanna_targets() {
+  kanna_targets_link "$1" || return 1
+  if command -v kanna_targets_ready >/dev/null 2>&1; then kanna_targets_ready "$1"; fi
+  return 0
+}
+
+kanna_target_names() {
+  echo debug
+  echo release
+  sed -n 's/^\[profile\.\([A-Za-z0-9_-]*\)\]$/\1/p' "$1/Cargo.toml" 2>/dev/null | grep -vx -e dev -e release -e test -e bench
+  printf '%s\n' tmp doc package kanna-build signed kanna-version ios release-ios
+  rustup target list --installed 2>/dev/null
+  return 0
+}
+
+kanna_targets_link() {
   if main="$(kanna_main_checkout "$1")"; then worktree=1; else main="$1"; worktree=""; fi
   root="$(kanna_targets_root "$1")"
   case "$root" in
@@ -238,10 +254,11 @@ kanna_targets() {
     {
       ls -A "$1/target"
       [ -n "$root" ] && ls -A "$targets_away"
-      kanna_rust_profile "$1"; echo kanna-build; echo signed
+      kanna_target_names "$1"
     } | sort -u | while IFS= read -r name; do
       kanna_target_local "$name" && continue
       case "$name" in *.moving|*.old) continue ;; esac
+      kanna_build_dirs | grep -q ":$name\$" && continue
       entry="$1/target/$name"
       if [ -z "$root" ]; then
         [ -L "$entry" ] && { kanna_target_link "$entry" "" "" || return 1; }
@@ -252,13 +269,22 @@ kanna_targets() {
       kanna_target_link "$entry" "$targets_away/$name" "$root" </dev/null || return 1
     done || return 1
   fi
+  for pair in $(kanna_build_dirs); do
+    entry="$1/${pair%%:*}"
+    [ -d "$(dirname "$entry")" ] || continue
+    if [ -z "$root" ]; then kanna_target_link "$entry" "" "" || return 1; continue; fi
+    kanna_target_link "$entry" "$targets_away/${pair#*:}" "$root" </dev/null || return 1
+  done
   if [ -n "$worktree" ] && [ -n "$root" ]; then touch "$targets_away/.used"; fi
-  if command -v kanna_targets_ready >/dev/null 2>&1; then kanna_targets_ready "$1"; fi
   return 0
 }
 
+kanna_build_dirs() {
+  echo apps/kanna/.build:swiftpm
+}
+
 kanna_target_local() {
-  case "$1" in *.app|e2e-kanna|ghosttykit|ghostty-vt|_shared|.used) return 0 ;; esac
+  case "$1" in *.app|e2e-*|ghosttykit|ghostty-vt|_shared|.used) return 0 ;; esac
   return 1
 }
 

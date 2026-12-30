@@ -1,6 +1,7 @@
 {
   "version": 1,
   "tasks": {
+    "setup": "\"$KANNA_REPO/scripts/setup.sh\"",
     "teardown": "\"$KANNA_REPO/scripts/teardown.sh\""
   }
 }

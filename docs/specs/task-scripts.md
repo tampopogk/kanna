@@ -52,6 +52,7 @@ stateDiagram-v2
 - **Once per worktree.** A resumed, restarted or stopped-and-started task doesn't run it again; a task that gets a new worktree does.
 - **On failure the terminal says `setup failed (exit N)`** (or `setup timed out after Ns`) and exits, which stops the task, and `kanna task list` shows `setup failed (exit N)` until it runs again. `kanna task start` then starts the agent anyway, and `kanna task setup TASK` runs setup again: on a stopped task, then the agent; on a running one, in a terminal tab of the task named Setup.
 - **`kanna task list` shows `setting up`** while it runs.
+- **Kanna's own repo's setup** (`scripts/setup.sh`) links the new worktree's `target/` folders to the build volume, on a Mac that has one, so a plain `cargo` there builds on the volume ([build targets](build-targets.md#2-rules)).
 
 ## 3. Teardown and cleanup
 

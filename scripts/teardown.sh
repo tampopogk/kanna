@@ -3,7 +3,6 @@
 
 worktree="$(cd "${1:-.}" && pwd -P)" || exit 1
 target="$worktree/target"
-[ -L "$target" ] || [ -d "$target" ] || exit 0
 main="$(kanna_main_checkout "$worktree")" || exit 0
 root="$(kanna_targets_root "$worktree")"
 case "$root" in
@@ -30,9 +29,16 @@ if [ -d "$folder" ]; then
   echo "==> Removing $folder"
   rm -rf "$folder" || exit 1
 fi
+for pair in $(kanna_build_dirs); do
+  if [ -L "$worktree/${pair%%:*}" ] || [ -d "$worktree/${pair%%:*}" ]; then
+    echo "==> Removing $worktree/${pair%%:*}"
+    kanna_remove "$worktree/${pair%%:*}" || exit 1
+  fi
+done
 if [ -L "$target" ]; then
   rm "$target"
   exit 0
 fi
+[ -d "$target" ] || exit 0
 echo "==> Removing $target"
 kanna_remove "$target"
