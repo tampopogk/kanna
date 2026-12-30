@@ -10,12 +10,22 @@ case "$root" in
   "") exit 0 ;;
   *) echo "==> targets in $(kanna_targets_config "$worktree") isn't an absolute folder: leaving target/ as it is"; exit 0 ;;
 esac
+remove_build_dirs() {
+  for pair in $(kanna_build_dirs); do
+    entry="$(kanna_build_dir "$worktree" "$pair")" || continue
+    if [ -L "$entry" ] || [ -d "$entry" ]; then
+      echo "==> Removing $entry"
+      kanna_remove "$entry" || return 1
+    fi
+  done
+}
 name="$(basename "$worktree")"
 case "$name" in _main) exit 0 ;; esac
 folder="$root/$(basename "$main")/$name"
 if [ -L "$target" ] && [ "$(readlink "$target")" != "$folder" ]; then
   echo "==> target/ links to $(readlink "$target"), not $folder: leaving it"
-  exit 0
+  remove_build_dirs
+  exit
 fi
 if volume="$(kanna_targets_unmounted "$root")"; then
   echo "==> The volume $volume isn't mounted: leaving target/ and its build folder"
@@ -29,13 +39,7 @@ if [ -d "$folder" ]; then
   echo "==> Removing $folder"
   rm -rf "$folder" || exit 1
 fi
-for pair in $(kanna_build_dirs); do
-  entry="$(kanna_build_dir "$worktree" "$pair")" || continue
-  if [ -L "$entry" ] || [ -d "$entry" ]; then
-    echo "==> Removing $entry"
-    kanna_remove "$entry" || exit 1
-  fi
-done
+remove_build_dirs || exit 1
 if [ -L "$target" ]; then
   rm "$target"
   exit 0
