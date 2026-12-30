@@ -489,7 +489,6 @@ machine_remote_messages() {
   local opened; opened="$(cd / && kanna "$repo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "machine_remote_messages: a Desk on this Mac: $opened"; return 1; }
   local d="${BASH_REMATCH[1]}" planner
   check wait_for 10 eval 'planner="$(raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$d\"}}" | field lead)"; [[ "$planner" == term-* ]]' || { echo "machine_remote_messages: no planner on this Mac"; return 1; }
-  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
   check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
   kanna send "$planner" "$agent --dangerously-skip-permissions" >/dev/null || { echo "machine_remote_messages line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }

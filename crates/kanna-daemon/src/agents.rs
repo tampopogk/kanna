@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::process::Command;
 
 const RECORD_VERSION: u64 = 2;
@@ -17,8 +16,6 @@ pub struct Agents {
     pub skills: Option<PathBuf>,
     pub socket: String,
     pub keys: Vec<String>,
-    pub asked_setup: AtomicBool,
-    pub asked_update: AtomicBool,
 }
 
 #[derive(Default)]
@@ -91,19 +88,23 @@ pub fn home() -> PathBuf {
 
 impl Agents {
     pub fn new(home: PathBuf, skills: Option<PathBuf>, socket: String, keys: Vec<String>) -> Agents {
-        Agents { home, skills, socket, keys, asked_setup: AtomicBool::new(false), asked_update: AtomicBool::new(false) }
+        Agents { home, skills, socket, keys }
     }
 
-    pub fn install(self, core: &CoreHandle) {
+    pub fn install(self, core: &CoreHandle, changed: std::rc::Rc<dyn Fn()>) {
         let agents = std::sync::Arc::new(self);
         let turn = std::rc::Rc::new(tokio::sync::Mutex::new(()));
         core.add_command(
             "agents",
             std::rc::Rc::new(move |args, responder| {
-                let (agents, turn) = (agents.clone(), turn.clone());
+                let (agents, turn, changed) = (agents.clone(), turn.clone(), changed.clone());
                 crate::runtime::spawn("agents", async move {
                     let _turn = turn.lock().await;
+                    let changes = !matches!(args.get("action").and_then(Value::as_str), Some("status" | "ask" | "offer"));
                     let answer = crate::runtime::off_loop(move || agents.answer(&args)).await;
+                    if changes {
+                        changed();
+                    }
                     responder.reply(answer.unwrap_or_else(|| Err(KmuxError::new("failed", "agents stopped before answering"))));
                 });
             }),
@@ -116,13 +117,14 @@ impl Agents {
         match args.get("action").and_then(Value::as_str) {
             Some("status") => agents.status(),
             Some("ask") => agents.ask(args.get("kind").and_then(Value::as_str).unwrap_or("")),
+            Some("offer") => agents.offer(),
             Some("setup") => agents.setup(force).map(|report| reply("setup", &report)),
             Some("update") => agents.update(force).map(|report| reply("update", &report)),
             Some("decline") => agents.decline().map(|_| reply("decline", &Report::default())),
             Some("skip") => agents.skip().map(|_| reply("skip", &Report::default())),
             Some("resolved") => agents.resolved(args.get("path").and_then(Value::as_str).unwrap_or("")).map(|_| reply("resolved", &Report::default())),
             Some("remove") => agents.remove().map(|report| reply("remove", &report)),
-            _ => Err(KmuxError::new("bad_request", "agents needs an action: status, ask, setup, update, decline, skip, resolved or remove")),
+            _ => Err(KmuxError::new("bad_request", "agents needs an action: status, ask, offer, setup, update, decline, skip, resolved or remove")),
         }
     }
 
@@ -158,18 +160,25 @@ impl Agents {
         Ok(out)
     }
 
-    fn ask(&self, kind: &str) -> Result<Map, KmuxError> {
+    fn offer(&self) -> Result<Map, KmuxError> {
         let mut out = self.status()?;
-        let record = self.record();
-        let ask = match kind {
-            "setup" => record.setup.is_none() && !self.asked_setup.swap(true, Ordering::Relaxed) && self.skills.is_some(),
-            "update" => {
-                let changed = out.get("changes").and_then(Value::as_object).is_some_and(|c| !c.is_empty());
-                let skipped = out.get("skipped").and_then(Value::as_bool).unwrap_or(false);
-                record.setup == Some(true) && changed && !skipped && !self.asked_update.swap(true, Ordering::Relaxed)
-            }
-            _ => return Err(KmuxError::new("bad_request", "ask needs a kind: setup or update")),
+        let changed = out.get("changes").and_then(Value::as_object).is_some_and(|c| c.values().any(|change| change != "conflict"));
+        let skipped = out.get("skipped").and_then(Value::as_bool).unwrap_or(false);
+        let offer = match self.record().setup {
+            None if self.skills.is_some() => Some("setup"),
+            Some(true) if changed && !skipped => Some("update"),
+            _ => None,
         };
+        out.insert("offer".into(), json!(offer));
+        Ok(out)
+    }
+
+    fn ask(&self, kind: &str) -> Result<Map, KmuxError> {
+        if !matches!(kind, "setup" | "update") {
+            return Err(KmuxError::new("bad_request", "ask needs a kind: setup or update"));
+        }
+        let mut out = self.offer()?;
+        let ask = out.get("offer").and_then(Value::as_str) == Some(kind);
         out.insert("ask".into(), json!(ask));
         Ok(out)
     }
@@ -794,11 +803,13 @@ mod tests {
         let f = fixture("ask");
         assert_eq!(f.agents.status().unwrap()["setup"], "ask");
         assert_eq!(f.agents.ask("setup").unwrap()["ask"], true);
-        assert_eq!(f.agents.ask("setup").unwrap()["ask"], false, "one terminal asks per launch");
+        assert_eq!(f.agents.offer().unwrap()["offer"], "setup");
+        assert_eq!(f.agents.offer().unwrap()["offer"], "setup", "offered until it's answered");
         f.agents.refresh();
         assert!(!f.agents.home.join(".agents").exists() && !f.agents.home.join(".claude").exists());
         f.agents.decline().unwrap();
         assert_eq!(f.agents.status().unwrap()["setup"], "no");
+        assert_eq!(f.agents.offer().unwrap()["offer"], Value::Null, "no is remembered");
         f.agents.refresh();
         assert!(!f.agents.home.join(".agents").exists());
     }
@@ -829,8 +840,10 @@ mod tests {
         assert_eq!(read(&f, SKILL), "tasks v1", "a launch doesn't update");
         assert_eq!(changes(&f), json!({"kanna-planning": "new", "kanna-tasks": "updated"}));
         assert_eq!(f.agents.ask("update").unwrap()["ask"], true);
-        assert_eq!(f.agents.ask("update").unwrap()["ask"], false, "not now: not again this launch");
+        assert_eq!(f.agents.offer().unwrap()["offer"], "update");
+        assert_eq!(f.agents.offer().unwrap()["changes"], json!({"kanna-planning": "new", "kanna-tasks": "updated"}));
         f.agents.update(false).unwrap();
+        assert_eq!(f.agents.offer().unwrap()["offer"], Value::Null);
         assert_eq!(read(&f, SKILL), "tasks v2");
         assert!(!f.agents.home.join(".agents/skills/kanna-tasks/notes").exists());
         assert_eq!(read(&f, ".claude/skills/kanna-planning/SKILL.md"), "planning");
@@ -850,8 +863,9 @@ mod tests {
         f.agents.skip().unwrap();
         let fresh = Agents::new(f.agents.home.clone(), f.agents.skills.clone(), f.agents.socket.clone(), f.agents.keys.clone());
         assert_eq!(fresh.ask("update").unwrap()["ask"], false);
+        assert_eq!(fresh.offer().unwrap()["offer"], Value::Null);
         ship(&f, "kanna-tasks/SKILL.md", "tasks v3");
-        assert_eq!(fresh.ask("update").unwrap()["ask"], true);
+        assert_eq!(fresh.offer().unwrap()["offer"], "update");
     }
 
     #[test]
@@ -878,6 +892,7 @@ mod tests {
         ship(&f, "kanna-tasks/SKILL.md", "tasks v2");
         let report = f.agents.update(false).unwrap();
         assert_eq!(report.changes.get("kanna-tasks"), Some(&"conflict"));
+        assert_eq!(f.agents.offer().unwrap()["offer"], Value::Null, "an update can't settle a conflict, so it isn't offered for one alone");
         let (path, base, new) = &report.conflicts[0];
         assert_eq!(path, &f.agents.home.join(SKILL).to_string_lossy());
         assert_eq!(fs::read_to_string(base).unwrap(), "tasks v1");

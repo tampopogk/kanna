@@ -530,6 +530,45 @@ print(sum(1 for l in lines if l.get("turn") and l["path"].startswith(sys.argv[2]
   stop_agents
 }
 
+scenario planner_starts_past_skills M4
+planner_starts_past_skills() {
+  local fake="$KANNA_STATE_DIR/agents" repo="$KANNA_AGENTS_HOME/.kanna-v4/repos/local/repo" shipped="$KANNA_STATE_DIR/skills" skill="$KANNA_AGENTS_HOME/.agents/skills/kanna-tasks/SKILL.md"
+  mkdir -p "$repo" "$fake/bin" && git -C "$repo" init -q -b main && git -C "$repo" -c user.email=e@e -c user.name=e commit -q --allow-empty -m first || { echo "planner_starts_past_skills line $LINENO"; return 1; }
+  repo="$(cd "$repo" && pwd -P)"
+  ln -s "$repo_root/tools/mock-agent/mock-agent" "$fake/bin/claude"
+  printf '#!/bin/sh\nKANNA_AGENTS_HOME=%s exec %s "$@"\n' "$KANNA_AGENTS_HOME" "$fake/bin/claude" >"$fake/claude" && chmod +x "$fake/claude"
+  cp -R "$KANNA_AGENT_SKILLS" "$shipped" || { echo "planner_starts_past_skills line $LINENO"; return 1; }
+  KANNA_AGENT_SKILLS="$shipped" KANNA_PLANNING_AGENTS="$fake/claude" start_daemon || { echo "planner_starts_past_skills line $LINENO"; return 1; }
+  kanna agents setup >/dev/null || { echo "planner_starts_past_skills line $LINENO"; return 1; }
+  echo "a newer line" >>"$shipped/kanna-tasks/SKILL.md"
+  check grep -q "this Kanna has newer skills" <(kanna agents) || { kanna agents; return 1; }
+  env -u KANNA_NO_INITIAL_WINDOW KANNA_START_DIR="$repo" "$app" --bg >>"$out/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 10 app_attached || { echo "the app did not attach"; return 1; }
+  desk() { raw '{"id":1,"cmd":"debug.desk","args":{"window":"d1"}}' | field "$1"; }
+  check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { echo "planner_starts_past_skills: no planning terminal"; kanna workspace list --all; return 1; }
+  local planner; planner="$(desk lead)"
+  check wait_for 15 spaceless "$planner" "You are the Kanna planning agent." || { echo "planner_starts_past_skills: the planner's agent didn't start with nobody answering"; kanna read "$planner"; return 1; }
+  ! shows "$planner" "newer skills" || { echo "planner_starts_past_skills: the planning terminal asked about the skills"; kanna read "$planner"; return 1; }
+  check wait_for 10 eval '[[ "$(skills_toast title)" == "This Kanna has newer skills" ]]' || { echo "planner_starts_past_skills: no toast offered the update"; raw '{"id":1,"cmd":"debug.toasts"}'; return 1; }
+  check test "$(skills_toast detail)" == "kanna-tasks changed." || { skills_toast detail; return 1; }
+  check test "$(skills_toast actions)" == "Later, Update" && check test "$(skills_toast link)" == "Skip this version" || { raw '{"id":1,"cmd":"debug.toasts"}'; return 1; }
+  (cd "$repo" && kanna task send planner "mock: say hello") >/dev/null || { echo "planner_starts_past_skills line $LINENO"; return 1; }
+  check wait_for 30 spaceless "$planner" "peer: [message from user] mock: say hello" || { echo "planner_starts_past_skills: a message for the planner waited while the update was on offer"; kanna read "$planner"; (cd "$repo" && kanna task messages); return 1; }
+  ! grep -q "a newer line" "$skill" || { echo "planner_starts_past_skills: the skills were updated before the answer"; return 1; }
+  sleep 9
+  check test "$(skills_toast title)" == "This Kanna has newer skills" || { echo "planner_starts_past_skills: the offer faded unanswered"; return 1; }
+  skills_picture skills-offer-update
+  skills_press Update || { echo "planner_starts_past_skills line $LINENO"; return 1; }
+  check wait_for 10 grep -q "a newer line" "$skill" || { echo "planner_starts_past_skills: Update didn't update the skills"; return 1; }
+  check wait_for 5 eval '[[ "$(skills_toast title)" == "Updated Kanna'"'"'s skills" ]]' || { raw '{"id":1,"cmd":"debug.toasts"}'; return 1; }
+  check grep -q "up to date" <(kanna agents) || { kanna agents; return 1; }
+  echo "a line newer still" >>"$shipped/kanna-tasks/SKILL.md"
+  kanna agents update >/dev/null || { echo "planner_starts_past_skills line $LINENO"; return 1; }
+  sleep 1
+  check test "$(skills_toast title)" != "This Kanna has newer skills" || { echo "planner_starts_past_skills: an update made from the CLI was still offered"; return 1; }
+}
+
 scenario message_unknown_status M4
 message_unknown_status() {
   start_daemon && start_app || { echo "message_unknown_status line $LINENO"; return 1; }
@@ -545,7 +584,6 @@ message_unknown_status() {
   desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$window\"}}" | field "$1"; }
   check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { desk lead; return 1; }
   local planner; planner="$(desk lead)"
-  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
   check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
   kanna send "$planner" "KANNA_MOCK_REPORTS=0 $fake/claude" >/dev/null || { echo "message_unknown_status line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }
@@ -638,7 +676,6 @@ print("running" if t.get("running") else "stopped" if t.get("folder") else "wait
   desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"${BASH_REMATCH[1]}\"}}" | field "$1"; }
   check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { desk lead; return 1; }
   planner="$(desk lead)"
-  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
   check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
   kanna send "$planner" "$bin/kanna-daemon --codex-remote $KANNA_STATE_DIR $fake/codex" >/dev/null || { echo "agent_messaging line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }
@@ -730,7 +767,6 @@ print(next((t.get("held") or t.get("pane") or "-" for t in l["shelf"] + l["desk"
   [[ "$said" == "waiting: no planner is open for tabo"*"; it reads it when one opens" ]] || { echo "cross_project_messages: send with tabo's planner closed said: $said"; return 1; }
   local opened planner; opened="$(cd / && kanna "$tabo")" && [[ "$opened" =~ ^opened\ (d[0-9]+) ]] || { echo "cross_project_messages line $LINENO: $opened"; return 1; }
   check wait_for 10 eval 'planner="$(raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"${BASH_REMATCH[1]}\"}}" | field lead)"; [[ "$planner" == term-* ]]' || { echo "cross_project_messages: tabo's Desk has no planner"; return 1; }
-  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
   check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
   kanna send "$planner" "$fake/claude --dangerously-skip-permissions" >/dev/null || { echo "cross_project_messages line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }

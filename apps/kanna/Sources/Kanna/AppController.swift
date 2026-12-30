@@ -75,6 +75,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var starting: Set<String> = []
     let toasts = ToastStack()
     var updates: Updates?
+    var skills: Skills?
     var toastShowing: (task: String, pane: String?, desk: String?)?
     var statsTimer: Timer?
     var buildsTimer: Timer?
@@ -255,6 +256,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         watchOwner()
         if !echo, Updates.enabled { updates = Updates(self) }
+        if !echo { skills = Skills(self) }
         installMenu()
         if echo {
             render(["windows": [["id": "win-1", "tabs": [["id": "tab-1", "title": "Tab 1", "panes": ["term-1"]]], "tab": "tab-1", "title": "Tab 1",
@@ -319,6 +321,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         link.onSerial = { [weak self] content, message in self?.contents.received(serial: message, content: content) }
         link.onRun = { [weak self] content, message in self?.contents.received(run: message, content: content) }
         link.onSchedules = { [weak self] in self?.schedulesChanged(on: machine) }
+        link.onAgents = { [weak self] in if machine == nil { self?.skills?.refresh() } }
         link.onStats = { [weak self] repo in self?.statsChanged(repo, on: machine) }
         link.onPane = { [weak self] pane in
             self?.learn(pane)
@@ -399,6 +402,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         layoutChanged()
         if machine == nil {
             links?.start()
+            skills?.refresh()
             if wantsFirstTerminal {
                 wantsFirstTerminal = false
                 openTerminalIfEmpty(.agent)

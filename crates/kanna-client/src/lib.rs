@@ -25,7 +25,7 @@ pub fn fail(code: u8, message: impl Into<String>) -> Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Failure {
         match error {
-            Error::Unreachable(message) => fail(exit::UNREACHABLE, message),
+            Error::Unreachable(message) | Error::Unsent(message) => fail(exit::UNREACHABLE, message),
             Error::Mux { code, message } => {
                 let exit = match code.as_str() {
                     "not_found" => exit::NOT_FOUND,

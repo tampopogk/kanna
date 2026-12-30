@@ -11,6 +11,7 @@ pub const NO_APP: u8 = 6;
 pub const KANNA: Brand = Brand { id: "kanna", name: "Kanna", bundle_id: Channel::Dev.bundle_id() };
 
 const APP_START: Duration = Duration::from_secs(20);
+const RECONNECT: Duration = Duration::from_secs(20);
 
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -305,12 +306,12 @@ impl<'a> Session<'a> {
         let mut args = args;
         if let Some(host) = self.host.clone() {
             if cmd != "screenshot" {
-                return self.mux.call("machine", json!({ "action": "call", "host": host, "cmd": cmd, "args": args })).map_err(Failure::from);
+                return self.send("machine", json!({ "action": "call", "host": host, "cmd": cmd, "args": args }))?.map_err(Failure::from);
             }
             args["host"] = json!(host);
         }
         loop {
-            match self.mux.call(cmd, args.clone()) {
+            match self.send(cmd, args.clone())? {
                 Err(Error::Mux { code, message }) if code == "no_app" => {
                     if let Some(variable) = &self.target.pinned {
                         return Err(fail(NO_APP, format!("{message} [no_app] ({variable} is set, so kanna doesn't start Kanna.app for it)")));
@@ -340,12 +341,39 @@ impl<'a> Session<'a> {
         }
     }
 
+    fn send(&mut self, cmd: &str, args: Value) -> Result<Result<Value, Error>, Failure> {
+        if self.mux.closed() {
+            self.reconnect()?;
+        }
+        match self.mux.call(cmd, args.clone()) {
+            Err(Error::Unsent(_)) => {
+                self.reconnect()?;
+                Ok(self.mux.call(cmd, args))
+            }
+            other => Ok(other),
+        }
+    }
+
+    fn reconnect(&mut self) -> Result<(), Failure> {
+        let lost = Instant::now();
+        loop {
+            if let Some(mux) = self.target.try_connect() {
+                self.mux = mux;
+                return Ok(());
+            }
+            if lost.elapsed() > RECONNECT {
+                return Err(fail(exit::UNREACHABLE, format!("{} closed the connection, and nothing answered on {} within {}s", self.target.name(), self.target.socket.display(), RECONNECT.as_secs())));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn other_build(&mut self) -> Option<String> {
         if self.target.backend != Backend::Kanna {
             return None;
         }
         let ours = kanna_build::sibling_daemon_build_id()?;
-        let reply = self.mux.call("capabilities", json!({})).ok()?;
+        let reply = self.send("capabilities", json!({})).ok()?.ok()?;
         let theirs = reply.get("build")?.as_str()?;
         other_build_note(&ours, theirs)
     }
@@ -384,6 +412,51 @@ mod tests {
 
     fn support(home: &str) -> String {
         if cfg!(target_os = "macos") { format!("{home}/Library/Application Support") } else { format!("{home}/.local/share") }
+    }
+
+    fn serve(listener: &std::os::unix::net::UnixListener, calls: usize) {
+        use std::io::{BufRead, BufReader, Write};
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        for _ in 0..calls {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            writeln!(writer, "{}", json!({ "id": request["id"], "ok": true, "cmd": request["cmd"] })).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_call_after_the_daemon_restarted_goes_to_the_new_daemon() {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("kanna-reconnect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("k.sock");
+        let old = UnixListener::bind(&socket).unwrap();
+        let (path, gone) = (socket.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let flag = gone.clone();
+        let daemons = std::thread::spawn(move || {
+            serve(&old, 1);
+            drop(old);
+            std::fs::remove_file(&path).unwrap();
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            let new = UnixListener::bind(&path).unwrap();
+            serve(&new, 2);
+        });
+        let none = env(&[]);
+        let target = Target { build: dev(), backend: Backend::Kanna, instance: "default".into(), socket, pinned: Some("KANNA_SOCKET".into()), background: true, fresh: false };
+        let mut session = Session::connect(&target, &none).unwrap();
+        assert_eq!(session.call("first", json!({})).unwrap()["cmd"], "first");
+        while !gone.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(session.call("second", json!({})).unwrap()["cmd"], "second", "the call after the wait reconnects");
+        assert_eq!(session.call("third", json!({})).unwrap()["cmd"], "third");
+        daemons.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -651,9 +651,6 @@ fn run() -> Result<(), String> {
             }
         }),
     );
-    let agents = agents::Agents::new(agents::home(), agents::skills(), socket_path.clone(), agents::keys(&support_folder(), &state_dir));
-    agents.refresh();
-    agents.install(&core);
     let diffs = Rc::new(diffs::Diffs::new(events.clone()));
     diffs.install(&core);
     perf::install(&core);
@@ -731,6 +728,14 @@ fn run() -> Result<(), String> {
 
     let app_timeout = std::env::var("KANNA_APP_TIMEOUT_MS").ok().and_then(|ms| ms.parse().ok()).map(Duration::from_millis).unwrap_or(APP_TIMEOUT);
     let app = Rc::new(AppLink::new(core.weak(), terminals.clone(), diffs.clone(), (files.clone(), threads.clone()), serial.clone(), layout.clone(), app_timeout, build_id.clone(), server.listener()));
+    let agents = agents::Agents::new(agents::home(), agents::skills(), socket_path.clone(), agents::keys(&support_folder(), &state_dir));
+    agents.refresh();
+    let offered = Rc::downgrade(&app);
+    agents.install(&core, Rc::new(move || {
+        if let Some(app) = offered.upgrade() {
+            app.agents_changed();
+        }
+    }));
     let closing = machines.as_ref().map(Rc::downgrade);
     let (counting, stopping_terminals, asking_keeper, moving_keeper, quitting, attached) = (Rc::downgrade(&terminals), Rc::downgrade(&terminals), Rc::downgrade(&keeper), Rc::downgrade(&keeper), Rc::downgrade(&app), Rc::downgrade(&app));
     *tasks.move_hooks.borrow_mut() = Some(tasks::MoveHooks {

@@ -4,7 +4,7 @@
 
 While Kanna.app runs, `kanna.sock` always answers. The app holds the socket's listening end and hands it to each daemon it starts; a connection made while no daemon runs waits in the socket's queue, and the next daemon answers it. Nothing in a terminal, script or agent retries.
 
-**Done when** a daemon killed while a Desk opens leaves its planning terminal's `kanna agents setup` waiting, not failing, and the planner carries on once the app's next daemon answers (`restart_while_desk_opens`).
+**Done when** a daemon killed while a Desk opens leaves its planning terminal's `kanna` calls waiting, not failing, and the planner carries on once the app's next daemon answers (`restart_while_desk_opens`).
 
 ## Contents
 
@@ -30,7 +30,7 @@ sequenceDiagram
     D1->>P: spawn (through the keeper)
     Note over D1: killed, or stops for another build:<br/>unlinks kanna.sock
     P->>P: zsh -l -i, planner.sh
-    P--xD1: kanna agents setup: nothing answers
+    P--xD1: kanna raw (the planner's start): nothing answers
     Note over A: waits 2 s, then starts D2
     A->>D2: spawn
 ```
@@ -104,7 +104,7 @@ sequenceDiagram
     Note over D1: killed
     D1--xA: link closes
     A->>D2: start at once, the listener as fd 3
-    P->>S: kanna agents setup: connects, waits in the queue
+    P->>S: kanna raw: connects, waits in the queue
     D2->>S: accept
     D2->>P: answers
     D2->>A: hello ok (the same panes)

@@ -100,6 +100,36 @@ daemon_restart() {
   check wait_for 5 app_shows
 }
 
+scenario agents_ask_survives_restart M3
+agents_ask_survives_restart() {
+  local shipped="$KANNA_STATE_DIR/skills" skill="$KANNA_AGENTS_HOME/.agents/skills/kanna-tasks/SKILL.md" answer="$KANNA_STATE_DIR/answer" said="$KANNA_STATE_DIR/said"
+  cp -R "$KANNA_AGENT_SKILLS" "$shipped" && mkfifo "$answer" || return 1
+  KANNA_AGENT_SKILLS="$shipped" start_daemon || return 1
+  kanna agents setup >/dev/null || return 1
+  echo "a newer line" >>"$shipped/kanna-tasks/SKILL.md"
+  kanna agents update --ask <"$answer" >"$said" 2>&1 &
+  local ask=$!
+  exec 9>"$answer"
+  check wait_for 10 grep -q "Update Kanna's skills?" "$said" || { cat "$said"; return 1; }
+  stop_daemon
+  KANNA_AGENT_SKILLS="$shipped" start_daemon || return 1
+  echo y >&9
+  wait "$ask" || { echo "agents_ask_survives_restart: the answer after the daemon restarted failed"; cat "$said"; return 1; }
+  check grep -q "updated Kanna's skills" "$said" || { cat "$said"; return 1; }
+  check grep -q "a newer line" "$skill" || return 1
+  echo "a line newer still" >>"$shipped/kanna-tasks/SKILL.md"
+  kanna agents update --ask <"$answer" >"$said" 2>&1 &
+  ask=$!
+  check wait_for 10 grep -q "Update Kanna's skills?" "$said" || { cat "$said"; return 1; }
+  stop_daemon
+  echo y >&9
+  sleep 2
+  KANNA_AGENT_SKILLS="$shipped" start_daemon || return 1
+  wait "$ask" || { echo "agents_ask_survives_restart: the answer while the daemon was down failed"; cat "$said"; return 1; }
+  exec 9>&-
+  check grep -q "a line newer still" "$skill" || return 1
+}
+
 scenario exit_code M2
 exit_code() {
   start_daemon || return 1
@@ -548,7 +578,6 @@ crash_report_unheld() {
   desk() { raw "{\"id\":1,\"cmd\":\"debug.desk\",\"args\":{\"window\":\"$d\"}}" | field "$1"; }
   check wait_for 10 eval '[[ "$(desk lead)" == term-* ]]' || { desk lead; return 1; }
   planner="$(desk lead)"
-  wait_for 10 shows "$planner" "Install Kanna's skills? \[Y/n\]" && kanna send "$planner" "n" >/dev/null
   check wait_for 10 shows "$planner" "No agent Kanna knows is installed" || { kanna read "$planner"; return 1; }
   kanna send "$planner" "cd '$checkout' && KANNA_AGENTS_HOME=$KANNA_AGENTS_HOME $fake/claude --dangerously-skip-permissions" >/dev/null || { echo "crash_report_unheld line $LINENO"; return 1; }
   check wait_for 10 shows "$planner" "mock-agent:" || { kanna read "$planner"; return 1; }

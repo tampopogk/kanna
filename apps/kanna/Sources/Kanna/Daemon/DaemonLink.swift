@@ -38,6 +38,7 @@ final class DaemonLink: TerminalLink {
     var onSerial: ((String, JSON) -> Void)?
     var onRun: ((String, JSON) -> Void)?
     var onSchedules: (() -> Void)?
+    var onAgents: (() -> Void)?
     var onStats: ((String) -> Void)?
     var onLost: (() -> Void)?
     private var requests = 0
@@ -251,6 +252,8 @@ final class DaemonLink: TerminalLink {
             if let content = args["content"]?.string { onRun?(content, args) }
         case "schedules":
             onSchedules?()
+        case "agents":
+            onAgents?()
         case "stats":
             if let repo = args["repo"]?.string { onStats?(repo) }
         case "tasks":
