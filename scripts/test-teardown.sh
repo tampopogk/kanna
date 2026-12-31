@@ -41,9 +41,10 @@ targets "$root"
 wt="$(worktree task-none)"
 teardown "$wt" || fail "no target/: exit $?"
 
-wt="$(worktree task-elsewhere)" && ln -s "$root/repo/task-other" "$wt/target"
+wt="$(worktree task-elsewhere)" && ln -s "$root/repo/task-other" "$wt/target" && mkdir -p "$wt/apps/kanna/.build" && echo built >"$wt/apps/kanna/.build/out"
 teardown "$wt" || fail "link to another worktree's folder: exit $?"
 [[ -d "$root/repo/task-other" && -L "$wt/target" ]] || fail "link to another worktree's folder: removed it"
+[[ ! -e "$wt/apps/kanna/.build" ]] || fail "link to another worktree's folder: its apps/kanna/.build on this disk is left"
 
 wt="$(worktree _main)" && ln -s "$root/repo/_main" "$wt/target"
 teardown "$wt" || fail "a worktree named _main: exit $?"

@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$repo_root/scripts/env.sh"
+. "$repo_root/scripts/store.sh"
+kanna_targets "$repo_root" || exit 1
 profile="${1:-release}"
 out="${2:-$repo_root/target/ios/KannaIOS.xcframework}"
 export IPHONEOS_DEPLOYMENT_TARGET=18.0
